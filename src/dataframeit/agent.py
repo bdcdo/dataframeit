@@ -32,6 +32,7 @@ from .conditional import (
 from .errors import (
     ProviderAbortError,
     ProviderOutputError,
+    ProviderRejectedOutputError,
     dump_response,
     retry_with_backoff,
     validation_error_summary,
@@ -48,7 +49,9 @@ from .llm import (
     _ParserUsageCapture,
     _set_failed_usage,
     _take_failed_usage,
+    _validation_error_of,
     chat_model,
+    native_structured_output,
     prompt_content,
 )
 from .search import get_provider
@@ -472,7 +475,7 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # ser trocado em langchain.agents.
     from langchain.agents import create_agent  # noqa: PLC0415
     from langchain.agents.middleware import ToolCallLimitMiddleware  # noqa: PLC0415
-    from langchain.agents.structured_output import ToolStrategy  # noqa: PLC0415
+    from langchain.agents.structured_output import ProviderStrategy, ToolStrategy  # noqa: PLC0415
 
     search_config = _search_config(config)
 
@@ -483,13 +486,21 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
         search_depth=search_config.search_depth,
     )
 
+    # O ToolStrategy força a ferramenta da resposta (tool_choice "any"), que os
+    # modelos atuais da Anthropic recusam; o ProviderStrategy usa a saída
+    # estruturada nativa, e a busca segue com tool_choice livre.
+    response_format = (
+        ProviderStrategy(pydantic_model)
+        if native_structured_output(pydantic_model, config)
+        else ToolStrategy(pydantic_model)
+    )
     # Sem teto, um modelo que insiste em buscar gasta créditos até o limite de
     # recursão do grafo. "continue" bloqueia as buscas excedentes e deixa o
     # modelo responder com o que já tem.
     agent = create_agent(
         model=chat_model(config),
         tools=[search_tool],
-        response_format=ToolStrategy(pydantic_model),
+        response_format=response_format,
         middleware=[
             ToolCallLimitMiddleware(
                 tool_name=search_tool.name,
@@ -547,7 +558,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
                     "callbacks": [capture],
                 },
             )
-        except Exception:
+        except Exception as error:
             # O agente não devolve as mensagens já cobradas quando uma ferramenta
             # ou o modelo levanta. O callback recebeu as chamadas concluídas.
             _add_usage(usage_total, capture.usage)
@@ -563,6 +574,9 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
                 usage_total["search_credits"] = (
                     usage_total.get("search_credits", 0) + search_credits
                 )
+            rejected = _rejected_native_output(error, pydantic_model)
+            if rejected is not None:
+                raise rejected from error
             raise
         duration = time.perf_counter() - start_time
 
@@ -599,6 +613,31 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         config.max_delay,
         on_failure=_on_failure,
     )
+
+
+def _rejected_native_output(
+    error: Exception, pydantic_model: type[BaseModel]
+) -> ProviderRejectedOutputError | None:
+    """A resposta final da saída estruturada nativa que o modelo Pydantic recusou.
+
+    O ProviderStrategy não repete a chamada quando a validação falha: o agente
+    levanta StructuredOutputValidationError, e a linha é tentada de novo como na
+    chamada direta. A mensagem leva o caminho e a regra de cada erro, sem o
+    valor recusado.
+    """
+    from langchain.agents.structured_output import (  # noqa: PLC0415
+        StructuredOutputValidationError,
+    )
+
+    if not isinstance(error, StructuredOutputValidationError):
+        return None
+    validation_error = _validation_error_of(error.source, pydantic_model, None)
+    summary = (
+        validation_error_summary(validation_error)
+        if validation_error is not None
+        else "resposta fora do esquema"
+    )
+    return ProviderRejectedOutputError(f"Falha no parsing do structured output: {summary}")
 
 
 def _run_nested_searches(
@@ -1220,7 +1259,8 @@ def _extract_trace(  # noqa: PLR0913, PLR0917 (os dados do trace vêm de fontes 
 
     Returns:
         Dicionário com trace estruturado. total_tool_calls conta todas as
-        chamadas de ferramenta, inclusive a de structured output.
+        chamadas de ferramenta, inclusive a de structured output quando a
+        resposta vem por ferramenta (ToolStrategy).
     """
     messages = agent_result.get("messages", [])
     blocked = _blocked_tool_call_ids(messages)

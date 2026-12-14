@@ -199,6 +199,12 @@ result = dataframeit(
 | `claude-opus-5-5` | Maximum quality, agentic | $4.00 / $20.00 |
 | `claude-haiku-4-5` | Fast, economical | $1.00 / $5.00 |
 
+### Structured output
+
+In direct calls and in the search agent, the answer comes through Anthropic's native structured output (`output_config.format`), which constrains generation to the Pydantic model's schema. It accepts only part of JSON Schema, and the answer comes through tool calling when the model has a free-key `dict` field, `extra="allow"`, `Any`, or a recursive reference, or has more than 24 optional fields or more than 16 fields with a union (`X | None` counts), summed across submodels. Value constraints the API does not accept, such as `ge`, `le`, and `max_length`, are left out of the schema sent and are still validated by Pydantic.
+
+With tool calling, Claude Opus 5.5, Sonnet 5.5, and Fable 5.1 and 5.2 do not accept forcing the tool. In direct calls, an answer that comes without the tool goes back to the model with the correction request. In the search agent, the API rejects the call with a 400 error: the schema must fit the native output, or the model must be a different one.
+
 ## Groq
 
 ```bash
