@@ -27,6 +27,7 @@ from contextlib import suppress
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast, get_args, get_origin
 
+from langchain_core.exceptions import ModelError, ModelRateLimitError
 from pydantic import BaseModel
 
 from .search import SearchToolError, get_provider
@@ -48,17 +49,6 @@ if TYPE_CHECKING:
 
 
 CODEX_FILE_AUTH_LOGIN_COMMAND = "codex --config cli_auth_credentials_store='\"file\"' login"
-
-
-# langchain-core >= 1.6 classifica os erros dos providers em ModelError, com
-# is_retryable por classe. Versões anteriores não têm a hierarquia, e a
-# classificação cai no status HTTP e nos padrões de mensagem.
-try:
-    from langchain_core.exceptions import ModelError as _ModelError
-    from langchain_core.exceptions import ModelRateLimitError as _ModelRateLimitError
-except ImportError:
-    _ModelError = None
-    _ModelRateLimitError = None
 
 
 class ProviderError(RuntimeError):
@@ -1439,7 +1429,7 @@ def is_recoverable_error(error: Exception) -> bool:
         (ProviderError, ProviderConfigurationError, ProviderOutputError),
     ):
         return False
-    if _ModelError is not None and isinstance(error, _ModelError):
+    if isinstance(error, ModelError):
         return bool(error.is_retryable)
 
     status = _http_error_status(error)
@@ -1478,11 +1468,9 @@ def is_rate_limit_error(error: Exception) -> bool:
     if isinstance(error, (ProviderError, ProviderOutputError)):
         return False
     status = _http_error_status(error)
-    if status in _OVERLOADED_STATUSES or (
-        _ModelRateLimitError is not None and isinstance(error, _ModelRateLimitError)
-    ):
+    if status in _OVERLOADED_STATUSES or isinstance(error, ModelRateLimitError):
         return True
-    if _ModelError is not None and isinstance(error, _ModelError):
+    if isinstance(error, ModelError):
         return False
 
     if status is not None:

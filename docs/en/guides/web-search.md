@@ -32,6 +32,8 @@ export EXA_API_KEY="your-exa-key"         # https://exa.ai/
 | Tavily | `"tavily"` (default) | `search_depth='basic'` or `'advanced'` | 1 credit per basic search, 2 per advanced |
 | Exa | `"exa"` | ignores `search_depth` | 1 credit (US$ 0.005) per search with up to 25 results, 5 above that |
 
+With Exa, the model receives the title, URL, publication date (when the page reports one) and the passages Exa picks by relevance to the query (highlights) of each result.
+
 ```python
 result = dataframeit(df.copy(), Model, PROMPT, use_search=True, search_provider="exa")
 ```

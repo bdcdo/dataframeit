@@ -106,8 +106,8 @@ def test_exa_provider_properties():
     provider = ExaProvider()
     assert provider.name == "exa"
     assert provider.env_var == "EXA_API_KEY"
-    assert provider.package_name == "langchain_exa"
-    assert provider.install_name == "langchain-exa"
+    assert provider.package_name == "exa_py"
+    assert provider.install_name == "exa-py"
     assert "exa" in provider.signup_url.lower()
 
 
@@ -188,13 +188,13 @@ def test_validate_search_dependencies_exa():
 
 
 def test_validate_search_dependencies_exa_missing_package():
-    """Verifica erro quando langchain-exa não está instalado."""
+    """Verifica erro quando exa-py não está instalado."""
 
     with patch("importlib.import_module") as mock_import:
 
         def side_effect(name):
-            if name == "langchain_exa":
-                msg = "No module named 'langchain_exa'"
+            if name == "exa_py":
+                msg = "No module named 'exa_py'"
                 raise ImportError(msg)
             return MagicMock()
 
@@ -203,7 +203,7 @@ def test_validate_search_dependencies_exa_missing_package():
         with pytest.raises(ImportError) as exc_info:
             validate_search_dependencies("exa")
 
-        assert "langchain-exa" in str(exc_info.value) or "langchain_exa" in str(exc_info.value)
+        assert "exa-py" in str(exc_info.value)
 
 
 def test_validate_search_dependencies_exa_missing_key():
@@ -289,81 +289,32 @@ def test_create_tool_tavily(monkeypatch):
     assert tool.kwargs["search_depth"] == "advanced"
 
 
-class _ClienteExa2:
-    """Cliente do exa-py 2: o conteúdo vem pelo `contents` do search."""
+def test_create_tool_exa(monkeypatch):
+    """A ferramenta do Exa fixa max_results e pede os highlights na chamada ao cliente.
 
-    def __init__(self):
-        self.chamadas = []
-
-    def search(self, query, *, num_results=None, contents=None):
-        self.chamadas.append(("search", query, {"num_results": num_results, "contents": contents}))
-        return "resultados"
-
-    def search_and_contents(self, query, **kwargs):
-        pytest.fail("o search_and_contents é deprecado no exa-py 2")
-
-
-class _ClienteExa1:
-    """Cliente do exa-py 1: o search não aceita `contents`."""
-
-    def __init__(self):
-        self.chamadas = []
-
-    def search(self, query, *, num_results=None):
-        pytest.fail("o search do exa-py 1 não traz o conteúdo")
-
-    def search_and_contents(self, query, **kwargs):
-        self.chamadas.append(("search_and_contents", query, kwargs))
-        return "resultados"
-
-
-@pytest.mark.parametrize(
-    ("classe_do_cliente", "chamada_esperada"),
-    [
-        (
-            _ClienteExa2,
-            (
-                "search",
-                "dipirona",
-                {"num_results": 15, "contents": {"text": {"max_characters": 1000}}},
-            ),
-        ),
-        (
-            _ClienteExa1,
-            (
-                "search_and_contents",
-                "dipirona",
-                {"num_results": 15, "text": {"max_characters": 1000}},
-            ),
-        ),
-    ],
-)
-def test_create_tool_exa(monkeypatch, classe_do_cliente, chamada_esperada):
-    """A ferramenta do Exa fixa max_results e o limite de texto na chamada ao cliente.
-
-    ExaSearchResults aceita num_results no construtor sem usá-lo; por isso a
-    classe falsa tem cliente, e o teste confere os argumentos da busca, no
-    search do exa-py 2 e no search_and_contents do exa-py 1.
+    O módulo exa_py falso dispensa o extra de busca: o teste confere só os
+    argumentos que a ferramenta passa ao cliente.
     """
 
-    cliente = classe_do_cliente()
+    chamadas = []
 
-    class DummyExaSearchResults:
-        name = "exa_search_results_json"
-        description = "Exa Search"
+    class ExaFalso:
+        def __init__(self, api_key):
+            # None faz o exa_py ler a chave de EXA_API_KEY.
+            assert api_key is None
 
-        def __init__(self, **kwargs):
-            self.client = cliente
+        def search(self, query, **kwargs):
+            chamadas.append((query, kwargs))
+            return types.SimpleNamespace(results=[])
 
-    mock_module = types.SimpleNamespace(ExaSearchResults=DummyExaSearchResults)
-    monkeypatch.setitem(sys.modules, "langchain_exa", mock_module)
+    monkeypatch.setitem(sys.modules, "exa_py", types.SimpleNamespace(Exa=ExaFalso))
 
     tool = ExaProvider().create_tool(max_results=15)
     tool.invoke({"query": "dipirona"})
 
-    assert tool.name == "exa_search_results_json"
+    assert tool.name == "exa_search"
     assert set(tool.args) == {"query"}
-    assert cliente.chamadas == [chamada_esperada]
+    assert chamadas == [("dipirona", {"num_results": 15, "contents": {"highlights": True}})]
 
 
 # =============================================================================
@@ -402,14 +353,14 @@ def test_extract_usage_with_exa_provider():
             MagicMock(
                 usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
                 tool_calls=[
-                    {"name": "exa_search_results_json"},
-                    {"name": "exa_search_results_json"},
+                    {"name": "exa_search"},
+                    {"name": "exa_search"},
                 ],
             ),
         ],
     }
 
-    usage = _extract_usage(mock_result, provider, search_config, "exa_search_results_json")
+    usage = _extract_usage(mock_result, provider, search_config, "exa_search")
 
     assert usage["search_provider"] == "exa"
     assert usage["search_count"] == 2

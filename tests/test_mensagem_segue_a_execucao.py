@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from langchain_core.exceptions import ModelInvalidRequestError, ModelRateLimitError
 from pydantic import BaseModel
 
 from dataframeit import core, dataframeit, errors
@@ -267,26 +268,15 @@ def test_rate_limit_da_busca_nomeia_o_servico(fabrica, servico, monkeypatch):
     assert all(f"pouco tempo para o {servico}." in falha for falha in execucao.falhas)
 
 
-class _ModelErrorFalso(Exception):
-    is_retryable = False
-
-
-class _ModelRateLimitFalso(_ModelErrorFalso):
-    is_retryable = True
-
-
 @pytest.mark.parametrize(
     ("fabrica", "rate_limit"),
     [
-        (lambda: _ModelErrorFalso("429 rate limit exceeded"), False),
-        (lambda: _ModelRateLimitFalso("slow down"), True),
+        (lambda: ModelInvalidRequestError("429 rate limit exceeded"), False),
+        (lambda: ModelRateLimitError("slow down"), True),
     ],
     ids=["model-error-com-429", "model-rate-limit"],
 )
 def test_model_error_do_langchain_decide_pela_classe(fabrica, rate_limit, monkeypatch):
-    monkeypatch.setattr(errors, "_ModelError", _ModelErrorFalso)
-    monkeypatch.setattr(errors, "_ModelRateLimitError", _ModelRateLimitFalso)
-
     execucao = _executar(fabrica, monkeypatch)
 
     _conferir_coerencia(execucao)

@@ -407,7 +407,7 @@ def test_claude_code_nao_carrega_settings_nem_mcp_do_usuario(sdk_falso):
     _chamar()
     opcoes = sdk_falso["opcoes"][0]
     assert opcoes.kwargs.get("setting_sources") == []
-    assert "strict-mcp-config" in opcoes.kwargs.get("extra_args", {})
+    assert opcoes.kwargs.get("strict_mcp_config") is True
 
 
 def test_sdk_real_monta_as_flags_de_isolamento():
@@ -418,17 +418,13 @@ def test_sdk_real_monta_as_flags_de_isolamento():
     opcoes = sdk.ClaudeAgentOptions(
         tools=[],
         setting_sources=[],
-        extra_args={"strict-mcp-config": None},
+        strict_mcp_config=True,
     )
     transporte = subprocess_cli.SubprocessCLITransport(prompt="x", options=opcoes)
     transporte._cli_path = "claude"
     comando = transporte._build_command()
 
-    # Conforme a versão, o SDK emite '--setting-sources=' ou '--setting-sources', ''
-    if "--setting-sources=" in comando:
-        pass
-    else:
-        assert comando[comando.index("--setting-sources") + 1] == ""
+    assert _valor_da_flag(comando, "--setting-sources") == ""
     assert "--strict-mcp-config" in comando
 
 

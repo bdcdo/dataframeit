@@ -255,15 +255,14 @@ def call_claude_code(
     # `permission_mode="default"` explícito sobrepõe um `defaultMode` vindo
     # dos settings do usuário. Como nenhum `can_use_tool` é registrado, o SDK
     # não liga canal de pergunta ao CLI, e pedido de permissão é negado.
-    # `setting_sources=[]` e `--strict-mcp-config` impedem que settings de
+    # `setting_sources=[]` e `strict_mcp_config` impedem que settings de
     # usuário e de projeto tragam servidores MCP ou regras `permissions.allow`
-    # que os pré-aprovem. A flag vai por `extra_args` porque o campo
-    # `strict_mcp_config` não existe nas versões mais antigas aceitas do SDK.
+    # que os pré-aprovem.
     options_kwargs: dict[str, Any] = {
         "system_prompt": system_prompt,
         "tools": [],
         "setting_sources": [],
-        "extra_args": {"strict-mcp-config": None},
+        "strict_mcp_config": True,
         "permission_mode": "default",
         "max_turns": model_kwargs.get("max_turns", 1),
         "max_budget_usd": model_kwargs.get("max_budget_usd", 0.50),

@@ -3,7 +3,6 @@
 import copy
 import importlib
 import importlib.metadata
-import importlib.util
 import pickle
 import tomllib
 import unicodedata
@@ -12,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.exceptions import ModelAPIError, ModelInvalidRequestError, ModelRateLimitError
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -328,41 +328,27 @@ def test_outras_falhas_da_busca_nao_viram_limite_de_uso(erro, tentativas):
 # =============================================================================
 
 
-class _ModelErrorFalso(Exception):
-    is_retryable = False
-
-
-class _ModelRateLimitFalso(_ModelErrorFalso):
-    is_retryable = True
-
-
-@pytest.fixture
-def model_error_falso(monkeypatch):
-    monkeypatch.setattr(errors, "_ModelError", _ModelErrorFalso)
-    monkeypatch.setattr(errors, "_ModelRateLimitError", _ModelRateLimitFalso)
-
-
-def test_model_error_decide_pelo_is_retryable(model_error_falso):
+def test_model_error_decide_pelo_is_retryable():
     # Mensagem com "limit 400 requests" e sem status: sem ModelError seria re-tentado
-    class InvalidoFalso(_ModelErrorFalso):
-        pass
+    assert (
+        is_recoverable_error(ModelInvalidRequestError("400 INVALID_ARGUMENT: limit 400 requests"))
+        is False
+    )
+    assert is_recoverable_error(ModelRateLimitError("slow down")) is True
 
-    assert is_recoverable_error(InvalidoFalso("400 INVALID_ARGUMENT: limit 400 requests")) is False
-    assert is_recoverable_error(_ModelRateLimitFalso("slow down")) is True
 
-
-def test_model_rate_limit_error_reduz_workers(model_error_falso):
-    assert is_rate_limit_error(_ModelRateLimitFalso("slow down")) is True
-    assert is_rate_limit_error(_ModelErrorFalso("bad request")) is False
+def test_model_rate_limit_error_reduz_workers():
+    assert is_rate_limit_error(ModelRateLimitError("slow down")) is True
+    assert is_rate_limit_error(ModelInvalidRequestError("bad request")) is False
     # A classe decide, mesmo quando o texto parece de rate limit.
-    assert is_rate_limit_error(_ModelErrorFalso("429 rate limit exceeded")) is False
+    assert is_rate_limit_error(ModelInvalidRequestError("429 rate limit exceeded")) is False
 
 
-def test_sobrecarga_529_reduz_workers(model_error_falso):
+def test_sobrecarga_529_reduz_workers():
     class Sobrecarga(Exception):
         status_code = 529
 
-    class SobrecargaDoLangChain(_ModelErrorFalso):
+    class SobrecargaDoLangChain(ModelAPIError):
         # O langchain-core classifica o 529 como ModelAPIError, e não como rate limit.
         status_code = 529
 
@@ -376,40 +362,6 @@ def test_context_overflow_nao_e_re_tentado():
         pass
 
     assert is_recoverable_error(ContextOverflowError("prompt too long")) is False
-
-
-def test_model_error_real_quando_disponivel():
-    exceptions = pytest.importorskip("langchain_core.exceptions")
-    if not hasattr(exceptions, "ModelError"):
-        pytest.skip("langchain-core sem ModelError")
-    assert errors._ModelError is exceptions.ModelError
-    assert is_recoverable_error(exceptions.ModelInvalidRequestError("x")) is False
-    assert is_recoverable_error(exceptions.ModelRateLimitError("x")) is True
-    assert is_rate_limit_error(exceptions.ModelRateLimitError("x")) is True
-
-
-def test_sem_hierarquia_de_erros_do_langchain_core_classifica_pelo_status(monkeypatch):
-    """langchain-core anterior a 1.6 não tem ModelError, e o import cai no fallback.
-
-    O módulo é carregado numa cópia à parte: o dataframeit.errors já importado,
-    de que os outros módulos guardam referências, fica intacto.
-    """
-    exceptions = pytest.importorskip("langchain_core.exceptions")
-    for nome in ("ModelError", "ModelRateLimitError"):
-        monkeypatch.delattr(exceptions, nome, raising=False)
-    spec = importlib.util.find_spec("dataframeit.errors")
-    assert spec is not None
-    assert spec.loader is not None
-    copia = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(copia)
-
-    class ErroHttp(Exception):
-        status_code = 503
-
-    assert copia._ModelError is None
-    assert copia._ModelRateLimitError is None
-    assert copia.is_recoverable_error(ErroHttp("service unavailable")) is True
-    assert copia.is_rate_limit_error(ErroHttp("service unavailable")) is False
 
 
 def test_403_escolhe_a_caixa_de_permissao():
@@ -768,7 +720,7 @@ def test_pacote_ausente_nomeia_o_pacote_o_provider_e_o_comando(
     ("search_provider", "pacote", "instalar", "nome"),
     [
         ("tavily", "langchain_tavily", "langchain-tavily", "Tavily Search"),
-        ("exa", "langchain_exa", "langchain-exa", "Exa Search"),
+        ("exa", "exa_py", "exa-py", "Exa Search"),
     ],
 )
 def test_pacote_de_busca_ausente_nomeia_o_pacote_e_o_servico(
