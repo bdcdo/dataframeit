@@ -7,6 +7,13 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- A busca do Exa usa o `exa-py` direto, sem o `langchain-exa`: os extras `search-exa`, `search-all` e `all` passam a exigir `exa-py>=2.0.2`. A ferramenta, agora `exa_search`, pede à Exa os highlights, os trechos de cada página escolhidos pela relevância à consulta, no lugar dos primeiros 1000 caracteres do texto, e entrega ao modelo só o título, a URL, a data de publicação e os trechos de cada resultado.
+- Pisos novos: `langchain-core>=1.6`, que traz os erros `ModelError` com que a classificação de retry decide; `claude-agent-sdk>=0.1.76`, que informa o status HTTP do erro, de modo que o 429 e o 529 sempre reduzem os workers no `claude_code`, e cujo campo `strict_mcp_config` substitui a flag passada por `extra_args`; e `langchain-openai>=1.5`, a primeira versão que aceita o openai 3.
+
+## [0.12.0] - 2026-12-14
+
 ### Adicionado
 
 - Provider `antigravity`, que processa cada linha com o CLI do Antigravity (`agy`) e a cota da conta logada, com o schema em `--json-schema`, no modo `plan` e numa pasta temporária vazia. Aceita `effort` e `timeout` em `model_kwargs`. O guia de provedores apresenta primeiro os backends de ferramenta local (`claude_code`, `codex` e `antigravity`) (#423).
@@ -25,8 +32,6 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
-- A busca do Exa usa o `exa-py` direto, sem o `langchain-exa`: os extras `search-exa`, `search-all` e `all` passam a exigir `exa-py>=2.0.2`. A ferramenta, agora `exa_search`, pede à Exa os highlights, os trechos de cada página escolhidos pela relevância à consulta, no lugar dos primeiros 1000 caracteres do texto, e entrega ao modelo só o título, a URL, a data de publicação e os trechos de cada resultado.
-- Pisos novos: `langchain-core>=1.6`, que traz os erros `ModelError` com que a classificação de retry decide; `claude-agent-sdk>=0.1.76`, que informa o status HTTP do erro, de modo que o 429 e o 529 sempre reduzem os workers no `claude_code`, e cujo campo `strict_mcp_config` substitui a flag passada por `extra_args`; e `langchain-openai>=1.5`, a primeira versão que aceita o openai 3.
 - `read_df` com `model` não relê o CSV para a coluna de um campo `Any`, ou da união de `str` com número, que só tem texto comum, sem célula ausente, sem aspas no começo e sem texto que comece como número ou bool. Numa coluna de 100 mil textos, a leitura caiu de 0,30 s para 0,09 s com textos curtos na entrada e de 0,61 s para 0,16 s com textos de 2 kB (#409).
 - A página de performance diz que o checkpoint de um modelo assinado pela forma canônica também não é retomado depois de trocar a versão menor do Python quando ele não tem função, mas tem campo `Literal`, `Annotated`, `Union` ou `Optional`: o `Literal` e o `Annotated` assinam pelo código de uma função interna do `typing`, e a união, por um nome que mudou no Python 3.14. Um teste fixa o que cada versão assina.
 - Os 60 mutantes que sobreviviam nas funções da retomada do `Any`, do `Decimal` e do NaN (#399) e do conjunto de submodelos (#400) viraram teste, perderam o argumento que não mudava o resultado (`type=` e `from_pandas=` do Arrow, `dtype=` repetido na releitura do parquet, `by_alias` do dump descartado) ou, no `strict=True` do `zip` de colunas do mesmo tamanho, ganharam `# pragma: no mutate` com o motivo (#406).
@@ -91,6 +96,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 ### Corrigido
 
 - A retomada do CSV e do XLSX preserva o texto vazio num campo `str` cuja `default_factory` lê outros campos, sem chamar a fábrica para substituir o texto já gravado, tanto pelo `checkpoint_path` quanto pelo `read_df` com o modelo (#290).
+- A busca do Exa usa o `search` com `contents` no exa-py 2, em que o `search_and_contents` é deprecado, e continua no `search_and_contents` no exa-py 1, que o `langchain-exa` < 1.2 fixa.
 - Com o aviso tratado como erro (`-W error`), a linha que falha é registrada como `'error'`, com o erro dela, e entregue ao `on_row_done` antes de o aviso da falha sair de `dataframeit()`, nos dois modos. Antes o aviso saía antes do registro, a linha ia ao checkpoint sem status, e toda retomada a chamava de novo e parava no mesmo ponto enquanto ela falhasse (#411).
 - No modo paralelo, os avisos da linha que falha, o da falha e o de redução de workers por rate limit, saem pela thread principal, depois de a linha ser registrada. Tratado como erro, o aviso de redução de workers sai de `dataframeit()` como exceção, e a linha guarda o 429; antes ele levantava na thread da linha, a execução seguia, e o erro gravado era `[Falha ao registrar o erro] UserWarning: Rate limit detectado! ...` (#411).
 - A falha da barra de progresso com o aviso dela tratado como erro não sai mais no lugar da exceção que já deixava o laço das linhas, como o Ctrl-C: vai nela como nota, como a falha da gravação do checkpoint na saída (#411).
@@ -609,7 +615,8 @@ Primeira versão publicada no PyPI depois da 0.6.0; a 0.7.0 e a 0.7.1 não foram
 
 ---
 
-[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/bdcdo/dataframeit/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/bdcdo/dataframeit/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/bdcdo/dataframeit/compare/v0.9.0...v0.10.0
