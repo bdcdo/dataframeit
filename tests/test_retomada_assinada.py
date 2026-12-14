@@ -1602,6 +1602,34 @@ def test_checkpoint_sem_marca_de_aspas_mantem_o_texto_literal(tmp_path, formato)
     assert list(retomada["campo1"]) == [valor, valor]
 
 
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+@pytest.mark.parametrize("valor", ["", '""', "123", "N/A"])
+def test_read_df_do_checkpoint_tira_as_aspas_do_campo_com_fabrica_dos_dados(
+    tmp_path, formato, valor
+):
+    """O read_df do checkpoint, passado como entrada da retomada, devolve o texto gravado."""
+    _, saida, _ = _direta_e_retomada(
+        tmp_path, formato, ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": valor}
+    )
+    caminho = tmp_path / f"ckpt.{formato}"
+
+    lido = read_df(caminho, ComFabricaDoOutro)
+
+    assert list(lido["campo1"]) == [valor, valor]
+    with patch("dataframeit.core.call_langchain") as llm:
+        retomada = dataframeit(
+            lido,
+            questions=ComFabricaDoOutro,
+            prompt="{texto}",
+            resume=True,
+            batch_size=1,
+            checkpoint_path=caminho,
+        )
+
+    llm.assert_not_called()
+    assert list(retomada["campo1"]) == list(saida["campo1"]) == [valor, valor]
+
+
 @pytest.mark.parametrize("formato", ["csv", "xlsx", "parquet"])
 @pytest.mark.parametrize("erro", [KeyError, RuntimeError, ValueError])
 def test_fabrica_que_levanta_nao_derruba_a_retomada(tmp_path, formato, erro):

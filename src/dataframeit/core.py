@@ -105,11 +105,12 @@ from .utils import (
     _mixes_text_and_scalar,
     _quoted_nan_text,
     _quoted_scalar_text,
+    _read_checkpoint_signature,
     _reads_as_other,
     _resolved,
+    _signature_path,
     _silent_slice_write,
     _skipping_model,
-    _unquoted_scalar_text,
     _user_stacklevel,
     accepts_only_text,
     from_pandas,
@@ -2500,10 +2501,6 @@ _CHECKPOINT_EXT_REQUIRES = {
 }
 
 
-def _signature_path(path: Path) -> Path:
-    return Path(f"{path}.dataframeit.json")
-
-
 # Chaves de model_kwargs que não mudam a resposta da linha. O prazo do turno
 # fica de fora porque o caso típico de mudá-lo é retomar uma execução que
 # travou, e com ele na assinatura o checkpoint seria recusado.
@@ -3327,14 +3324,6 @@ def _write_checkpoint_signature(path: Path, meta: dict[str, Any]) -> None:
         )
 
 
-def _read_checkpoint_signature(path: Path) -> dict[str, Any] | None:
-    try:
-        meta = json.loads(_signature_path(path).read_bytes())
-    except (OSError, ValueError):
-        return None
-    return meta if isinstance(meta, dict) else None
-
-
 def _checkpoint_mismatch(
     df: pd.DataFrame,
     checkpoint: _Checkpoint,
@@ -3364,18 +3353,7 @@ def _checkpoint_mismatch(
     # volta partido em duas linhas em algumas versões do pandas).
     if status_col not in saved.columns or len(saved) != len(df):
         return "não relê com a coluna de status e as linhas da entrada", None
-    # A marca permite ler checkpoints sem o escape sem tirar aspas do texto original.
-    if meta.get("quoted_factory_text") == (quoted_fields := run.get("quoted_factory_text")):
-        for name in saved.columns.intersection(quoted_fields or ()):
-            saved[name] = saved[name].map(_unquote_checkpoint_text)
     return None, saved
-
-
-def _unquote_checkpoint_text(value: object) -> object:
-    """Devolve o texto original ou a célula relida, inclusive o None."""
-    if isinstance(value, str) and (text := _unquoted_scalar_text(value)) is not None:
-        return text
-    return value
 
 
 def _holds_value(
@@ -3759,8 +3737,8 @@ def _structures_as_json(  # noqa: PLR0913, PLR0917 (uma família de colunas por 
     e as dos campos de texto cuja fábrica lê os outros campos,
     vai com um par de aspas todo texto que o leitor devolveria como número,
     bool ou ausência (`_quoted_scalar_text`). `read_df` remove as aspas da
-    união (`_raw_restorer`), e a retomada tira as dos campos marcados na
-    assinatura (`_checkpoint_mismatch`).
+    união (`_raw_restorer`) e as dos campos marcados na assinatura
+    (`_unquote_marked_text`).
 
     Em qualquer formato, na coluna com um Decimal NaN todo Decimal vai como
     texto. O pandas conta o Decimal NaN como ausente; o
