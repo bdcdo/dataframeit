@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- Cache de prompt nos providers de API: com `anthropic`, a parte fixa do prompt (antes de `{texto}`) vai num bloco marcado com `cache_control` e o texto da linha num bloco seguinte, na chamada direta e no agente de busca; com `openai`, as chamadas levam um `prompt_cache_key` derivado do modelo, do template e do schema, exceto com `base_url` própria. O guia de performance explica o arranjo e o cache implícito do Gemini (#413).
 - O `uv.lock` é versionado, e o CI do PR instala as versões dele, de modo que a versão nova de uma dependência só chega pelo PR do Dependabot. O workflow `upgrade.yml` roda o `ty` e a suíte com as versões mais novas toda segunda-feira e sob demanda.
 - Uma regressão pela API pública confere as pausas de retry produzidas pelos defaults de `base_delay` e `max_delay`, que os testes anteriores só cobriam na função interna.
 - Teste de mutação de `errors.py` e `utils.py` com o `mutmut`, configurado no `pyproject.toml` e rodado pelo workflow `mutation.yml` toda segunda-feira e sob demanda, fora do CI do PR. Os mutantes que sobreviviam e mudavam o resultado viraram testes: cada padrão de texto que decide uma caixa de erro, o texto das mensagens de pacote ausente, os defaults de `retry_with_backoff` e os casos de `parse_json` sem bloco JSON. Os que não mudam o resultado ganharam `# pragma: no mutate` com o motivo (#212).
@@ -87,7 +88,6 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 ### Corrigido
 
 - A busca do Exa usa o `search` com `contents` no exa-py 2, em que o `search_and_contents` é deprecado, e continua no `search_and_contents` no exa-py 1, que o `langchain-exa` < 1.2 fixa.
-- Os testes de erros reais do openai montam a resposta com `httpx.Response`, que o openai 3 exige ao ler os headers da requisição, e o teste do `tools=[]` do claude-agent-sdk aceita o `--tools=` que o SDK 0.2 manda ao CLI num argumento só.
 - Com o aviso tratado como erro (`-W error`), a linha que falha é registrada como `'error'`, com o erro dela, e entregue ao `on_row_done` antes de o aviso da falha sair de `dataframeit()`, nos dois modos. Antes o aviso saía antes do registro, a linha ia ao checkpoint sem status, e toda retomada a chamava de novo e parava no mesmo ponto enquanto ela falhasse (#411).
 - No modo paralelo, os avisos da linha que falha, o da falha e o de redução de workers por rate limit, saem pela thread principal, depois de a linha ser registrada. Tratado como erro, o aviso de redução de workers sai de `dataframeit()` como exceção, e a linha guarda o 429; antes ele levantava na thread da linha, a execução seguia, e o erro gravado era `[Falha ao registrar o erro] UserWarning: Rate limit detectado! ...` (#411).
 - A falha da barra de progresso com o aviso dela tratado como erro não sai mais no lugar da exceção que já deixava o laço das linhas, como o Ctrl-C: vai nela como nota, como a falha da gravação do checkpoint na saída (#411).
