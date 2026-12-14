@@ -201,7 +201,9 @@ def test_busca_por_campo_com_field_serializer_chega_a_saida():
         provider = MagicMock()
         provider.name = "tavily"
         provider.calculate_credits.return_value = 0
-        return SimpleNamespace(agent=AgenteDoCampo(modelo), provider=provider, tool_name="busca")
+        return SimpleNamespace(
+            agent=AgenteDoCampo(modelo), provider=provider, tool_name="busca", final_answer=None
+        )
 
     with (
         patch("dataframeit.agent.build_search_agent", side_effect=monta),

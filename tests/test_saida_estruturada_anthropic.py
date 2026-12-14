@@ -393,3 +393,175 @@ def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
 
     for chave in ('"minimum"', '"maximum"', '"maxLength"', '"oneOf"'):
         assert chave not in enviado
+
+
+# =============================================================================
+# Agente com esquema fora da saída nativa, em modelo que não aceita ferramenta forçada
+# =============================================================================
+#
+# O ToolStrategy liga tool_choice "any", que esses modelos recusam com erro 400,
+# e que o langchain-anthropic descarta quando o thinking está ligado. O agente
+# busca sem response_format, e a resposta sai de uma chamada final com a
+# ferramenta do esquema, sem forçá-la.
+
+
+def test_agente_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch, busca):
+    with pytest.warns(UserWarning, match="forced tool calling"):
+        agente = build_search_agent(ComDict, _config_de_busca("claude-opus-5-5")).agent
+    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
+
+    assert "tool_choice" not in payload
+    assert "output_config" not in payload
+    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
+
+
+def test_agente_nao_forca_ferramenta_com_thinking_ligado(monkeypatch, busca):
+    """Com thinking, a API recusa ferramenta forçada também nos modelos que a aceitam."""
+    config = _config(
+        "claude-sonnet-5",
+        model_kwargs={"thinking": {"type": "adaptive"}},
+        search_config=SearchConfig(enabled=True),
+    )
+    with pytest.warns(UserWarning, match="forced tool calling"):
+        agente = build_search_agent(ComDict, config).agent
+    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
+
+    assert "tool_choice" not in payload
+    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
+
+
+_PENSAMENTO = {"type": "thinking", "thinking": "", "signature": "s"}
+
+
+def _com_pensamento(mensagem: AIMessage) -> AIMessage:
+    """A mensagem com um bloco de raciocínio na frente, como respondem os modelos atuais."""
+    conteudo = mensagem.content if isinstance(mensagem.content, list) else [mensagem.content]
+    blocos: list[str | dict[Any, Any]] = [_PENSAMENTO, *(bloco for bloco in conteudo if bloco)]
+    return mensagem.model_copy(update={"content": blocos})
+
+
+def _registro(argumentos):
+    return AIMessage(
+        content=[_PENSAMENTO],
+        tool_calls=[{"name": "ComDict", "args": argumentos, "id": "registro"}],
+        usage_metadata=_USO,
+    )
+
+
+def _corpos(chamadas):
+    """O corpo real que o langchain-anthropic montaria para cada chamada registrada."""
+    llm = ChatAnthropic(model="claude-opus-5-5", api_key="chave-falsa")
+    return [llm._get_request_payload(mensagens, **kwargs) for mensagens, kwargs in chamadas]
+
+
+@pytest.fixture
+def tavily_sem_rede(busca, monkeypatch):
+    from langchain_tavily import TavilySearch  # noqa: PLC0415
+
+    monkeypatch.setattr(TavilySearch, "_run", lambda self, *a, **k: {"results": []})
+
+
+def test_agente_responde_por_chamada_final_sem_forcar_ferramenta(monkeypatch, tavily_sem_rede):
+    chamadas = _respostas_do_modelo(
+        monkeypatch,
+        [
+            _com_pensamento(_busca("a")),
+            "Há dois itens do tipo x.",
+            _registro({"contagem": {"x": 2}}),
+        ],
+    )
+    with pytest.warns(UserWarning, match="forced tool calling"):
+        resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(), save_trace="full")
+
+    assert resultado["data"] == {"contagem": {"x": 2}}
+    assert resultado["_retry_info"]["retries"] == 0
+    # O uso e o search_count da linha somam as chamadas do agente e a final.
+    assert resultado["usage"]["input_tokens"] == 30
+    assert resultado["usage"]["search_count"] == 1
+
+    corpos = _corpos(chamadas)
+    assert all("tool_choice" not in corpo for corpo in corpos)
+    assert [tool["name"] for tool in corpos[0]["tools"]] == ["tavily_search"]
+    final = corpos[2]
+    assert [tool["name"] for tool in final["tools"]] == ["ComDict"]
+    # O prompt cache continua: o bloco fixo da primeira mensagem leva o marcador.
+    assert final["messages"][0]["content"][0]["cache_control"] == MARCA
+    # Os resultados das buscas e a resposta do agente vão no contexto, sem os
+    # blocos de raciocínio, presos ao conjunto de ferramentas das chamadas do agente.
+    enviado = json.dumps(final["messages"], ensure_ascii=False)
+    assert '"tool_result"' in enviado
+    assert "Há dois itens do tipo x." in enviado
+    assert '"thinking"' not in enviado
+    assert final["messages"][-1]["role"] == "user"
+    assert "ComDict" in final["messages"][-1]["content"]
+
+    tipos = [mensagem["type"] for mensagem in resultado["trace"]["messages"]]
+    assert tipos == ["human", "ai", "tool", "ai", "human", "ai"]
+    assert resultado["trace"]["search_queries"] == ["a"]
+
+
+def test_chamada_final_corrige_sem_refazer_as_buscas(monkeypatch, tavily_sem_rede):
+    """A resposta sem a ferramenta volta ao modelo; o agente e as buscas não se repetem."""
+    chamadas = _respostas_do_modelo(
+        monkeypatch,
+        [
+            _busca("a"),
+            # Resposta do agente só com raciocínio: sai do contexto da chamada final.
+            AIMessage(content=[_PENSAMENTO], usage_metadata=_USO),
+            "contagem: x=2",
+            _registro({"contagem": {"x": 2}}),
+        ],
+    )
+    with pytest.warns(UserWarning, match="forced tool calling|Tentativa 1/3"):
+        resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=3))
+
+    assert resultado["data"] == {"contagem": {"x": 2}}
+    assert resultado["_retry_info"]["retries"] == 1
+    assert resultado["usage"]["input_tokens"] == 40
+    assert resultado["usage"]["search_count"] == 1
+    corpos = _corpos(chamadas)
+    assert [tool["name"] for tool in corpos[3]["tools"]] == ["ComDict"]
+    # Sem a resposta crua no erro do parser, o pedido de correção vai junto do
+    # pedido final, como na chamada direta.
+    mensagens = corpos[3]["messages"]
+    pedido = mensagens[-1]["content"][-1]["text"]
+    assert "ComDict" in pedido
+    assert "não veio no formato estruturado" in pedido
+    assert all(mensagem["role"] != "assistant" or mensagem["content"] for mensagem in mensagens)
+
+
+def test_chamada_final_esgota_o_teto_da_linha(monkeypatch, tavily_sem_rede):
+    """max_retries conta a execução do agente e as chamadas finais da linha."""
+    chamadas = _respostas_do_modelo(
+        monkeypatch, ["resposta do agente", "sem ferramenta", "de novo sem ferramenta"]
+    )
+    with (
+        pytest.warns(UserWarning, match="forced tool calling|Tentativa 1/2"),
+        pytest.raises(ValueError, match="Structured output retornou None") as info,
+    ):
+        call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=2))
+
+    assert len(chamadas) == 3
+    assert info.value.row_usage["input_tokens"] == 30  # ty: ignore[unresolved-attribute]
+
+
+def test_falha_do_agente_refaz_a_execucao(monkeypatch, tavily_sem_rede):
+    """Antes da chamada final, uma falha do agente ainda refaz a execução inteira."""
+    respostas = iter([RuntimeError("instável"), "resposta do agente", _registro({"contagem": {}})])
+    chamadas = []
+
+    def generate(self, messages, stop=None, run_manager=None, **kwargs):
+        chamadas.append((messages, kwargs))
+        resposta = next(respostas)
+        if isinstance(resposta, Exception):
+            raise resposta
+        if isinstance(resposta, str):
+            resposta = AIMessage(content=resposta, usage_metadata=_USO)
+        return ChatResult(generations=[ChatGeneration(message=resposta)])
+
+    monkeypatch.setattr(ChatAnthropic, "_generate", generate)
+    with pytest.warns(UserWarning, match="forced tool calling|Tentativa 1/2"):
+        resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=2))
+
+    assert resultado["data"] == {"contagem": {}}
+    assert len(chamadas) == 3

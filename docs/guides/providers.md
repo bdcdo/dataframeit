@@ -205,7 +205,7 @@ Na chamada direta e no agente de busca, a resposta vem pela saída estruturada n
 
 Na saída nativa, a resposta que o modelo Pydantic recusa volta ao modelo com o pedido de correção. No agente de busca, a correção acontece dentro da mesma execução, sem repetir as buscas, e depois de `max_retries` respostas recusadas a linha termina com `ProviderOutputError`, sem nova tentativa.
 
-Com tool calling, o Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e o Mythos 5.2 não aceitam forçar a ferramenta. Na chamada direta, a resposta que vem sem a ferramenta volta ao modelo com o pedido de correção. No agente de busca, a API recusa a chamada com erro 400: o schema precisa caber na saída nativa, ou o modelo precisa ser outro.
+Com tool calling, o Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e o Mythos 5.2 não aceitam forçar a ferramenta, e nenhum modelo a aceita com thinking ligado. Nesses casos a ferramenta da resposta vai sem ser forçada, e a resposta que vem sem ela volta ao modelo com o pedido de correção. No agente de busca, o agente só busca, e a resposta sai de uma chamada final que leva as buscas no contexto; a correção repete só essa chamada, sem refazer as buscas. As tentativas da linha, do agente e da chamada final, somam no teto de `max_retries`, e o uso, o trace e o `search_count` da linha somam as chamadas.
 
 ## Groq
 
