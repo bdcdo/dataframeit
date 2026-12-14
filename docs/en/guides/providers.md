@@ -201,7 +201,7 @@ result = dataframeit(
 
 ### Structured output
 
-In direct calls and in the search agent, the answer comes through Anthropic's native structured output (`output_config.format`), which constrains generation to the Pydantic model's schema. It accepts only part of JSON Schema, and the answer comes through tool calling when the model has a free-key `dict` field, `extra="allow"`, `Any`, or a recursive reference, or has more than 24 optional fields or more than 16 fields with a union (`X | None` counts), summed across submodels. Value constraints the API does not accept, such as `ge`, `le`, and `max_length`, are left out of the schema sent and are still validated by Pydantic.
+In direct calls and in the search agent, the answer comes through Anthropic's native structured output (`output_config.format`), which constrains generation to the Pydantic model's schema. It accepts only part of JSON Schema, and the answer comes through tool calling when the model has a free-key `dict` field, `extra="allow"`, `Any`, a recursive reference, or a fixed-length tuple, or has more than 24 optional fields or more than 16 unions (`X | None` counts, list items included), summed across submodels, with a submodel used in more than one field counted once per field. Value constraints the API does not accept, such as `ge`, `le`, and `max_length`, are left out of the schema sent and are still validated by Pydantic.
 
 With native output, an answer the Pydantic model rejects goes back to the model with the correction request. In the search agent, the correction happens within the same run, without repeating the searches, and after `max_retries` rejected answers the row ends with `ProviderOutputError`, without another attempt.
 

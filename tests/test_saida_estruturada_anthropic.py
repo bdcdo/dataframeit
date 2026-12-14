@@ -111,6 +111,7 @@ def test_agente_de_busca_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, b
 
     assert "tool_choice" not in payload
     assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
+    assert "strict" not in payload["tools"][0]  # fora dos tetos de opcionais e uniões
     assert payload["output_config"]["format"]["type"] == "json_schema"
 
 
@@ -169,20 +170,32 @@ class ComRegra(BaseModel):
         return valor
 
 
-def _respostas_do_modelo(monkeypatch, textos):
-    """O ChatAnthropic responde os textos em ordem, depois de um bloco de raciocínio."""
-    respostas = iter(textos)
+_USO = {"input_tokens": 10, "output_tokens": 1, "total_tokens": 11}
+
+
+def _busca(query):
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": "tavily_search", "args": {"query": query}, "id": query}],
+        usage_metadata=_USO,
+    )
+
+
+def _respostas_do_modelo(monkeypatch, respostas):
+    """O ChatAnthropic responde em ordem: o texto vem depois de um bloco de raciocínio."""
+    respostas = iter(respostas)
     chamadas = []
 
     def generate(self, messages, stop=None, run_manager=None, **kwargs):
         chamadas.append((messages, kwargs))
-        content: list[str | dict[Any, Any]] = [
-            {"type": "thinking", "thinking": "", "signature": "s"},
-            {"type": "text", "text": next(respostas)},
-        ]
-        uso = {"input_tokens": 10, "output_tokens": 1, "total_tokens": 11}
-        message = AIMessage(content=content, usage_metadata=uso)
-        return ChatResult(generations=[ChatGeneration(message=message)])
+        resposta = next(respostas)
+        if isinstance(resposta, str):
+            content: list[str | dict[Any, Any]] = [
+                {"type": "thinking", "thinking": "", "signature": "s"},
+                {"type": "text", "text": resposta},
+            ]
+            resposta = AIMessage(content=content, usage_metadata=_USO)
+        return ChatResult(generations=[ChatGeneration(message=resposta)])
 
     monkeypatch.setattr(ChatAnthropic, "_generate", generate)
     return chamadas
@@ -232,6 +245,24 @@ def test_agente_esgota_as_correcoes_sem_refazer_a_linha(monkeypatch, busca):
     assert "campo" in str(info.value)
     assert "valor-secreto" not in str(info.value)
     assert info.value.row_usage["input_tokens"] == 20  # ty: ignore[unresolved-attribute]
+
+
+def test_agente_soma_as_recusas_com_buscas_entre_elas(monkeypatch, busca):
+    """Depois do pedido de correção, o modelo pode buscar de novo; o teto vale para a linha."""
+    from langchain_tavily import TavilySearch  # noqa: PLC0415
+
+    monkeypatch.setattr(TavilySearch, "_run", lambda self, *a, **k: {"results": []})
+    recusada = '{"campo": "minusculas"}'
+    chamadas = _respostas_do_modelo(
+        monkeypatch, [recusada, _busca("a"), recusada, _busca("b"), '{"campo": "OK"}']
+    )
+    with (
+        pytest.warns(UserWarning, match="Erro não-recuperável"),
+        pytest.raises(ProviderOutputError),
+    ):
+        call_agent("o texto", ComRegra, TEMPLATE, _config_de_busca(max_retries=2))
+
+    assert len(chamadas) == 3
 
 
 def test_agente_com_resposta_nativa_fora_do_json(monkeypatch, busca):

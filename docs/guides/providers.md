@@ -201,7 +201,7 @@ resultado = dataframeit(
 
 ### Saída estruturada
 
-Na chamada direta e no agente de busca, a resposta vem pela saída estruturada nativa da Anthropic (`output_config.format`), que restringe a geração ao schema do modelo Pydantic. Ela aceita só parte do JSON Schema, e a resposta vem por tool calling quando o modelo tem campo `dict` de chaves livres, `extra="allow"`, `Any` ou referência recursiva, ou passa de 24 campos opcionais ou de 16 campos com união (`X | None` conta), somados os submodelos. Restrições de valor que a API não aceita, como `ge`, `le` e `max_length`, saem do schema enviado e continuam validadas pelo Pydantic.
+Na chamada direta e no agente de busca, a resposta vem pela saída estruturada nativa da Anthropic (`output_config.format`), que restringe a geração ao schema do modelo Pydantic. Ela aceita só parte do JSON Schema, e a resposta vem por tool calling quando o modelo tem campo `dict` de chaves livres, `extra="allow"`, `Any`, referência recursiva ou tupla de tamanho fixo, ou passa de 24 campos opcionais ou de 16 uniões (`X | None` conta, inclusive em item de lista), somados os submodelos, e o submodelo usado em mais de um campo conta uma vez por campo. Restrições de valor que a API não aceita, como `ge`, `le` e `max_length`, saem do schema enviado e continuam validadas pelo Pydantic.
 
 Na saída nativa, a resposta que o modelo Pydantic recusa volta ao modelo com o pedido de correção. No agente de busca, a correção acontece dentro da mesma execução, sem repetir as buscas, e depois de `max_retries` respostas recusadas a linha termina com `ProviderOutputError`, sem nova tentativa.
 

@@ -12,6 +12,7 @@ import time
 from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypedDict, cast
+from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError, create_model
 from typing_extensions import override
@@ -615,6 +616,10 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
     )
 
 
+# Prefixo do id dos pedidos de correção da saída nativa no estado do agente.
+_CORRECTION_ID = "dataframeit-correcao-"
+
+
 def _native_output_correction(
     pydantic_model: type[BaseModel], attempts: int
 ) -> AgentMiddleware[Any, Any]:
@@ -624,9 +629,11 @@ def _native_output_correction(
     execução; o ProviderStrategy levanta StructuredOutputValidationError. Aqui a
     correção acontece dentro da execução, com os resultados das buscas no
     contexto, e a resposta recusada e o pedido entram no estado do agente, de
-    onde saem o uso e o trace. Depois de ``attempts`` respostas recusadas, o erro
-    é definitivo: tentar a linha de novo do zero pagaria as buscas outra vez.
-    A mensagem leva o caminho e a regra de cada erro, sem o valor recusado.
+    onde saem o uso e o trace. As recusas se contam pelos pedidos de correção já
+    no estado, porque o modelo pode buscar de novo entre uma e outra. Depois de
+    ``attempts`` respostas recusadas na linha, o erro é definitivo: tentar a
+    linha de novo do zero pagaria as buscas outra vez. A mensagem leva o caminho
+    e a regra de cada erro, sem o valor recusado.
     """
     from langchain.agents.middleware import ModelResponse, wrap_model_call  # noqa: PLC0415
     from langchain.agents.structured_output import (  # noqa: PLC0415
@@ -639,16 +646,17 @@ def _native_output_correction(
         request: ModelRequest[Any], handler: Callable[[ModelRequest[Any]], ModelResponse[Any]]
     ) -> ModelResponse[Any]:
         added: list[AnyMessage] = []
-        rejections = 0
+        rejections = sum(str(message.id).startswith(_CORRECTION_ID) for message in request.messages)
         while True:
             try:
                 response = handler(request.override(messages=[*request.messages, *added]))
             except StructuredOutputValidationError as error:
                 rejections += 1
                 correction, message = _rejected_output(pydantic_model, error.source, None)
-                if rejections == attempts:
+                if rejections >= attempts:
                     raise ProviderOutputError(message) from error
-                added += [error.ai_message, HumanMessage(content=correction)]
+                request_id = f"{_CORRECTION_ID}{uuid4().hex}"
+                added += [error.ai_message, HumanMessage(content=correction, id=request_id)]
             else:
                 return ModelResponse(
                     result=[*added, *response.result],
