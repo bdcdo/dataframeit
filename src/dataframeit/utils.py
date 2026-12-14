@@ -14,6 +14,7 @@ import ast
 import collections.abc
 import datetime as dt
 import functools
+import hashlib
 import inspect
 import json
 import math
@@ -1476,7 +1477,9 @@ def read_df(
                bool ou Literal deles, ao lado de um texto voltam número e bool, e,
                na união de str com número, bool, Decimal, data, hora ou
                Literal, o texto que o checkpoint gravou entre aspas, como
-               "123" e "N/A", volta sem elas também do .xlsx.
+               "123" e "N/A", volta sem elas também do .xlsx. O mesmo vale
+               para o texto do campo str cuja fábrica lê os outros campos,
+               quando a assinatura do checkpoint ao lado marca o campo.
         normalize: Se True (padrão), normaliza colunas que parecem conter JSON.
                    Se False, não faz nenhuma normalização.
         **kwargs: Argumentos adicionais passados para a função de leitura do pandas.
@@ -1527,6 +1530,8 @@ def read_df(
         return df
 
     restored = _reread_as_written(df, file, ext, model, kwargs) if model is not None else set()
+    if model is not None and not kwargs:
+        _unquote_marked_text(df, file)
 
     # Normalizar colunas
     if not normalize:
@@ -1543,6 +1548,47 @@ def read_df(
         _normalize_all_json_columns(df)
 
     return df
+
+
+def _file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _signature_path(path: Path) -> Path:
+    return Path(f"{path}.dataframeit.json")
+
+
+def _read_checkpoint_signature(path: Path) -> dict[str, Any] | None:
+    try:
+        meta = json.loads(_signature_path(path).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _unquote_marked_text(df: pd.DataFrame, path: Path) -> None:
+    """Tira, in-place, as aspas do texto dos campos que a assinatura do checkpoint marca.
+
+    O checkpoint CSV e XLSX grava entre aspas o texto do campo `str` cuja
+    fábrica lê os outros campos quando o leitor o trocaria
+    (`_quoted_scalar_text`), e lista esses campos em `quoted_factory_text` na
+    assinatura ao lado. Sem a marca, como no checkpoint gravado sem o escape
+    ou no arquivo regravado depois da assinatura, as aspas fazem parte do
+    texto e ficam.
+    """
+    meta = _read_checkpoint_signature(path) or {}
+    fields = meta.get("quoted_factory_text")
+    if not isinstance(fields, list) or meta.get("checkpoint") != _file_hash(path):
+        return
+    for name in df.columns.intersection(fields):
+        df[name] = df[name].map(_unquote_cell)
+
+
+def _unquote_cell(value: object) -> object:
+    """O texto que `_quoted_scalar_text` gravou, sem as aspas, ou a célula como veio."""
+    if isinstance(value, str) and (text := _unquoted_scalar_text(value)) is not None:
+        return text
+    return value
 
 
 def _reread_as_written(
