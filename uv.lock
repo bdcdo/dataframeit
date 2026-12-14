@@ -791,8 +791,8 @@ dependencies = [
 [package.optional-dependencies]
 all = [
     { name = "claude-agent-sdk" },
+    { name = "exa-py" },
     { name = "langchain-anthropic" },
-    { name = "langchain-exa" },
     { name = "langchain-google-genai" },
     { name = "langchain-groq" },
     { name = "langchain-openai" },
@@ -846,32 +846,32 @@ search = [
     { name = "langchain-tavily" },
 ]
 search-all = [
-    { name = "langchain-exa" },
+    { name = "exa-py" },
     { name = "langchain-tavily" },
 ]
 search-exa = [
-    { name = "langchain-exa" },
+    { name = "exa-py" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "claude-agent-sdk", marker = "extra == 'all'", specifier = ">=0.1.48" },
-    { name = "claude-agent-sdk", marker = "extra == 'claude-code'", specifier = ">=0.1.48" },
+    { name = "claude-agent-sdk", marker = "extra == 'all'", specifier = ">=0.1.76" },
+    { name = "claude-agent-sdk", marker = "extra == 'claude-code'", specifier = ">=0.1.76" },
     { name = "deptry", marker = "extra == 'dev'", specifier = ">=0.25,<0.26" },
+    { name = "exa-py", marker = "extra == 'all'", specifier = ">=2.0.2" },
+    { name = "exa-py", marker = "extra == 'search-all'", specifier = ">=2.0.2" },
+    { name = "exa-py", marker = "extra == 'search-exa'", specifier = ">=2.0.2" },
     { name = "filelock", marker = "extra == 'codex'", specifier = ">=3.13" },
     { name = "langchain", specifier = ">=1.2.11" },
     { name = "langchain-anthropic", marker = "extra == 'all'", specifier = ">=0.3.21" },
     { name = "langchain-anthropic", marker = "extra == 'anthropic'", specifier = ">=0.3.21" },
-    { name = "langchain-core", specifier = ">=1.2.10" },
-    { name = "langchain-exa", marker = "extra == 'all'", specifier = ">=1.0.0" },
-    { name = "langchain-exa", marker = "extra == 'search-all'", specifier = ">=1.0.0" },
-    { name = "langchain-exa", marker = "extra == 'search-exa'", specifier = ">=1.0.0" },
+    { name = "langchain-core", specifier = ">=1.6" },
     { name = "langchain-google-genai", marker = "extra == 'all'", specifier = ">=2.1.11" },
     { name = "langchain-google-genai", marker = "extra == 'google'", specifier = ">=2.1.11" },
     { name = "langchain-groq", marker = "extra == 'all'", specifier = ">=1.0.0" },
     { name = "langchain-groq", marker = "extra == 'groq'", specifier = ">=1.0.0" },
-    { name = "langchain-openai", marker = "extra == 'all'", specifier = ">=0.3.34" },
-    { name = "langchain-openai", marker = "extra == 'openai'", specifier = ">=0.3.34" },
+    { name = "langchain-openai", marker = "extra == 'all'", specifier = ">=1.5" },
+    { name = "langchain-openai", marker = "extra == 'openai'", specifier = ">=1.5" },
     { name = "langchain-tavily", marker = "extra == 'all'", specifier = ">=0.2.12" },
     { name = "langchain-tavily", marker = "extra == 'search'", specifier = ">=0.2.12" },
     { name = "langchain-tavily", marker = "extra == 'search-all'", specifier = ">=0.2.12" },
@@ -1498,19 +1498,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/5c/1c/97345c3caa7cc4218ec2d9399570222bd0acb63336b91b0c6ed99e883ff1/langchain_core-1.9.4.tar.gz", hash = "sha256:024eab72cff607554e5e4ac87d06459c92124c60a17c0f6626a43258f36c3a29", size = 1039725, upload-time = "2026-12-10T21:01:23.757Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/c4/bfd725d6082c4b736d804933c0aae5fdd15fdf8bdbc347b228ddc4719180/langchain_core-1.9.4-py3-none-any.whl", hash = "sha256:15d69607b6f25561d4c2ff3655d7a83e236af228fefc45814f4301f930ab720b", size = 597262, upload-time = "2026-12-10T21:01:21.94Z" },
-]
-
-[[package]]
-name = "langchain-exa"
-version = "1.2.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "exa-py" },
-    { name = "langchain-core" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/81/67/a7220c9f81ddda2e97f8dc46c3cf7452ba6f782e7f0e897cc2fdcf17eea6/langchain_exa-1.2.0.tar.gz", hash = "sha256:b0d91cb25adce02bc0fbf10fa411f71c4d6d988fda75eb06441ea43e35eaa90f", size = 114237, upload-time = "2026-11-23T17:09:34.512Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d4/b7/9f6324e41712e0cc0793bcf6756845c3b961b9f5a03b72733e563c7728f5/langchain_exa-1.2.0-py3-none-any.whl", hash = "sha256:a41bdd272ac3b5ac01371d7fc5da6dd63e11fb3a732ba42675c6125aad8fd88c", size = 8349, upload-time = "2026-11-23T17:09:33.433Z" },
 ]
 
 [[package]]

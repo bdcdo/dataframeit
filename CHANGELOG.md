@@ -7,6 +7,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- A busca do Exa usa o `exa-py` direto, sem o `langchain-exa`: os extras `search-exa`, `search-all` e `all` passam a exigir `exa-py>=2.0.2`. A ferramenta, agora `exa_search`, pede à Exa os highlights, os trechos de cada página escolhidos pela relevância à consulta, no lugar dos primeiros 1000 caracteres do texto, e entrega ao modelo só o título, a URL, a data de publicação e os trechos de cada resultado.
+- Pisos novos: `langchain-core>=1.6`, que traz os erros `ModelError` com que a classificação de retry decide; `claude-agent-sdk>=0.1.76`, que informa o status HTTP do erro, de modo que o 429 e o 529 sempre reduzem os workers no `claude_code`, e cujo campo `strict_mcp_config` substitui a flag passada por `extra_args`; e `langchain-openai>=1.5`, a primeira versão que aceita o openai 3.
+
 ## [0.12.0] - 2026-12-14
 
 ### Adicionado

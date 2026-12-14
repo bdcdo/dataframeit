@@ -11,14 +11,16 @@ Recomendado para:
 
 from __future__ import annotations
 
-import inspect
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.tools import BaseTool, StructuredTool
 from typing_extensions import override
 
 from .base import SearchProvider, register_provider, search_failure
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 # Até este número de resultados, a Exa cobra a faixa de preço mais baixa.
 _MAX_RESULTS_FAIXA_BASICA = 25
@@ -26,6 +28,22 @@ _MAX_RESULTS_FAIXA_BASICA = 25
 _STATUS_NO_TEXTO = re.compile(r"^Request failed with status code (\d{3})")
 # Crédito da conta ou orçamento da chave ou do time esgotado: só a conta resolve.
 _LIMITES_DE_USO = (402,)
+
+
+def _format_results(results: Sequence[Any]) -> str:
+    """Título, URL, data de publicação e trechos de cada resultado, para o modelo.
+
+    O str() da resposta do exa_py lista todos os campos do resultado, inclusive
+    os vazios, e gastaria tokens com linhas como "Author: None".
+    """
+    blocks = []
+    for result in results:
+        lines = [result.title or "(no title)", result.url]
+        if result.published_date:
+            lines.append(f"Published: {result.published_date}")
+        lines.extend(f"- {highlight}" for highlight in result.highlights or [])
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) or "No results."
 
 
 @register_provider
@@ -47,14 +65,14 @@ class ExaProvider(SearchProvider):
     @property
     @override
     def package_name(self) -> str:
-        """Módulo Python da integração LangChain."""
-        return "langchain_exa"
+        """Módulo Python do cliente da Exa."""
+        return "exa_py"
 
     @property
     @override
     def install_name(self) -> str:
         """Nome do pacote para pip install."""
-        return "langchain-exa"
+        return "exa-py"
 
     @property
     @override
@@ -83,7 +101,7 @@ class ExaProvider(SearchProvider):
 
     @override
     def create_tool(self, max_results: int, **kwargs: Any) -> BaseTool:
-        """Cria ferramenta ExaSearchResults.
+        """Cria a ferramenta de busca da Exa.
 
         Args:
             max_results: Número de resultados por busca.
@@ -92,36 +110,25 @@ class ExaProvider(SearchProvider):
         Returns:
             Ferramenta LangChain que recebe só a consulta.
         """
-        from langchain_exa import ExaSearchResults  # noqa: PLC0415 (extra de busca opcional)
+        from exa_py import Exa  # noqa: PLC0415 (extra de busca opcional)
 
-        # ExaSearchResults aceita num_results e text_contents_options no
-        # construtor sem usá-los: são argumentos do _run, que o modelo escolhe,
-        # e o _run devolve repr(e) em vez de levantar. A ferramenta abaixo usa
-        # só o cliente autenticado, fixa os dois limites e deixa o erro subir
-        # até o retry, como SearchToolError, ou como ProviderUsageLimitError no
-        # crédito esgotado.
-        exa = ExaSearchResults()
-        cliente = exa.client
-        # O exa-py 2 traz o conteúdo pelo `contents` do search e depreca o
-        # search_and_contents; o exa-py 1, que o langchain-exa < 1.2 fixa, só
-        # tem o search_and_contents. Os dois mandam o mesmo corpo à API.
-        contents_no_search = "contents" in inspect.signature(cliente.search).parameters
+        # Com api_key=None, a chave vem de EXA_API_KEY, e sem ela o construtor
+        # levanta ValueError. O argumento é obrigatório no exa-py 2.0.2.
+        cliente = Exa(api_key=None)
 
         def exa_search(query: str) -> str:
-            """Busca na web e devolve título, URL e trecho de cada resultado."""
+            """Busca na web e devolve título, URL e os trechos relevantes de cada resultado."""
+            # Os highlights são os trechos de cada página que a Exa escolhe pela
+            # relevância à consulta, com tamanho decidido por ela. O modelo fica
+            # só com a consulta: o número de resultados é fixo, e o erro sobe até
+            # o retry, como SearchToolError, ou como ProviderUsageLimitError no
+            # crédito esgotado.
             try:
-                if contents_no_search:
-                    resultados = cliente.search(
-                        query,
-                        num_results=max_results,
-                        contents={"text": {"max_characters": 1000}},
-                    )
-                else:
-                    resultados = cliente.search_and_contents(  # ty: ignore[deprecated]
-                        query,
-                        num_results=max_results,
-                        text={"max_characters": 1000},
-                    )
+                resultados = cliente.search(
+                    query,
+                    num_results=max_results,
+                    contents={"highlights": True},
+                )
             except Exception as erro:
                 encontrado = _STATUS_NO_TEXTO.match(str(erro))
                 raise search_failure(
@@ -131,12 +138,16 @@ class ExaProvider(SearchProvider):
                     usage_limit_statuses=_LIMITES_DE_USO,
                     usage_limit_message="crédito ou orçamento do Exa esgotado",
                 ) from erro
-            return str(resultados)
+            return _format_results(resultados.results)
 
         return StructuredTool.from_function(
             func=exa_search,
-            name=exa.name,
-            description=exa.description,
+            name="exa_search",
+            description=(
+                "Search the web with Exa. Input is a search query. Output lists the"
+                " title, URL, publication date and the passages most relevant to the"
+                " query of each result."
+            ),
         )
 
     @override

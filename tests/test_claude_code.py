@@ -9,7 +9,7 @@ import threading
 import types
 import warnings
 from contextlib import nullcontext
-from dataclasses import fields, replace
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -407,7 +407,7 @@ def test_claude_code_nao_carrega_settings_nem_mcp_do_usuario(sdk_falso):
     _chamar()
     opcoes = sdk_falso["opcoes"][0]
     assert opcoes.kwargs.get("setting_sources") == []
-    assert "strict-mcp-config" in opcoes.kwargs.get("extra_args", {})
+    assert opcoes.kwargs.get("strict_mcp_config") is True
 
 
 def test_sdk_real_monta_as_flags_de_isolamento():
@@ -418,17 +418,13 @@ def test_sdk_real_monta_as_flags_de_isolamento():
     opcoes = sdk.ClaudeAgentOptions(
         tools=[],
         setting_sources=[],
-        extra_args={"strict-mcp-config": None},
+        strict_mcp_config=True,
     )
     transporte = subprocess_cli.SubprocessCLITransport(prompt="x", options=opcoes)
     transporte._cli_path = "claude"
     comando = transporte._build_command()
 
-    # Conforme a versão, o SDK emite '--setting-sources=' ou '--setting-sources', ''
-    if "--setting-sources=" in comando:
-        pass
-    else:
-        assert comando[comando.index("--setting-sources") + 1] == ""
+    assert _valor_da_flag(comando, "--setting-sources") == ""
     assert "--strict-mcp-config" in comando
 
 
@@ -1014,11 +1010,7 @@ def test_sdk_real_classifica_pelo_resultado_de_erro_e_soma_o_custo(monkeypatch):
 
 
 def test_sdk_real_nao_repete_o_401(monkeypatch):
-    sdk = pytest.importorskip("claude_agent_sdk")
-    # As versões do SDK que não leem api_error_status entregam o ResultMessage
-    # sem status, e o erro fica transitório.
-    if "api_error_status" not in {campo.name for campo in fields(sdk.ResultMessage)}:
-        pytest.skip("ResultMessage desta versão do SDK não traz api_error_status")
+    pytest.importorskip("claude_agent_sdk")
 
     erro, chamadas = _chamar_pelo_sdk_real(monkeypatch)
 

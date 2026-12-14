@@ -48,40 +48,60 @@ def _config(**busca):
 
 @pytest.fixture
 def exa_falso(monkeypatch):
-    pytest.importorskip("langchain_exa")
-    import exa_py  # noqa: PLC0415 (o langchain_exa, pulado acima quando ausente, traz o exa_py)
+    exa_py = pytest.importorskip("exa_py")
 
     monkeypatch.setenv("EXA_API_KEY", "chave-de-teste")
-    chamadas = []
+    # O teste lê as chamadas e preenche os resultados que a busca devolve.
+    falso = SimpleNamespace(chamadas=[], resultados=[])
 
     def search(self, query, *, num_results=None, contents=None):
-        chamadas.append((query, {"num_results": num_results, "contents": contents}))
-        return "resultados"
+        falso.chamadas.append((query, {"num_results": num_results, "contents": contents}))
+        return SimpleNamespace(results=falso.resultados)
 
     monkeypatch.setattr(exa_py.Exa, "search", search)
-    return chamadas
+    return falso
 
 
-def test_exa_respeita_max_results_e_limite_de_texto(exa_falso):
+def test_exa_respeita_max_results_e_pede_highlights(exa_falso):
 
     ferramenta = get_provider("exa").create_tool(max_results=3)
     ferramenta.invoke({"query": "dipirona anvisa"})
 
-    assert exa_falso == [
-        ("dipirona anvisa", {"num_results": 3, "contents": {"text": {"max_characters": 1000}}})
+    assert exa_falso.chamadas == [
+        ("dipirona anvisa", {"num_results": 3, "contents": {"highlights": True}})
     ]
 
 
-def test_exa_expoe_so_a_consulta_ao_modelo(exa_falso):
+def test_exa_entrega_ao_modelo_titulo_url_data_e_trechos(exa_falso):
+    exa_falso.resultados[:] = [
+        SimpleNamespace(
+            title="Resolução da Anvisa",
+            url="https://anvisa.gov.br/r",
+            published_date="2026-03-01",
+            highlights=["trecho um", "trecho dois"],
+        ),
+        SimpleNamespace(
+            title=None, url="https://exemplo.org", published_date=None, highlights=None
+        ),
+    ]
 
-    ferramenta = get_provider("exa").create_tool(max_results=3)
-    assert set(ferramenta.args) == {"query"}
+    saida = get_provider("exa").create_tool(max_results=3).invoke({"query": "x"})
+
+    assert saida == (
+        "Resolução da Anvisa\nhttps://anvisa.gov.br/r\nPublished: 2026-03-01\n"
+        "- trecho um\n- trecho dois\n\n(no title)\nhttps://exemplo.org"
+    )
+
+
+def test_exa_sem_resultados_diz_isso_ao_modelo(exa_falso):
+    saida = get_provider("exa").create_tool(max_results=3).invoke({"query": "x"})
+
+    assert saida == "No results."
 
 
 def _exa_que_falha(monkeypatch, erro_do_cliente):
     """Cliente do Exa cuja busca levanta o erro; devolve uma entrada por chamada."""
-    pytest.importorskip("langchain_exa")
-    import exa_py  # noqa: PLC0415 (o langchain_exa, pulado acima quando ausente, traz o exa_py)
+    exa_py = pytest.importorskip("exa_py")
 
     monkeypatch.setenv("EXA_API_KEY", "chave-de-teste")
     chamadas = []
@@ -720,7 +740,7 @@ def test_credito_esgotado_do_exa_interrompe_a_execucao(monkeypatch, paralelo):
     ):
         resultado = _rodar_agente_real(
             monkeypatch,
-            "exa_search_results_json",
+            "exa_search",
             search_provider="exa",
             parallel_requests=paralelo,
         )

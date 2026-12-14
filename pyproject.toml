@@ -52,12 +52,13 @@ classifiers = [
 dependencies = [
     # Menores versões com que a suíte passa, conferidas pelo job lowest-direct
     # do CI (tests.yml). langchain < 1.2.11 fixa langgraph < 1.1, que quebra no
-    # import com o langgraph-prebuilt atual; pydantic < 2.12 chama a
+    # import com o langgraph-prebuilt atual; langchain-core < 1.6 não tem os
+    # erros ModelError, com que errors.py decide o retry; pydantic < 2.12 chama a
     # default_factory com os dados validados vazios quando o campo que ela lê
     # falhou, e o KeyError dela escapa da retomada em vez de acusar o campo;
     # pandas < 2.1.2 é instalado com numpy 2, com que é binariamente incompatível.
     "langchain>=1.2.11",
-    "langchain-core>=1.2.10",
+    "langchain-core>=1.6",
     "pandas>=2.1.2",
     "pydantic>=2.12",
     "tqdm>=4.1.0",
@@ -70,7 +71,8 @@ google = [
     "langchain-google-genai>=2.1.11",
 ]
 openai = [
-    "langchain-openai>=0.3.34",
+    # A primeira versão que aceita o openai 3.
+    "langchain-openai>=1.5",
 ]
 anthropic = [
     "langchain-anthropic>=0.3.21",
@@ -79,7 +81,8 @@ groq = [
     "langchain-groq>=1.0.0",
 ]
 claude-code = [
-    "claude-agent-sdk>=0.1.48",
+    # A primeira versão que informa o status HTTP do erro (api_error_status).
+    "claude-agent-sdk>=0.1.76",
 ]
 codex = [
     "filelock>=3.13",
@@ -103,20 +106,21 @@ search = [
     "langchain-tavily>=0.2.12",
 ]
 search-exa = [
-    "langchain-exa>=1.0.0",
+    # A primeira versão 2 que devolve os highlights.
+    "exa-py>=2.0.2",
 ]
 search-all = [
     "langchain-tavily>=0.2.12",
-    "langchain-exa>=1.0.0",
+    "exa-py>=2.0.2",
 ]
 all = [
     "langchain-google-genai>=2.1.11",
-    "langchain-openai>=0.3.34",
+    "langchain-openai>=1.5",
     "langchain-anthropic>=0.3.21",
     "langchain-groq>=1.0.0",
     "langchain-tavily>=0.2.12",
-    "langchain-exa>=1.0.0",
-    "claude-agent-sdk>=0.1.48",
+    "exa-py>=2.0.2",
+    "claude-agent-sdk>=0.1.76",
     "polars>=1.10",
     "pyarrow>=12.0.0",
     "openpyxl>=3.1",
@@ -283,13 +287,9 @@ filterwarnings = [
     # O langsmith, que o langchain-core instala, chama no import do seu plugin
     # do pytest a função que o Python 3.14 depreca.
     "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning",
-    # No piso das dependências: o pyarrow 12 chama ao gravar parquet o
-    # is_sparse que o pandas 2.1 depreca, o claude-agent-sdk 0.1.48 deixa
-    # abertos os streams do anyio de cada consulta, e o SDK da OpenAI avisa ao
-    # serializar a resposta com o modelo no campo parsed.
+    # No piso das dependências, o pyarrow 12 chama ao gravar parquet o
+    # is_sparse que o pandas 2.1 depreca.
     "ignore:is_sparse is deprecated:FutureWarning",
-    "ignore:Unclosed <MemoryObject(Send|Receive)Stream:ResourceWarning",
-    "ignore:(?s)Pydantic serializer warnings.*field_name='parsed':UserWarning",
 ]
 
 [tool.coverage.run]
