@@ -243,7 +243,7 @@ Para debugar e auditar o raciocínio do agente, use o parâmetro `save_trace`.
         {"type": "tool", "content": "[resultados da busca]", "tool_call_id": "..."}
     ],
     "search_queries": ["query1", "query2"],
-    "total_tool_calls": 3,  # as duas buscas e a resposta estruturada
+    "total_tool_calls": 3,  # as duas buscas e a resposta estruturada (2 na saída nativa da Anthropic)
     "duration_seconds": 3.45,
     "model": "gpt-6-luna"
 }

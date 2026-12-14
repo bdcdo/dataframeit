@@ -313,11 +313,83 @@ _OPENAI_API_HOST = "api.openai.com"
 def build_structured_llm(pydantic_model: type[BaseModel], config: LLMConfig) -> Runnable[Any, Any]:
     """Modelo com structured output para ``pydantic_model``.
 
-    O método (json_schema, tool calling) é o padrão de cada integração
-    LangChain. ``include_raw=True`` mantém a mensagem crua, de onde sai o
-    ``usage_metadata``.
+    Na Anthropic, o método é a saída estruturada nativa (json_schema) quando o
+    esquema cabe nela (ver ``native_structured_output``); nos demais casos, o
+    padrão de cada integração LangChain. ``include_raw=True`` mantém a mensagem
+    crua, de onde sai o ``usage_metadata``.
     """
-    return chat_model(config).with_structured_output(pydantic_model, include_raw=True)
+    kwargs = {"method": "json_schema"} if native_structured_output(pydantic_model, config) else {}
+    return chat_model(config).with_structured_output(pydantic_model, include_raw=True, **kwargs)
+
+
+# Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:
+# campos fora de `required` e uniões (anyOf, oneOf ou lista de tipos). Acima
+# deles, a API recusa a chamada com erro 400.
+_ANTHROPIC_MAX_OPTIONAL = 24
+_ANTHROPIC_MAX_UNIONS = 16
+# Chaves que dão tipo a um nó do JSON Schema; o nó sem nenhuma delas é `Any`.
+_SCHEMA_KINDS = frozenset({"type", "anyOf", "oneOf", "allOf", "const", "enum"})
+
+
+def native_structured_output(pydantic_model: type[BaseModel], config: LLMConfig) -> bool:
+    """Se a resposta vem pela saída estruturada nativa da Anthropic (``output_config.format``).
+
+    A saída nativa restringe a geração ao esquema e dispensa forçar a
+    ferramenta, que os modelos atuais da Anthropic recusam com erro 400. Ela
+    aceita só parte do JSON Schema: objeto de chaves livres (``dict``,
+    ``extra="allow"``) só pode sair vazio, ``Any`` e esquema recursivo são
+    recusados, e há teto de campos opcionais e de uniões. Com esse esquema, a
+    resposta vem por tool calling, que aceita o esquema inteiro. As restrições
+    de valor que a API não aceita, como ``ge`` e ``max_length``, saem do
+    esquema enviado, e o modelo Pydantic continua a validá-las.
+    """
+    if config.provider != "anthropic":
+        return False
+    schema = pydantic_model.model_json_schema()
+    counts = {"optional": 0, "union": 0}
+    return (
+        schema.get("type") == "object"
+        and _fits_native_output(schema, schema.get("$defs", {}), (), counts)
+        and counts["optional"] <= _ANTHROPIC_MAX_OPTIONAL
+        and counts["union"] <= _ANTHROPIC_MAX_UNIONS
+    )
+
+
+def _fits_native_output(
+    node: dict[str, Any], defs: dict[str, Any], seen: tuple[str, ...], counts: dict[str, int]
+) -> bool:
+    """Confere um nó do esquema e soma os campos opcionais e as uniões dele.
+
+    Toda união conta, inclusive a de itens de lista e a de uma definição. Cada
+    uso de uma definição de ``$defs`` conta de novo, porque a API monta o
+    esquema expandido; ``seen`` guarda as definições do caminho, e uma que
+    volta nele é recursão. Tupla de tamanho fixo (``prefixItems``) não cabe: a
+    API não restringe a posição dos itens, e a lista sairia sem tipo.
+    """
+    ref = node.get("$ref")
+    if ref is not None:
+        name = ref.rpartition("/")[2]
+        if name in seen or name not in defs:
+            return False
+        return _fits_native_output(defs[name], defs, (*seen, name), counts)
+    if not _SCHEMA_KINDS.intersection(node):
+        return False
+    if node.get("additionalProperties", False) is not False:
+        return False
+    if "patternProperties" in node or "prefixItems" in node:
+        return False
+    counts["union"] += bool({"anyOf", "oneOf"} & node.keys() or isinstance(node.get("type"), list))
+    children = [*node.get("anyOf", ()), *node.get("oneOf", ()), *node.get("allOf", ())]
+    children.append(node.get("items"))
+    required = set(node.get("required", ()))
+    for name, prop in node.get("properties", {}).items():
+        counts["optional"] += name not in required
+        children.append(prop)
+    return all(
+        _fits_native_output(child, defs, seen, counts)
+        for child in children
+        if isinstance(child, dict)
+    )
 
 
 def call_langchain(  # noqa: C901 (cada caminho de recusa preserva o uso antes da correção)
@@ -369,8 +441,10 @@ def call_langchain(  # noqa: C901 (cada caminho de recusa preserva o uso antes d
             _add_usage(usage_total, usage if usage is not None else capture.usage)
             _request_correction(pydantic_model, None, error, correction, raw_text=raw_text)
         except OutputParserException as error:
-            # Resposta sem tool call quando o modelo não aceita tool_choice forçado,
-            # ou com thinking na Anthropic: o parser levanta dentro da chamada.
+            # Resposta sem tool call quando a integração não pode forçar a
+            # ferramenta: modelo da Anthropic que recusa tool_choice forçado, com
+            # esquema fora da saída nativa, ou Gemini com cached_content. A
+            # integração levanta dentro da chamada.
             # Sem llm_output, o texto do erro é aviso interno do LangChain, que não
             # ajuda o modelo; o pedido fica o genérico de formato. O callback
             # recebe o uso mesmo quando o parser não devolve a mensagem.
@@ -608,7 +682,19 @@ def _request_correction(
     valor na mensagem. A classificação da exceção é pela classe, não pelo texto.
     """
     payload, raw_from_message = _raw_payload(raw_message)
-    raw_text = raw_text or raw_from_message
+    request, message = _rejected_output(pydantic_model, error, payload)
+    correction["ai"] = raw_text or raw_from_message or None
+    correction["human"] = request
+    raise ProviderRejectedOutputError(message)
+
+
+def _rejected_output(
+    pydantic_model: type[BaseModel], error: Exception | None, payload: dict[str, Any] | None
+) -> tuple[str, str]:
+    """O pedido de correção que volta ao modelo e a mensagem da exceção da resposta recusada.
+
+    O pedido leva o valor recusado de cada erro; a mensagem, não.
+    """
     validation_error = _validation_error_of(error, pydantic_model, payload)
     if validation_error is not None:
         detail = _format_validation_error(validation_error)
@@ -619,10 +705,8 @@ def _request_correction(
     else:
         detail = "A resposta não veio no formato estruturado pedido."
         summary = "Structured output retornou None"
-    correction["ai"] = raw_text or None
-    correction["human"] = _CORRECTION_REQUEST.format(errors=detail)
-    msg = f"Falha no parsing do structured output: {summary}"
-    raise ProviderRejectedOutputError(msg)
+    request = _CORRECTION_REQUEST.format(errors=detail)
+    return request, f"Falha no parsing do structured output: {summary}"
 
 
 _CORRECTION_REQUEST = (

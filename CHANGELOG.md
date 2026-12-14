@@ -12,6 +12,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 - A busca do Exa usa o `exa-py` direto, sem o `langchain-exa`: os extras `search-exa`, `search-all` e `all` passam a exigir `exa-py>=2.0.2`. A ferramenta, agora `exa_search`, pede à Exa os highlights, os trechos de cada página escolhidos pela relevância à consulta, no lugar dos primeiros 1000 caracteres do texto, e entrega ao modelo só o título, a URL, a data de publicação e os trechos de cada resultado.
 - Pisos novos: `langchain-core>=1.6`, que traz os erros `ModelError` com que a classificação de retry decide; `claude-agent-sdk>=0.1.76`, que informa o status HTTP do erro, de modo que o 429 e o 529 sempre reduzem os workers no `claude_code`, e cujo campo `strict_mcp_config` substitui a flag passada por `extra_args`; e `langchain-openai>=1.5`, a primeira versão que aceita o openai 3.
 
+### Corrigido
+
+- Com `provider="anthropic"`, a resposta vem pela saída estruturada nativa (`output_config.format`) na chamada direta e no agente de busca, quando o schema cabe nela; senão, por tool calling, que no agente de busca esses modelos continuam recusando. O agente de busca forçava a ferramenta da resposta (`tool_choice` `any`), e o Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e o Mythos 5.2 recusavam toda linha com erro 400. No agente, a resposta nativa recusada pelo modelo Pydantic volta ao modelo com o pedido de correção na mesma execução, sem repetir as buscas; depois de `max_retries` respostas recusadas na linha, mesmo com buscas entre elas, a linha termina com `ProviderOutputError`, sem nova tentativa e sem o valor recusado na mensagem. (#425)
+- O extra `anthropic` exige `langchain-anthropic>=1.7.11`, a primeira versão que não força a ferramenta nesses modelos, e o `dataframeit` exige `langchain>=1.4.0`, que deixa de ligar as ferramentas de busca como `strict` junto da saída nativa. (#425)
+
 ## [0.12.0] - 2026-12-14
 
 ### Adicionado

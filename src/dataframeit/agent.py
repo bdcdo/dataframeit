@@ -12,6 +12,7 @@ import time
 from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypedDict, cast
+from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError, create_model
 from typing_extensions import override
@@ -46,9 +47,11 @@ from .llm import (
     _clear_failed_usage,
     _parse_usage_metadata,
     _ParserUsageCapture,
+    _rejected_output,
     _set_failed_usage,
     _take_failed_usage,
     chat_model,
+    native_structured_output,
     prompt_content,
 )
 from .search import get_provider
@@ -62,8 +65,11 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from uuid import UUID
 
+    from langchain.agents.middleware import AgentMiddleware, ModelRequest
+    from langchain_core.messages import AnyMessage
     from langchain_core.runnables import Runnable
     from pydantic.fields import FieldInfo
 
@@ -472,7 +478,7 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # ser trocado em langchain.agents.
     from langchain.agents import create_agent  # noqa: PLC0415
     from langchain.agents.middleware import ToolCallLimitMiddleware  # noqa: PLC0415
-    from langchain.agents.structured_output import ToolStrategy  # noqa: PLC0415
+    from langchain.agents.structured_output import ProviderStrategy, ToolStrategy  # noqa: PLC0415
 
     search_config = _search_config(config)
 
@@ -486,17 +492,26 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # Sem teto, um modelo que insiste em buscar gasta créditos até o limite de
     # recursão do grafo. "continue" bloqueia as buscas excedentes e deixa o
     # modelo responder com o que já tem.
+    middleware: list[Any] = [
+        ToolCallLimitMiddleware(
+            tool_name=search_tool.name,
+            run_limit=search_config.max_search_calls,
+            exit_behavior="continue",
+        )
+    ]
+    # O ToolStrategy força a ferramenta da resposta (tool_choice "any"), que os
+    # modelos atuais da Anthropic recusam; o ProviderStrategy usa a saída
+    # estruturada nativa, e a busca segue com tool_choice livre.
+    if native_structured_output(pydantic_model, config):
+        response_format: Any = ProviderStrategy(pydantic_model)
+        middleware.append(_native_output_correction(pydantic_model, config.max_retries))
+    else:
+        response_format = ToolStrategy(pydantic_model)
     agent = create_agent(
         model=chat_model(config),
         tools=[search_tool],
-        response_format=ToolStrategy(pydantic_model),
-        middleware=[
-            ToolCallLimitMiddleware(
-                tool_name=search_tool.name,
-                run_limit=search_config.max_search_calls,
-                exit_behavior="continue",
-            )
-        ],
+        response_format=response_format,
+        middleware=middleware,
     )
     return SearchAgent(agent=agent, provider=provider, tool_name=search_tool.name)
 
@@ -599,6 +614,56 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         config.max_delay,
         on_failure=_on_failure,
     )
+
+
+# Prefixo do id dos pedidos de correção da saída nativa no estado do agente.
+_CORRECTION_ID = "dataframeit-correcao-"
+
+
+def _native_output_correction(
+    pydantic_model: type[BaseModel], attempts: int
+) -> AgentMiddleware[Any, Any]:
+    """Middleware que devolve ao modelo a resposta nativa recusada, com o pedido de correção.
+
+    O ToolStrategy devolve o erro de validação ao modelo dentro da mesma
+    execução; o ProviderStrategy levanta StructuredOutputValidationError. Aqui a
+    correção acontece dentro da execução, com os resultados das buscas no
+    contexto, e a resposta recusada e o pedido entram no estado do agente, de
+    onde saem o uso e o trace. As recusas se contam pelos pedidos de correção já
+    no estado, porque o modelo pode buscar de novo entre uma e outra. Depois de
+    ``attempts`` respostas recusadas na linha, o erro é definitivo: tentar a
+    linha de novo do zero pagaria as buscas outra vez. A mensagem leva o caminho
+    e a regra de cada erro, sem o valor recusado.
+    """
+    from langchain.agents.middleware import ModelResponse, wrap_model_call  # noqa: PLC0415
+    from langchain.agents.structured_output import (  # noqa: PLC0415
+        StructuredOutputValidationError,
+    )
+    from langchain_core.messages import HumanMessage  # noqa: PLC0415
+
+    @wrap_model_call
+    def corrigir(
+        request: ModelRequest[Any], handler: Callable[[ModelRequest[Any]], ModelResponse[Any]]
+    ) -> ModelResponse[Any]:
+        added: list[AnyMessage] = []
+        rejections = sum(str(message.id).startswith(_CORRECTION_ID) for message in request.messages)
+        while True:
+            try:
+                response = handler(request.override(messages=[*request.messages, *added]))
+            except StructuredOutputValidationError as error:
+                rejections += 1
+                correction, message = _rejected_output(pydantic_model, error.source, None)
+                if rejections >= attempts:
+                    raise ProviderOutputError(message) from error
+                request_id = f"{_CORRECTION_ID}{uuid4().hex}"
+                added += [error.ai_message, HumanMessage(content=correction, id=request_id)]
+            else:
+                return ModelResponse(
+                    result=[*added, *response.result],
+                    structured_response=response.structured_response,
+                )
+
+    return corrigir
 
 
 def _run_nested_searches(
@@ -1220,7 +1285,8 @@ def _extract_trace(  # noqa: PLR0913, PLR0917 (os dados do trace vêm de fontes 
 
     Returns:
         Dicionário com trace estruturado. total_tool_calls conta todas as
-        chamadas de ferramenta, inclusive a de structured output.
+        chamadas de ferramenta, inclusive a de structured output quando a
+        resposta vem por ferramenta (ToolStrategy).
     """
     messages = agent_result.get("messages", [])
     blocked = _blocked_tool_call_ids(messages)

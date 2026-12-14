@@ -243,7 +243,7 @@ To debug and audit agent reasoning, use the `save_trace` parameter.
         {"type": "tool", "content": "[search results]", "tool_call_id": "..."}
     ],
     "search_queries": ["query1", "query2"],
-    "total_tool_calls": 3,  # the two searches and the structured answer
+    "total_tool_calls": 3,  # the two searches and the structured answer (2 with Anthropic native output)
     "duration_seconds": 3.45,
     "model": "gpt-6-luna"
 }

@@ -199,6 +199,14 @@ resultado = dataframeit(
 | `claude-opus-5-5` | Máxima qualidade, agêntico | $4.00 / $20.00 |
 | `claude-haiku-4-5` | Rápido, econômico | $1.00 / $5.00 |
 
+### Saída estruturada
+
+Na chamada direta e no agente de busca, a resposta vem pela saída estruturada nativa da Anthropic (`output_config.format`), que restringe a geração ao schema do modelo Pydantic. Ela aceita só parte do JSON Schema, e a resposta vem por tool calling quando o modelo tem campo `dict` de chaves livres, `extra="allow"`, `Any`, referência recursiva ou tupla de tamanho fixo, ou passa de 24 campos opcionais ou de 16 uniões (`X | None` conta, inclusive em item de lista), somados os submodelos, e o submodelo usado em mais de um campo conta uma vez por campo. Restrições de valor que a API não aceita, como `ge`, `le` e `max_length`, saem do schema enviado e continuam validadas pelo Pydantic.
+
+Na saída nativa, a resposta que o modelo Pydantic recusa volta ao modelo com o pedido de correção. No agente de busca, a correção acontece dentro da mesma execução, sem repetir as buscas, e depois de `max_retries` respostas recusadas a linha termina com `ProviderOutputError`, sem nova tentativa.
+
+Com tool calling, o Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e o Mythos 5.2 não aceitam forçar a ferramenta. Na chamada direta, a resposta que vem sem a ferramenta volta ao modelo com o pedido de correção. No agente de busca, a API recusa a chamada com erro 400: o schema precisa caber na saída nativa, ou o modelo precisa ser outro.
+
 ## Groq
 
 ```bash

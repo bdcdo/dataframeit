@@ -1,0 +1,395 @@
+"""Saída estruturada da Anthropic: nativa quando o esquema cabe, ferramenta quando não cabe.
+
+Os modelos atuais da Anthropic (Claude Opus 5.5, Sonnet 5.5, Fable 5.1 e 5.2 e
+Mythos 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes montam o corpo real da
+chamada com o langchain-anthropic, sem rede.
+"""
+
+import json
+from enum import StrEnum
+from typing import Annotated, Any, Literal
+from unittest.mock import MagicMock
+
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
+
+from dataframeit.agent import build_search_agent, call_agent
+from dataframeit.errors import ProviderOutputError
+from dataframeit.llm import (
+    LLMConfig,
+    SearchConfig,
+    build_structured_llm,
+    call_langchain,
+    native_structured_output,
+    prompt_content,
+)
+
+ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+
+TEMPLATE = "Instruções fixas.\n\nTexto a analisar:\n{texto}"
+MARCA = {"type": "ephemeral"}
+# Um modelo que aceita ferramenta forçada e um que a recusa.
+MODELOS = ["claude-sonnet-5", "claude-opus-5-5"]
+
+
+class Resposta(BaseModel):
+    campo: str
+
+
+class ComDict(BaseModel):
+    contagem: dict[str, int]
+
+
+def _config(model="claude-opus-5-5", provider="anthropic", max_retries=1, **kwargs):
+    return LLMConfig(
+        model=model,
+        provider=provider,
+        api_key="chave-falsa",
+        max_retries=max_retries,
+        base_delay=0.0,
+        max_delay=0.0,
+        rate_limit_delay=0.0,
+        **kwargs,
+    )
+
+
+class _Enviado(Exception):
+    """Interrompe a chamada depois de montado o corpo, antes da rede."""
+
+
+def _corpo_enviado(monkeypatch, runnable, entrada):
+    corpos = []
+
+    def create(self, payload):
+        corpos.append(payload)
+        raise _Enviado
+
+    monkeypatch.setattr(ChatAnthropic, "_create", create)
+    with pytest.raises(_Enviado):
+        runnable.invoke(entrada)
+    return corpos[0]
+
+
+@pytest.fixture
+def busca(monkeypatch):
+    """Tavily sem rede: a ferramenta é montada, e o modelo falso não a chama."""
+    pytest.importorskip("langchain_tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "chave-falsa")
+
+
+def _config_de_busca(model="claude-opus-5-5", max_retries=1):
+    return _config(model, max_retries=max_retries, search_config=SearchConfig(enabled=True))
+
+
+# =============================================================================
+# Corpo da chamada
+# =============================================================================
+
+
+@pytest.mark.parametrize("model", MODELOS)
+def test_chamada_direta_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, model):
+    blocos = prompt_content(TEMPLATE, "o texto", "anthropic")
+    payload = _corpo_enviado(
+        monkeypatch, build_structured_llm(Resposta, _config(model)), [("human", blocos)]
+    )
+
+    assert "tool_choice" not in payload
+    assert "tools" not in payload
+    formato = payload["output_config"]["format"]
+    assert formato["type"] == "json_schema"
+    assert formato["schema"]["properties"] == {"campo": {"type": "string", "title": "Campo"}}
+    # O cache de prompt continua: o bloco fixo leva o marcador.
+    assert payload["messages"][0]["content"][0]["cache_control"] == MARCA
+
+
+@pytest.mark.parametrize("model", MODELOS)
+def test_agente_de_busca_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, busca, model):
+    agente = build_search_agent(Resposta, _config_de_busca(model)).agent
+    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
+
+    assert "tool_choice" not in payload
+    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
+    assert "strict" not in payload["tools"][0]  # fora dos tetos de opcionais e uniões
+    assert payload["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_esquema_fora_da_saida_nativa_usa_a_ferramenta(monkeypatch):
+    """Com dict de chaves livres, a saída nativa só devolveria {}; vai a ferramenta."""
+    payload = _corpo_enviado(
+        monkeypatch, build_structured_llm(ComDict, _config("claude-sonnet-5")), "oi"
+    )
+
+    assert "output_config" not in payload
+    assert payload["tool_choice"] == {"type": "tool", "name": "ComDict"}
+
+
+def test_esquema_fora_da_saida_nativa_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch):
+    """O langchain-anthropic deixa o tool_choice livre; a falta da ferramenta vira correção."""
+    with pytest.warns(UserWarning, match="forced tool calling"):
+        llm = build_structured_llm(ComDict, _config("claude-opus-5-5"))
+    payload = _corpo_enviado(monkeypatch, llm, "oi")
+
+    assert "tool_choice" not in payload
+    assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
+
+
+def test_agente_com_esquema_fora_da_saida_nativa_usa_a_ferramenta(monkeypatch, busca):
+    agente = build_search_agent(ComDict, _config_de_busca("claude-sonnet-5")).agent
+    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
+
+    assert "output_config" not in payload
+    assert payload["tool_choice"] == {"type": "any"}
+
+
+@pytest.mark.parametrize("provider", ["openai", "google_genai", "groq"])
+def test_outros_providers_seguem_o_metodo_padrao(monkeypatch, provider):
+    base_llm = MagicMock()
+    monkeypatch.setattr("dataframeit.llm._create_langchain_llm", lambda *a, **k: base_llm)
+    build_structured_llm(Resposta, _config("m", provider))
+
+    assert native_structured_output(Resposta, _config("m", provider)) is False
+    base_llm.with_structured_output.assert_called_once_with(Resposta, include_raw=True)
+
+
+# =============================================================================
+# Resposta da saída nativa
+# =============================================================================
+
+
+class ComRegra(BaseModel):
+    campo: str
+
+    @field_validator("campo")
+    @classmethod
+    def _so_maiusculas(cls, valor: str) -> str:
+        if not valor.isupper():
+            msg = "só maiúsculas"
+            raise ValueError(msg)
+        return valor
+
+
+_USO = {"input_tokens": 10, "output_tokens": 1, "total_tokens": 11}
+
+
+def _busca(query):
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": "tavily_search", "args": {"query": query}, "id": query}],
+        usage_metadata=_USO,
+    )
+
+
+def _respostas_do_modelo(monkeypatch, respostas):
+    """O ChatAnthropic responde em ordem: o texto vem depois de um bloco de raciocínio."""
+    respostas = iter(respostas)
+    chamadas = []
+
+    def generate(self, messages, stop=None, run_manager=None, **kwargs):
+        chamadas.append((messages, kwargs))
+        resposta = next(respostas)
+        if isinstance(resposta, str):
+            content: list[str | dict[Any, Any]] = [
+                {"type": "thinking", "thinking": "", "signature": "s"},
+                {"type": "text", "text": resposta},
+            ]
+            resposta = AIMessage(content=content, usage_metadata=_USO)
+        return ChatResult(generations=[ChatGeneration(message=resposta)])
+
+    monkeypatch.setattr(ChatAnthropic, "_generate", generate)
+    return chamadas
+
+
+def test_resposta_recusada_volta_ao_modelo_com_o_pedido_de_correcao(monkeypatch):
+    chamadas = _respostas_do_modelo(monkeypatch, ['{"campo": "minusculas"}', '{"campo": "OK"}'])
+    with pytest.warns(UserWarning, match="Tentativa 1/2 falhou"):
+        resultado = call_langchain("o texto", ComRegra, TEMPLATE, _config(max_retries=2))
+
+    assert resultado["data"] == {"campo": "OK"}
+    assert all(kwargs["output_config"]["format"]["type"] == "json_schema" for _, kwargs in chamadas)
+    segunda = chamadas[1][0]
+    assert segunda[0].content[0]["cache_control"] == MARCA
+    assert segunda[1].content == '{"campo": "minusculas"}'
+    assert "campo: Value error, só maiúsculas" in segunda[2].content
+
+
+def test_agente_corrige_a_resposta_nativa_sem_refazer_a_linha(monkeypatch, busca):
+    """A correção volta ao modelo na mesma execução, sem repetir as buscas."""
+    chamadas = _respostas_do_modelo(monkeypatch, ['{"campo": "minusculas"}', '{"campo": "OK"}'])
+    config = _config_de_busca(max_retries=2)
+    resultado = call_agent("o texto", ComRegra, TEMPLATE, config, save_trace="full")
+
+    assert resultado["data"] == {"campo": "OK"}
+    assert resultado["_retry_info"]["retries"] == 0
+    segunda = chamadas[1][0]
+    assert segunda[0].content[0]["cache_control"] == MARCA
+    assert segunda[1].content[-1]["text"] == '{"campo": "minusculas"}'
+    assert "campo: Value error, só maiúsculas" in segunda[2].content
+    # A resposta recusada entra no estado: o uso e o trace a contam.
+    assert resultado["usage"]["input_tokens"] == 20
+    tipos = [mensagem["type"] for mensagem in resultado["trace"]["messages"]]
+    assert tipos == ["human", "ai", "human", "ai"]
+
+
+def test_agente_esgota_as_correcoes_sem_refazer_a_linha(monkeypatch, busca):
+    """Depois de max_retries respostas recusadas, o erro é definitivo: as buscas não se repetem."""
+    chamadas = _respostas_do_modelo(monkeypatch, ['{"campo": "a"}', '{"campo": "valor-secreto"}'])
+    with (
+        pytest.warns(UserWarning, match="Erro não-recuperável"),
+        pytest.raises(ProviderOutputError) as info,
+    ):
+        call_agent("o texto", ComRegra, TEMPLATE, _config_de_busca(max_retries=2))
+
+    assert len(chamadas) == 2
+    assert "campo" in str(info.value)
+    assert "valor-secreto" not in str(info.value)
+    assert info.value.row_usage["input_tokens"] == 20  # ty: ignore[unresolved-attribute]
+
+
+def test_agente_soma_as_recusas_com_buscas_entre_elas(monkeypatch, busca):
+    """Depois do pedido de correção, o modelo pode buscar de novo; o teto vale para a linha."""
+    from langchain_tavily import TavilySearch  # noqa: PLC0415
+
+    monkeypatch.setattr(TavilySearch, "_run", lambda self, *a, **k: {"results": []})
+    recusada = '{"campo": "minusculas"}'
+    chamadas = _respostas_do_modelo(
+        monkeypatch, [recusada, _busca("a"), recusada, _busca("b"), '{"campo": "OK"}']
+    )
+    with (
+        pytest.warns(UserWarning, match="Erro não-recuperável"),
+        pytest.raises(ProviderOutputError),
+    ):
+        call_agent("o texto", ComRegra, TEMPLATE, _config_de_busca(max_retries=2))
+
+    assert len(chamadas) == 3
+
+
+def test_agente_com_resposta_nativa_fora_do_json(monkeypatch, busca):
+    """Resposta cortada (max_tokens) ou recusa não chega a ser JSON."""
+    _respostas_do_modelo(monkeypatch, ["texto solto"])
+    with (
+        pytest.warns(UserWarning, match="Erro não-recuperável"),
+        pytest.raises(ProviderOutputError) as info,
+    ):
+        call_agent("o texto", ComRegra, TEMPLATE, _config_de_busca())
+
+    assert str(info.value) == (
+        "Falha no parsing do structured output: resposta fora do esquema (ValueError)"
+    )
+
+
+# =============================================================================
+# Esquemas que cabem na saída nativa
+# =============================================================================
+
+
+class Cor(StrEnum):
+    AZUL = "azul"
+    VERDE = "verde"
+
+
+class Sub(BaseModel):
+    valor: int
+
+
+class Gato(BaseModel):
+    tipo: Literal["gato"]
+    miado: str
+
+
+class Cao(BaseModel):
+    tipo: Literal["cao"]
+    latido: str
+
+
+class Cabe(BaseModel):
+    """Tipos comuns nos esquemas do dataframeit."""
+
+    decisao: Literal["procedente", "improcedente"]
+    cor: Cor
+    nota: int = Field(ge=0, le=10)
+    resumo: str = Field(max_length=200)
+    data: str | None = None
+    sub: Sub | None = None
+    subs: list[Sub] = []
+    lista: list[int] = []
+    pet: Annotated[Gato | Cao, Field(discriminator="tipo")]
+
+
+class No(BaseModel):
+    nome: str
+    filhos: list["No"] = []
+
+
+class ComNo(BaseModel):
+    raiz: No
+
+
+class ExtraLivre(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    campo: str
+
+
+def _modelo_com(anotacoes: dict[str, Any], padrao: object = ...) -> type[BaseModel]:
+    """Modelo gerado; com ``padrao``, todo campo é opcional."""
+    padroes = {} if padrao is ... else dict.fromkeys(anotacoes, padrao)
+    return type("Gerado", (BaseModel,), {"__annotations__": anotacoes, **padroes})
+
+
+def _opcionais(n: int) -> type[BaseModel]:
+    return _modelo_com({f"c{i}": int for i in range(n)}, padrao=0)
+
+
+def _unioes(n: int) -> type[BaseModel]:
+    """Campos obrigatórios com união: contam no teto de uniões, e não no de opcionais."""
+    return _modelo_com({f"c{i}": int | None for i in range(n)})
+
+
+# Cada uso de uma definição conta de novo: Sub13 tem 13 opcionais, e dois usos dão 26.
+Sub13 = _opcionais(13)
+
+
+@pytest.mark.parametrize(
+    ("pydantic_model", "cabe"),
+    [
+        pytest.param(Resposta, True, id="simples"),
+        pytest.param(Cabe, True, id="tipos_comuns"),
+        pytest.param(ComDict, False, id="dict"),
+        pytest.param(ExtraLivre, False, id="extra_allow"),
+        pytest.param(_modelo_com({"x": Any}), False, id="any"),
+        pytest.param(_modelo_com({"x": list[Any]}), False, id="lista_de_any"),
+        pytest.param(ComNo, False, id="recursivo"),
+        pytest.param(No, False, id="raiz_recursiva"),
+        pytest.param(RootModel[list[int]], False, id="raiz_lista"),
+        pytest.param(_opcionais(24), True, id="24_opcionais"),
+        pytest.param(_opcionais(25), False, id="25_opcionais"),
+        pytest.param(_unioes(16), True, id="16_unioes"),
+        pytest.param(_unioes(17), False, id="17_unioes"),
+        pytest.param(
+            _modelo_com({f"c{i}": list[int | None] for i in range(16)}),
+            True,
+            id="16_unioes_em_itens",
+        ),
+        pytest.param(
+            _modelo_com({f"c{i}": list[int | None] for i in range(17)}),
+            False,
+            id="17_unioes_em_itens",
+        ),
+        pytest.param(_modelo_com({"x": tuple[int, str]}), False, id="tupla_fixa"),
+        pytest.param(_modelo_com({"x": tuple[int, ...]}), True, id="tupla_variavel"),
+        pytest.param(_modelo_com({"a": Sub13, "b": Sub13}), False, id="definicao_repetida"),
+        pytest.param(_modelo_com({"a": Sub13}), True, id="definicao_unica"),
+    ],
+)
+def test_esquema_cabe_na_saida_nativa(pydantic_model, cabe):
+    assert native_structured_output(pydantic_model, _config()) is cabe
+
+
+def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
+    """ge, le e max_length saem do esquema enviado; o Pydantic continua a validá-los."""
+    payload = _corpo_enviado(monkeypatch, build_structured_llm(Cabe, _config()), "oi")
+    enviado = json.dumps(payload["output_config"]["format"]["schema"])
+
+    for chave in ('"minimum"', '"maximum"', '"maxLength"', '"oneOf"'):
+        assert chave not in enviado
