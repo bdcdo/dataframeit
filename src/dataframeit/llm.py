@@ -22,9 +22,10 @@ from .errors import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import BaseMessage
     from langchain_core.outputs import LLMResult
     from langchain_core.runnables import Runnable
 
@@ -322,6 +323,31 @@ def build_structured_llm(pydantic_model: type[BaseModel], config: LLMConfig) -> 
     return chat_model(config).with_structured_output(pydantic_model, include_raw=True, **kwargs)
 
 
+def forces_tool_choice(config: LLMConfig) -> bool:
+    """Se a chamada pode forçar a ferramenta da resposta (``tool_choice`` "any" ou "tool").
+
+    Na Anthropic, os modelos que o langchain-anthropic marca como sem suporte
+    (Claude Opus 5.5, Sonnet 5.5, Fable 5.1 e 5.2, Mythos 5.2) recusam a
+    ferramenta forçada com erro 400, e com thinking ligado a API também a
+    recusa. É a mesma condição com que o ``with_structured_output`` da
+    integração deixa de forçá-la.
+    """
+    if config.provider != "anthropic":
+        return True
+    # Privada no langchain-anthropic, que não expõe a lista de outro jeito. Se
+    # ela sumir, a resposta sai pelo caminho que serve a qualquer modelo.
+    try:
+        from langchain_anthropic.chat_models import _supports_forced_tool_choice  # noqa: PLC0415
+    except ImportError:
+        return False
+
+    llm = chat_model(config)
+    thinking = getattr(llm, "thinking", None) or {}
+    if thinking.get("type") in {"enabled", "adaptive"}:
+        return False
+    return _supports_forced_tool_choice(getattr(llm, "model", ""))
+
+
 # Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:
 # campos fora de `required` e uniões (anyOf, oneOf ou lista de tipos). Acima
 # deles, a API recusa a chamada com erro 400.
@@ -392,7 +418,7 @@ def _fits_native_output(
     )
 
 
-def call_langchain(  # noqa: C901 (cada caminho de recusa preserva o uso antes da correção)
+def call_langchain(
     text: str,
     pydantic_model: type[BaseModel],
     user_prompt: str,
@@ -426,52 +452,9 @@ def call_langchain(  # noqa: C901 (cada caminho de recusa preserva o uso antes d
     usage_total: Usage = {}
 
     def _call() -> dict[str, Any]:
-        capture = _ParserUsageCapture()
-        try:
-            result = model.invoke(_messages(prompt, correction), config={"callbacks": [capture]})
-        except ValidationError as error:
-            # O SDK da OpenAI valida a resposta dentro da chamada (json_schema e
-            # Responses API) e levanta antes de devolver a mensagem. Só a validação
-            # do próprio modelo é resposta recusada: um ValidationError de outro
-            # modelo, como a configuração do provider, segue como erro comum.
-            if error.title != _model_title(pydantic_model):
-                _add_usage(usage_total, capture.usage)
-                raise
-            raw_text, usage = _sdk_rejected_response(error)
-            _add_usage(usage_total, usage if usage is not None else capture.usage)
-            _request_correction(pydantic_model, None, error, correction, raw_text=raw_text)
-        except OutputParserException as error:
-            # Resposta sem tool call quando a integração não pode forçar a
-            # ferramenta: modelo da Anthropic que recusa tool_choice forçado, com
-            # esquema fora da saída nativa, ou Gemini com cached_content. A
-            # integração levanta dentro da chamada.
-            # Sem llm_output, o texto do erro é aviso interno do LangChain, que não
-            # ajuda o modelo; o pedido fica o genérico de formato. O callback
-            # recebe o uso mesmo quando o parser não devolve a mensagem.
-            _add_usage(usage_total, capture.usage)
-            _request_correction(
-                pydantic_model,
-                None,
-                error if bool(error.llm_output) else None,
-                correction,
-                raw_text=str(error.llm_output or ""),
-            )
-        except Exception:
-            # O modelo pode devolver uma resposta cobrada antes de um validador
-            # da cadeia levantar; não há dict `raw` nesse caminho.
-            _add_usage(usage_total, capture.usage)
-            raise
-
-        raw_message = result.get("raw")
-        if raw_message is not None and getattr(raw_message, "usage_metadata", None):
-            _add_usage(usage_total, _parse_usage_metadata(raw_message.usage_metadata))
-
-        if result.get("parsing_error"):
-            _request_correction(pydantic_model, raw_message, result["parsing_error"], correction)
-        parsed = result.get("parsed")
-        if parsed is None:
-            _request_correction(pydantic_model, raw_message, None, correction)
-
+        parsed, _ = structured_attempt(
+            model, pydantic_model, _messages(prompt, correction), correction, usage_total
+        )
         return {"data": dump_response(parsed), "usage": dict(usage_total) or None}
 
     def _on_failure(error: Exception) -> None:
@@ -485,6 +468,67 @@ def call_langchain(  # noqa: C901 (cada caminho de recusa preserva o uso antes d
         config.max_delay,
         on_failure=_on_failure,
     )
+
+
+def structured_attempt(
+    model: Runnable[Any, Any],
+    pydantic_model: type[BaseModel],
+    messages: str | Sequence[Any],
+    correction: dict[str, Any],
+    usage_total: Usage,
+) -> tuple[BaseModel, Any]:
+    """Uma chamada ao modelo de ``build_structured_llm``: a resposta validada e a mensagem crua.
+
+    O uso da chamada entra em ``usage_total``, recusada ou não. A resposta
+    recusada prepara em ``correction`` o pedido da tentativa seguinte e levanta
+    ProviderRejectedOutputError.
+    """
+    capture = _ParserUsageCapture()
+    try:
+        result = model.invoke(messages, config={"callbacks": [capture]})
+    except ValidationError as error:
+        # O SDK da OpenAI valida a resposta dentro da chamada (json_schema e
+        # Responses API) e levanta antes de devolver a mensagem. Só a validação
+        # do próprio modelo é resposta recusada: um ValidationError de outro
+        # modelo, como a configuração do provider, segue como erro comum.
+        if error.title != _model_title(pydantic_model):
+            _add_usage(usage_total, capture.usage)
+            raise
+        raw_text, usage = _sdk_rejected_response(error)
+        _add_usage(usage_total, usage if usage is not None else capture.usage)
+        _request_correction(pydantic_model, None, error, correction, raw_text=raw_text)
+    except OutputParserException as error:
+        # Resposta sem tool call quando a integração não pode forçar a
+        # ferramenta: modelo da Anthropic que recusa tool_choice forçado, com
+        # esquema fora da saída nativa, ou Gemini com cached_content. A
+        # integração levanta dentro da chamada.
+        # Sem llm_output, o texto do erro é aviso interno do LangChain, que não
+        # ajuda o modelo; o pedido fica o genérico de formato. O callback
+        # recebe o uso mesmo quando o parser não devolve a mensagem.
+        _add_usage(usage_total, capture.usage)
+        _request_correction(
+            pydantic_model,
+            None,
+            error if bool(error.llm_output) else None,
+            correction,
+            raw_text=str(error.llm_output or ""),
+        )
+    except Exception:
+        # O modelo pode devolver uma resposta cobrada antes de um validador
+        # da cadeia levantar; não há dict `raw` nesse caminho.
+        _add_usage(usage_total, capture.usage)
+        raise
+
+    raw_message = result.get("raw")
+    if raw_message is not None and getattr(raw_message, "usage_metadata", None):
+        _add_usage(usage_total, _parse_usage_metadata(raw_message.usage_metadata))
+
+    if result.get("parsing_error"):
+        _request_correction(pydantic_model, raw_message, result["parsing_error"], correction)
+    parsed = result.get("parsed")
+    if parsed is None:
+        _request_correction(pydantic_model, raw_message, None, correction)
+    return parsed, raw_message
 
 
 def _model_title(pydantic_model: type[BaseModel]) -> str:
@@ -584,20 +628,24 @@ def _with_text(content: PromptContent, extra: str) -> PromptContent:
 
 
 def _messages(
-    prompt: PromptContent, correction: dict[str, Any]
-) -> str | list[tuple[str, PromptContent]]:
+    prompt: PromptContent, correction: dict[str, Any], history: Sequence[BaseMessage] = ()
+) -> str | list[Any]:
     """O prompt sozinho, ou a conversa com a resposta recusada e o pedido de correção.
 
     Sem a resposta bruta, o pedido vai na mesma mensagem do prompt: duas
     mensagens seguidas do usuário não são aceitas por todo provider. Prompt em
     blocos vai sempre numa mensagem do usuário, porque uma lista solta seria
-    lida como lista de mensagens.
+    lida como lista de mensagens. ``history`` vem antes do prompt.
     """
     if not correction["human"]:
-        return prompt if isinstance(prompt, str) else [("human", prompt)]
-    if correction["ai"]:
-        return [("human", prompt), ("ai", correction["ai"]), ("human", correction["human"])]
-    return [("human", _with_text(prompt, correction["human"]))]
+        if isinstance(prompt, str) and not history:
+            return prompt
+        turns = [("human", prompt)]
+    elif correction["ai"]:
+        turns = [("human", prompt), ("ai", correction["ai"]), ("human", correction["human"])]
+    else:
+        turns = [("human", _with_text(prompt, correction["human"]))]
+    return [*history, *turns]
 
 
 def _raw_payload(raw_message: object) -> tuple[dict[str, Any] | None, str]:

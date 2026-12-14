@@ -673,7 +673,9 @@ def test_busca_por_item_grava_o_campo_pelo_nome_com_serialize_by_alias():
     provedor = SimpleNamespace(name="tavily", calculate_credits=lambda *a, **k: 0)
 
     def montar(modelo, _config):
-        return SimpleNamespace(agent=AgenteFalso(modelo), provider=provedor, tool_name="busca_web")
+        return SimpleNamespace(
+            agent=AgenteFalso(modelo), provider=provedor, tool_name="busca_web", final_answer=None
+        )
 
     with patch("dataframeit.agent.build_search_agent", side_effect=montar):
         resultado = _extrair(PedidoComAlias, _config())

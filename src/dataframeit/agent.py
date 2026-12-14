@@ -7,6 +7,7 @@ Suporta múltiplos provedores de busca:
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from copy import copy
@@ -45,14 +46,19 @@ from .llm import (
     Usage,
     _BuildOnce,
     _clear_failed_usage,
+    _messages,
+    _model_title,
     _parse_usage_metadata,
     _ParserUsageCapture,
     _rejected_output,
     _set_failed_usage,
     _take_failed_usage,
+    build_structured_llm,
     chat_model,
+    forces_tool_choice,
     native_structured_output,
     prompt_content,
+    structured_attempt,
 )
 from .search import get_provider
 from .utils import (
@@ -69,7 +75,7 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from langchain.agents.middleware import AgentMiddleware, ModelRequest
-    from langchain_core.messages import AnyMessage
+    from langchain_core.messages import AnyMessage, BaseMessage
     from langchain_core.runnables import Runnable
     from pydantic.fields import FieldInfo
 
@@ -458,13 +464,25 @@ def _recursion_limit(max_search_calls: int) -> int:
     return 3 * max_search_calls + 20
 
 
+# System prompt do agente que só busca, quando a resposta sai da chamada final.
+_SEARCH_SCHEMA_PROMPT = (
+    "Busque o que for preciso para responder ao pedido do usuário. Depois das "
+    "buscas, a resposta vai preencher este esquema JSON:\n{schema}"
+)
+
+
 @dataclass(frozen=True)
 class SearchAgent:
-    """Agente de busca montado para um modelo Pydantic e uma SearchConfig."""
+    """Agente de busca montado para um modelo Pydantic e uma SearchConfig.
+
+    Com ``final_answer``, o agente só busca, e a resposta estruturada sai de
+    uma chamada final a esse modelo (ver ``build_search_agent``).
+    """
 
     agent: Runnable[Any, Any]
     provider: SearchProvider
     tool_name: str
+    final_answer: Runnable[Any, Any] | None = None
 
 
 def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> SearchAgent:
@@ -501,19 +519,35 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     ]
     # O ToolStrategy força a ferramenta da resposta (tool_choice "any"), que os
     # modelos atuais da Anthropic recusam; o ProviderStrategy usa a saída
-    # estruturada nativa, e a busca segue com tool_choice livre.
+    # estruturada nativa, e a busca segue com tool_choice livre. Sem nenhum dos
+    # dois, o agente só busca, e a resposta sai da chamada final, com a
+    # ferramenta do esquema sem forçar e o pedido de correção de call_langchain.
+    final_answer = None
+    system_prompt = None
     if native_structured_output(pydantic_model, config):
         response_format: Any = ProviderStrategy(pydantic_model)
         middleware.append(_native_output_correction(pydantic_model, config.max_retries))
-    else:
+    elif forces_tool_choice(config):
         response_format = ToolStrategy(pydantic_model)
+    else:
+        response_format = None
+        final_answer = build_structured_llm(pydantic_model, config)
+        # Sem o esquema na chamada, o agente não saberia o que buscar.
+        system_prompt = _SEARCH_SCHEMA_PROMPT.format(
+            schema=json.dumps(
+                pydantic_model.model_json_schema(), ensure_ascii=False, separators=(",", ":")
+            )
+        )
     agent = create_agent(
         model=chat_model(config),
         tools=[search_tool],
+        system_prompt=system_prompt,
         response_format=response_format,
         middleware=middleware,
     )
-    return SearchAgent(agent=agent, provider=provider, tool_name=search_tool.name)
+    return SearchAgent(
+        agent=agent, provider=provider, tool_name=search_tool.name, final_answer=final_answer
+    )
 
 
 def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, chamada pelo core)
@@ -540,53 +574,39 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         Dicionário com 'data' (dados extraídos), 'usage' (metadata incluindo
         search_credits e search_count) e 'trace' (se save_trace habilitado).
     """
-    search_config = _search_config(config)
     if search_agent is not None:
         built = search_agent()
     else:
         built = build_search_agent(pydantic_model, config)
-    agent, provider, tool_name = built.agent, built.provider, built.tool_name
+    provider, tool_name = built.provider, built.tool_name
     usage_total: Usage = {}
+    # Com a chamada final, as mensagens do agente ficam para as tentativas
+    # seguintes da linha: uma resposta final recusada volta ao modelo com o
+    # pedido de correção, sem pagar as buscas de novo.
+    searched: list[BaseMessage] = []
+    correction: dict[str, str | None] = {"ai": None, "human": None}
+    # Duração da execução do agente guardada em `searched`.
+    search_duration = 0.0
+
+    def _attempt() -> tuple[Any, list[BaseMessage]]:
+        nonlocal search_duration
+        if built.final_answer is None:
+            result = _run_agent(built, user_prompt, text, config, usage_total)
+            return result.get("structured_response"), result["messages"]
+        if not searched:
+            start_time = time.perf_counter()
+            result = _run_agent(built, user_prompt, text, config, usage_total)
+            searched.extend(_without_thinking(result["messages"]))
+            search_duration = time.perf_counter() - start_time
+        return _final_answer(built.final_answer, pydantic_model, searched, correction, usage_total)
 
     def _call() -> dict[str, Any]:
-        prompt = prompt_content(user_prompt, text, config.provider)
-
-        # Medir tempo de execução
-        start_time = time.perf_counter()
-        capture = _AgentUsageCapture(tool_name)
-        try:
-            result = agent.invoke(
-                {"messages": [{"role": "user", "content": prompt}]},
-                config={
-                    "recursion_limit": _recursion_limit(search_config.max_search_calls),
-                    "callbacks": [capture],
-                },
-            )
-        except Exception:
-            # O agente não devolve as mensagens já cobradas quando uma ferramenta
-            # ou o modelo levanta. O callback recebeu as chamadas concluídas.
-            _add_usage(usage_total, capture.usage)
-            if capture.search_count:
-                usage_total["search_count"] = (
-                    usage_total.get("search_count", 0) + capture.search_count
-                )
-                search_credits = provider.calculate_credits(
-                    search_count=capture.search_count,
-                    search_depth=search_config.search_depth,
-                    max_results=search_config.max_results,
-                )
-                usage_total["search_credits"] = (
-                    usage_total.get("search_credits", 0) + search_credits
-                )
-            raise
+        # A duração é a da tentativa, mais a da execução do agente que ela
+        # reaproveita de uma tentativa anterior.
+        start_time = time.perf_counter() - search_duration
+        structured, messages = _attempt()
         duration = time.perf_counter() - start_time
 
-        # A tentativa consumiu tokens e créditos mesmo sem resposta estruturada.
-        usage = _extract_usage(result, provider, search_config, tool_name)
-        _add_usage(usage_total, usage)
-
-        # Extrair resposta estruturada
-        structured = result.get("structured_response")
         if structured is None:
             msg = "Agente não retornou resposta estruturada"
             raise ValueError(msg)
@@ -598,7 +618,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         # Extrair trace se habilitado
         if bool(save_trace):
             response["trace"] = _extract_trace(
-                result, config.model, duration, save_trace, provider, tool_name
+                {"messages": messages}, config.model, duration, save_trace, provider, tool_name
             )
 
         return response
@@ -614,6 +634,105 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         config.max_delay,
         on_failure=_on_failure,
     )
+
+
+def _run_agent(
+    built: SearchAgent, user_prompt: str, text: str, config: LLMConfig, usage_total: Usage
+) -> dict[str, Any]:
+    """Uma execução do agente com o prompt da linha; o uso dela entra em ``usage_total``."""
+    search_config = _search_config(config)
+    provider, tool_name = built.provider, built.tool_name
+    prompt = prompt_content(user_prompt, text, config.provider)
+    capture = _AgentUsageCapture(tool_name)
+    try:
+        result = built.agent.invoke(
+            {"messages": [{"role": "user", "content": prompt}]},
+            config={
+                "recursion_limit": _recursion_limit(search_config.max_search_calls),
+                "callbacks": [capture],
+            },
+        )
+    except Exception:
+        # O agente não devolve as mensagens já cobradas quando uma ferramenta
+        # ou o modelo levanta. O callback recebeu as chamadas concluídas.
+        _add_usage(usage_total, capture.usage)
+        if capture.search_count:
+            usage_total["search_count"] = usage_total.get("search_count", 0) + capture.search_count
+            search_credits = provider.calculate_credits(
+                search_count=capture.search_count,
+                search_depth=search_config.search_depth,
+                max_results=search_config.max_results,
+            )
+            usage_total["search_credits"] = usage_total.get("search_credits", 0) + search_credits
+        raise
+    # A tentativa consumiu tokens e créditos mesmo sem resposta estruturada.
+    _add_usage(usage_total, _extract_usage(result, provider, search_config, tool_name))
+    return result
+
+
+# Pedido da chamada final, depois das buscas do agente. A ferramenta não é
+# forçada, e o pedido a nomeia.
+_FINAL_ANSWER_REQUEST = (
+    "Com base no pedido original e nos resultados das buscas acima, registre a "
+    "resposta completa chamando a ferramenta `{tool}`."
+)
+# Blocos de raciocínio da Anthropic numa mensagem do modelo.
+_THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
+# Resposta do modelo que fecha as buscas quando a do agente sai vazia.
+_SEARCHES_DONE = "Buscas concluídas."
+
+
+def _final_answer(
+    model: Runnable[Any, Any],
+    pydantic_model: type[BaseModel],
+    searched: list[BaseMessage],
+    correction: dict[str, str | None],
+    usage_total: Usage,
+) -> tuple[BaseModel, list[BaseMessage]]:
+    """A resposta estruturada da chamada final e as mensagens da linha, para o trace.
+
+    ``searched`` é o histórico do agente já sem os blocos de raciocínio (ver
+    ``_without_thinking``).
+    """
+    from langchain_core.messages import convert_to_messages  # noqa: PLC0415
+
+    request = _FINAL_ANSWER_REQUEST.format(tool=_model_title(pydantic_model))
+    sent = convert_to_messages(_messages(request, correction, searched))
+    parsed, raw_message = structured_attempt(model, pydantic_model, sent, correction, usage_total)
+    return parsed, [*sent, raw_message]
+
+
+def _without_thinking(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """As mensagens sem os blocos de raciocínio; a do modelo que fica vazia sai.
+
+    A assinatura de cada bloco registra as ferramentas da chamada que o
+    produziu, e a chamada final leva a ferramenta do esquema no lugar da de
+    busca. Os modelos com raciocínio preservado recusam o bloco reenviado com
+    outro conjunto de ferramentas, e tirá-los do começo do histórico é
+    permitido. Se a última mensagem que fica é um resultado de busca, uma resposta do
+    modelo só com texto fecha o laço de ferramentas: com o resultado e o pedido
+    final na mesma mensagem do usuário, a API exigiria o bloco de raciocínio na
+    chamada de ferramenta anterior.
+    """
+    from langchain_core.messages import AIMessage  # noqa: PLC0415
+
+    kept: list[BaseMessage] = []
+    for message in messages:
+        if not isinstance(message, AIMessage):
+            kept.append(message)
+            continue
+        content = message.content
+        if isinstance(content, list):
+            content = [
+                block
+                for block in content
+                if not (isinstance(block, dict) and block.get("type") in _THINKING_BLOCKS)
+            ]
+        if content or message.tool_calls:
+            kept.append(message.model_copy(update={"content": content}))
+    if kept[-1].type == "tool":
+        kept.append(AIMessage(content=_SEARCHES_DONE))
+    return kept
 
 
 # Prefixo do id dos pedidos de correção da saída nativa no estado do agente.
@@ -1286,7 +1405,7 @@ def _extract_trace(  # noqa: PLR0913, PLR0917 (os dados do trace vêm de fontes 
     Returns:
         Dicionário com trace estruturado. total_tool_calls conta todas as
         chamadas de ferramenta, inclusive a de structured output quando a
-        resposta vem por ferramenta (ToolStrategy).
+        resposta vem por ferramenta (ToolStrategy ou chamada final).
     """
     messages = agent_result.get("messages", [])
     blocked = _blocked_tool_call_ids(messages)

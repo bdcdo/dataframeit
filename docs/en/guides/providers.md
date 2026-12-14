@@ -205,7 +205,7 @@ In direct calls and in the search agent, the answer comes through Anthropic's na
 
 With native output, an answer the Pydantic model rejects goes back to the model with the correction request. In the search agent, the correction happens within the same run, without repeating the searches, and after `max_retries` rejected answers the row ends with `ProviderOutputError`, without another attempt.
 
-With tool calling, Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.2 do not accept forcing the tool. In direct calls, an answer that comes without the tool goes back to the model with the correction request. In the search agent, the API rejects the call with a 400 error: the schema must fit the native output, or the model must be a different one.
+With tool calling, Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.2 do not accept forcing the tool, and no model accepts it with `thinking` enabled in `model_kwargs`. In these cases the answer tool is offered without being forced, and an answer that comes without it goes back to the model with the correction request. In the search agent, the agent only searches, and the answer comes from a final call that carries the searches in its context; the correction repeats only that call, without redoing the searches. The row's attempts, of the agent and of the final call, count toward the `max_retries` limit, and the row's usage, trace, and `search_count` add up the calls.
 
 ## Groq
 

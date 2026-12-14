@@ -398,7 +398,7 @@ def _executar_ficha(monkeypatch):
     """
     esquemas = []
 
-    def create_agent(*, model, tools, response_format, middleware):
+    def create_agent(*, model, tools, system_prompt=None, response_format, middleware):
         esquema = response_format.schema
         esquemas.append(esquema.__name__)
 
