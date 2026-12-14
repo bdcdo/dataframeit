@@ -35,9 +35,12 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
 
-      # O resumo do job lista as versões que mudaram em relação ao lock.
+      # O resumo do job lista as versões que mudaram em relação ao lock. O
+      # pipefail reprova o passo quando o uv lock falha, em vez de seguir com o
+      # status do tee e testar o lock antigo.
       - name: Upgrade lock
         run: |
+          set -o pipefail
           uv lock --upgrade 2>&1 | tee "$RUNNER_TEMP/upgrade.txt"
           {
             echo '```'
