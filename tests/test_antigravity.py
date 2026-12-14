@@ -64,8 +64,13 @@ class _CLIFalso:
     def __init__(self, *respostas: tuple[str, str, int] | BaseException) -> None:
         self.respostas = list(respostas)
         self.chamadas: list[dict[str, Any]] = []
+        self.logins: list[str] = []
+        self.login_returncode = 0
 
     def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[1:] == ["login", "--status"]:
+            self.logins.append(command[0])
+            return subprocess.CompletedProcess(command, self.login_returncode, "Signed in", "")
         self.chamadas.append(
             {"command": command, **kwargs, "cwd_existia": Path(kwargs["cwd"]).is_dir()}
         )
@@ -80,6 +85,7 @@ class _CLIFalso:
 def cli(monkeypatch):
     """Aponta o CLI para um caminho fixo e devolve a fábrica do subprocess falso."""
     monkeypatch.setenv(agy.CLI_ENV_VAR, "/opt/agy")
+    monkeypatch.setattr(agy.shutil, "which", lambda nome: nome if nome == "/opt/agy" else None)
 
     def instalar(*respostas):
         falso = _CLIFalso(*respostas)
@@ -174,32 +180,59 @@ def test_configuracao_invalida_falha_antes_de_chamar_o_cli(cli, campos, trecho):
     assert falso.chamadas == []
 
 
-def test_cli_procurado_no_path_quando_a_variavel_falta(monkeypatch):
-    monkeypatch.delenv(agy.CLI_ENV_VAR, raising=False)
+@pytest.mark.parametrize(
+    ("variavel", "procurado"),
+    [(None, "agy"), ("", "agy"), ("/opt/t3/antigravity", "/opt/t3/antigravity")],
+)
+def test_cli_vem_da_variavel_ou_do_agy_no_path(monkeypatch, variavel, procurado):
+    if variavel is None:
+        monkeypatch.delenv(agy.CLI_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(agy.CLI_ENV_VAR, variavel)
     procurados = []
 
     def which(nome):
         procurados.append(nome)
-        return "/usr/local/bin/antigravity" if nome == "antigravity" else None
+        return f"/resolvido{nome}"
 
     monkeypatch.setattr(agy.shutil, "which", which)
 
-    assert agy.find_antigravity_cli() == "/usr/local/bin/antigravity"
-    assert procurados == ["agy", "antigravity"]
+    assert agy.find_antigravity_cli() == f"/resolvido{procurado}"
+    assert procurados == [procurado]
 
 
-def test_variavel_vazia_cai_no_path(monkeypatch):
-    monkeypatch.setenv(agy.CLI_ENV_VAR, "")
-    monkeypatch.setattr(agy.shutil, "which", lambda nome: f"/bin/{nome}")
-
-    assert agy.find_antigravity_cli() == "/bin/agy"
-
-
-def test_sem_cli_a_mensagem_ensina_a_instalar(monkeypatch):
-    monkeypatch.delenv(agy.CLI_ENV_VAR, raising=False)
+@pytest.mark.parametrize("variavel", [None, "/nao/existe/agy"])
+def test_sem_cli_executavel_a_mensagem_ensina_a_instalar(monkeypatch, variavel):
+    if variavel is None:
+        monkeypatch.delenv(agy.CLI_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(agy.CLI_ENV_VAR, variavel)
     monkeypatch.setattr(agy.shutil, "which", lambda nome: None)
 
-    with pytest.raises(ProviderConfigurationError, match="antigravity install"):
+    with pytest.raises(ProviderConfigurationError, match="agy install"):
+        agy.antigravity_backend(_config(), Sentimento, "{texto}")
+
+
+def test_cli_sem_login_falha_antes_da_primeira_linha(cli):
+    falso = cli()
+    falso.login_returncode = 1
+
+    with pytest.raises(ProviderConfigurationError, match="agy login"):
+        agy.antigravity_backend(_config(), Sentimento, "{texto}")
+
+    assert falso.logins == ["/opt/agy"]
+    assert falso.chamadas == []
+
+
+def test_login_que_nao_responde_falha_antes_da_primeira_linha(cli, monkeypatch):
+    cli()
+
+    def travado(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(agy.subprocess, "run", travado)
+
+    with pytest.raises(ProviderConfigurationError, match="não respondeu"):
         agy.antigravity_backend(_config(), Sentimento, "{texto}")
 
 
@@ -308,6 +341,13 @@ def test_linha_que_falha_leva_o_uso_na_excecao(cli):
             429,
         ),
         (_agy_error(short_error="Too many requests", error_code=429), ProviderOverloadedError, 429),
+        (
+            _agy_error(
+                short_error="Resource has been exhausted (e.g. check quota).", error_code=429
+            ),
+            ProviderOverloadedError,
+            429,
+        ),
         (_agy_error(short_error="overloaded", error_code=529), ProviderOverloadedError, 529),
         (_agy_error(short_error="unavailable", error_code=503), ProviderTransientError, 503),
         (_agy_error(short_error="internal", error_code=500), ProviderTransientError, 500),

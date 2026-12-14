@@ -9,7 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
-- Provider `antigravity`, que processa cada linha com o CLI do Antigravity (`agy`) e a cota da conta logada, com o schema em `--json-schema`, no modo `plan` e numa pasta temporária vazia. Aceita `effort` e `timeout` em `model_kwargs`. O guia de provedores apresenta primeiro os backends de ferramenta local (`claude_code`, `codex` e `antigravity`).
+- Provider `antigravity`, que processa cada linha com o CLI do Antigravity (`agy`) e a cota da conta logada, com o schema em `--json-schema`, no modo `plan` e numa pasta temporária vazia. Aceita `effort` e `timeout` em `model_kwargs`. O guia de provedores apresenta primeiro os backends de ferramenta local (`claude_code`, `codex` e `antigravity`) (#423).
 - Cache de prompt nos providers de API: com `anthropic`, a parte fixa do prompt (antes de `{texto}`) vai num bloco marcado com `cache_control` e o texto da linha num bloco seguinte, na chamada direta e no agente de busca; com `openai`, as chamadas levam um `prompt_cache_key` derivado do modelo, do template e do schema, exceto com `base_url` própria. O guia de performance explica o arranjo e o cache implícito do Gemini (#413).
 - O `uv.lock` é versionado, e o CI do PR instala as versões dele, de modo que a versão nova de uma dependência só chega pelo PR do Dependabot. O workflow `upgrade.yml` roda o `ty` e a suíte com as versões mais novas toda segunda-feira e sob demanda.
 - Uma regressão pela API pública confere as pausas de retry produzidas pelos defaults de `base_delay` e `max_delay`, que os testes anteriores só cobriam na função interna.

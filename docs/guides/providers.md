@@ -81,7 +81,7 @@ O DataFrameIt mantém um `codex app-server` por execução do DataFrame e abre u
 
 ## Antigravity
 
-O provider `antigravity` chama o CLI do Antigravity (`agy`) uma vez por tentativa de cada linha e usa a cota da conta logada no Antigravity. Não há extra para instalar: instale o Antigravity, rode `antigravity install` para pôr o `agy` no `PATH` e faça o login com `agy login`. Com o executável fora do `PATH`, aponte a variável `DATAFRAMEIT_ANTIGRAVITY_CLI` para ele. Não passe `api_key`: o provider a recusa com `ProviderConfigurationError`.
+O provider `antigravity` chama o CLI do Antigravity (`agy`) uma vez por tentativa de cada linha e usa a cota da conta logada no Antigravity. Não há extra para instalar: instale o CLI do Antigravity, rode `agy install` para pôr o `agy` no `PATH` e faça o login com `agy login`. Com o executável fora do `PATH` ou com outro nome, aponte a variável `DATAFRAMEIT_ANTIGRAVITY_CLI` para ele. Antes da primeira linha, a biblioteca roda `agy login --status` e falha com `ProviderConfigurationError` se o CLI não tem login. Não passe `api_key`: o provider a recusa com `ProviderConfigurationError`.
 
 ```python
 resultado = dataframeit(
@@ -101,7 +101,7 @@ O schema do modelo Pydantic vai ao CLI em `--json-schema`, e a resposta é valid
 
 O texto das linhas é tratado como conteúdo não confiável. O CLI não permite tirar as ferramentas do agente, e por isso a chamada roda no modo `plan`, com as regras `permissions.allow` das configurações do usuário anuladas, numa pasta temporária vazia. Nesse modo, as ferramentas que leem arquivos, abrem URLs ou rodam comandos pedem permissão, e o CLI sem terminal nega o pedido; a linha em que o agente tenta usá-las termina sem resposta e é tentada de novo. A busca na web continua disponível ao agente, e as regras `deny` do Antigravity não a bloqueiam. Ferramentas de servidores MCP configurados no Antigravity não foram verificadas nesse isolamento: desative-os (`agy mcp disable`) antes de processar dados sensíveis.
 
-A cota esgotada interrompe a execução, que pode ser retomada com `resume=True` quando a cota renovar, como descrito em [Checkpoints](performance.md#checkpoints-em-execucoes-longas). O rate limit (429) e a sobrecarga (529) reduzem os workers; os 5xx, o 408 e o 409 são repetidos, e os outros erros com status são definitivos; o erro sem status é repetido.
+A cota da assinatura esgotada (429 com "quota reached") interrompe a execução, que pode ser retomada com `resume=True` quando a cota renovar, como descrito em [Checkpoints](performance.md#checkpoints-em-execucoes-longas). O rate limit (429) e a sobrecarga (529) reduzem os workers; os 5xx, o 408 e o 409 são repetidos, e os outros erros com status são definitivos; o erro sem status é repetido.
 
 Cada chamada leva o prompt de sistema do agente do Antigravity: em dezembro de 2026, foram de 15 a 25 mil tokens de entrada por linha, que contam na cota. Cada linha também fica salva como conversa no Antigravity; `agy conversations clean` as apaga.
 

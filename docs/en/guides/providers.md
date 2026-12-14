@@ -81,7 +81,7 @@ DataFrameIt keeps one `codex app-server` per DataFrame run and opens one ephemer
 
 ## Antigravity
 
-The `antigravity` provider calls the Antigravity CLI (`agy`) once per attempt of each row and uses the quota of the account signed in to Antigravity. There is no extra to install: install Antigravity, run `antigravity install` to put `agy` on the `PATH`, and sign in with `agy login`. When the executable is not on the `PATH`, point the `DATAFRAMEIT_ANTIGRAVITY_CLI` variable to it. Do not pass `api_key`: the provider rejects it with `ProviderConfigurationError`.
+The `antigravity` provider calls the Antigravity CLI (`agy`) once per attempt of each row and uses the quota of the account signed in to Antigravity. There is no extra to install: install the Antigravity CLI, run `agy install` to put `agy` on the `PATH`, and sign in with `agy login`. When the executable is not on the `PATH` or has another name, point the `DATAFRAMEIT_ANTIGRAVITY_CLI` variable to it. Before the first row, the library runs `agy login --status` and fails with `ProviderConfigurationError` if the CLI is not signed in. Do not pass `api_key`: the provider rejects it with `ProviderConfigurationError`.
 
 ```python
 result = dataframeit(
@@ -101,7 +101,7 @@ The Pydantic model's schema goes to the CLI in `--json-schema`, and the response
 
 Row text is treated as untrusted content. The CLI cannot remove the agent's tools, so the call runs in `plan` mode, with the `permissions.allow` rules from the user's settings cleared, in an empty temporary folder. In this mode, the tools that read files, open URLs or run commands ask for permission, and the CLI without a terminal denies the request; a row in which the agent tries to use them ends without a response and is retried. Web search remains available to the agent, and Antigravity's `deny` rules do not block it. Tools from MCP servers configured in Antigravity have not been checked under this isolation: disable them (`agy mcp disable`) before processing sensitive data.
 
-An exhausted quota stops the run, which can be resumed with `resume=True` once the quota renews, as described in [Checkpoints](performance.md#checkpoints-for-long-runs). The rate limit (429) and the overload (529) reduce the workers; 5xx, 408 and 409 are retried, and the other errors with a status are final; an error without a status is retried.
+An exhausted subscription quota (429 with "quota reached") stops the run, which can be resumed with `resume=True` once the quota renews, as described in [Checkpoints](performance.md#checkpoints-for-long-runs). The rate limit (429) and the overload (529) reduce the workers; 5xx, 408 and 409 are retried, and the other errors with a status are final; an error without a status is retried.
 
 Each call carries the Antigravity agent's system prompt: in December 2026, that was 15 to 25 thousand input tokens per row, which count against the quota. Each row is also saved as a conversation in Antigravity; `agy conversations clean` deletes them.
 

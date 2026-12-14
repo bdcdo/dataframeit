@@ -45,10 +45,13 @@ if TYPE_CHECKING:
 
     from pydantic import BaseModel
 
-# Caminho do executável, quando ele não está no PATH (o do T3, por exemplo, fica
-# fora dele).
+# Caminho do executável, quando ele não está no PATH ou tem outro nome (o do T3,
+# por exemplo, fica fora dele). No PATH, só `agy`: `antigravity` pode ser o
+# lançador da IDE.
 CLI_ENV_VAR = "DATAFRAMEIT_ANTIGRAVITY_CLI"
-_CLI_NAMES = ("agy", "antigravity")
+_CLI_NAME = "agy"
+# Prazo, em segundos, de `agy login --status` na abertura do backend.
+_LOGIN_CHECK_TIMEOUT = 30
 
 _ALLOWED_MODEL_KWARGS = frozenset({"effort", "timeout"})
 _EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
@@ -70,22 +73,42 @@ _AGY_ERROR_PREFIX = "AGY_ERROR:"
 
 
 def find_antigravity_cli() -> str | None:
-    """Executável do CLI: a variável de ambiente, ou `agy`/`antigravity` no PATH."""
+    """Executável do CLI: o da variável de ambiente, ou `agy` no PATH.
+
+    O `shutil.which` confere que o caminho da variável existe e é executável.
+    """
     configured = os.environ.get(CLI_ENV_VAR)
-    if bool(configured):
-        return configured
-    for name in _CLI_NAMES:
-        found = shutil.which(name)
-        if found is not None:
-            return found
-    return None
+    return shutil.which(configured if bool(configured) else _CLI_NAME)
 
 
 MISSING_CLI_MESSAGE = (
-    "CLI do Antigravity não encontrado. Instale o Antigravity e rode "
-    "`antigravity install` para pôr o `agy` no PATH, ou aponte "
+    "CLI do Antigravity não encontrado. Instale o CLI do Antigravity e rode "
+    "`agy install` para pôr o `agy` no PATH, ou aponte "
     f"{CLI_ENV_VAR} para o executável. Depois, autentique com `agy login`."
 )
+
+
+def _check_login(cli: str) -> None:
+    """Falha antes da primeira linha se o CLI não roda ou não tem login."""
+    try:
+        completed = subprocess.run(  # noqa: S603 (comando montado aqui, sem shell)
+            [cli, "login", "--status"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_LOGIN_CHECK_TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as err:
+        msg = f"`agy login --status` não respondeu em {_LOGIN_CHECK_TIMEOUT} s"
+        raise ProviderConfigurationError(msg) from err
+    if completed.returncode != 0:
+        msg = (
+            "O CLI do Antigravity não está autenticado ou não rodou "
+            f"(`agy login --status` saiu com {completed.returncode}). Rode `agy login`."
+        )
+        raise ProviderConfigurationError(msg)
 
 
 def _validate_config(config: LLMConfig) -> tuple[str | None, float | None]:
@@ -181,7 +204,9 @@ def _raise_for_error(result: dict[str, Any] | None, stderr: str, returncode: int
     status_code = _http_error_status_or_none(error.get("error_code"))
     detail = error.get("short_error") or (result or {}).get("error") or stderr[-_STDERR_TAIL:]
     message = f"Antigravity CLI retornou erro (status {status_code}, saída {returncode}): {detail}"
-    if status_code == _HTTP_TOO_MANY_REQUESTS and "quota" in str(detail).lower():
+    # O limite da assinatura chega como 429 "Individual quota reached"; o 429 de
+    # taxa, que passa em segundos, reduz os workers em vez de parar a execução.
+    if status_code == _HTTP_TOO_MANY_REQUESTS and "quota reached" in str(detail).lower():
         msg = f"cota do Antigravity esgotada; espere a renovação e use resume=True ({detail})"
         raise ProviderUsageLimitError(msg, status_code=status_code)
     if status_code in _OVERLOADED_STATUSES:
@@ -226,6 +251,7 @@ def antigravity_backend(
     cli = find_antigravity_cli()
     if cli is None:
         raise ProviderConfigurationError(MISSING_CLI_MESSAGE)
+    _check_login(cli)
     schema = json.dumps(pydantic_model.model_json_schema(), ensure_ascii=False)
     command = _command(cli, config, schema, effort)
 
