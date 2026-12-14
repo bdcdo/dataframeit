@@ -1,6 +1,7 @@
 """Cache de prompt nos providers de API: prefixo fixo marcado e chave de roteamento."""
 
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -46,6 +47,12 @@ def _config(provider, **kwargs):
         rate_limit_delay=0.0,
         **kwargs,
     )
+
+
+def _corpo(config, mensagens):
+    """Corpo da chamada que a integração LangChain montaria, sem enviá-la."""
+    llm: Any = chat_model(config)
+    return llm._get_request_payload(mensagens)
 
 
 # =============================================================================
@@ -171,9 +178,9 @@ def test_agente_de_busca_manda_os_blocos_para_a_anthropic(monkeypatch):
 def test_corpo_da_anthropic_leva_o_marcador_no_bloco_fixo():
     """O langchain-anthropic repassa o cache_control do bloco ao corpo da chamada."""
     pytest.importorskip("langchain_anthropic")
-    llm = chat_model(_config("anthropic"))
-    payload = llm._get_request_payload(
-        _messages(prompt_content(TEMPLATE, "o texto", "anthropic"), SEM_CORRECAO)
+    payload = _corpo(
+        _config("anthropic"),
+        _messages(prompt_content(TEMPLATE, "o texto", "anthropic"), SEM_CORRECAO),
     )
     assert payload["messages"] == [
         {
@@ -218,7 +225,7 @@ def test_corpo_da_openai_leva_a_chave(use_responses_api):
         model_kwargs={"use_responses_api": use_responses_api},
         prompt_cache_key="chave",
     )
-    payload = chat_model(config)._get_request_payload("prompt")
+    payload = _corpo(config, "prompt")
     assert payload["prompt_cache_key"] == "chave"
 
 
@@ -228,7 +235,7 @@ def test_openai_em_outra_base_url_fica_sem_a_chave():
     config = _config(
         "openai", model_kwargs={"base_url": "http://localhost:8000/v1"}, prompt_cache_key="chave"
     )
-    assert "prompt_cache_key" not in chat_model(config)._get_request_payload("prompt")
+    assert "prompt_cache_key" not in _corpo(config, "prompt")
 
 
 def test_chave_do_usuario_prevalece():
@@ -238,14 +245,14 @@ def test_chave_do_usuario_prevalece():
         model_kwargs={"model_kwargs": {"prompt_cache_key": "minha"}},
         prompt_cache_key="chave",
     )
-    assert chat_model(config)._get_request_payload("prompt")["prompt_cache_key"] == "minha"
+    assert _corpo(config, "prompt")["prompt_cache_key"] == "minha"
 
 
 def test_modelo_sem_model_kwargs_segue_igual():
     llm = SimpleNamespace(
         root_client=SimpleNamespace(base_url=SimpleNamespace(host="api.openai.com"))
     )
-    assert _with_openai_cache_key(llm, "chave") is llm
+    assert _with_openai_cache_key(cast("Any", llm), "chave") is llm
 
 
 @pytest.mark.parametrize(
