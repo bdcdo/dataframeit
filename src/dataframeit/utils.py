@@ -14,6 +14,7 @@ import ast
 import collections.abc
 import datetime as dt
 import functools
+import hashlib
 import inspect
 import json
 import math
@@ -24,11 +25,12 @@ import types
 import typing
 import warnings
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, get_args, get_origin, overload
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args, get_origin, overload
 
 import pandas as pd
 from pandas.api.types import is_float_dtype, is_integer_dtype, is_string_dtype
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from pandas.io.parsers import TextFileReader
     from polars import DataFrame as PolarsDataFrame
     from polars import Series as PolarsSeries
+    from pydantic.fields import FieldInfo
 
     # Tudo o que `read_df` pode devolver: o DataFrame e o que o leitor do pandas
     # devolve no lugar dele. O parâmetro do JsonReader fica Any, porque é um no
@@ -361,9 +364,38 @@ def _dropped_by_model_serializer(
     return frozenset(model.model_fields) - dumped - excluded_fields
 
 
+class _DefaultFactoryError(Exception):
+    """Identifica o campo cuja fábrica falhou durante a validação da retomada."""
+
+    def __init__(self, field_name: str) -> None:
+        self.field_name = field_name
+        super().__init__(field_name)
+
+
+_DefaultValue = TypeVar("_DefaultValue")
+
+
+def _guard_default_factory(
+    field_name: str, factory: Callable[..., _DefaultValue]
+) -> Callable[..., _DefaultValue]:
+    """Identifica a fábrica que levantou sem mudar os dados que o Pydantic passa a ela."""
+
+    @functools.wraps(factory)
+    def guarded(*args: Any, **kwargs: Any) -> _DefaultValue:
+        try:
+            return factory(*args, **kwargs)
+        except Exception as error:
+            raise _DefaultFactoryError(field_name) from error
+
+    return guarded
+
+
 @functools.lru_cache(maxsize=256)
 def _skipping_model(
-    model: type[BaseModel], skipped: frozenset[str], hidden: frozenset[str]
+    model: type[BaseModel],
+    skipped: frozenset[str],
+    hidden: frozenset[str],
+    guarded: frozenset[str] = frozenset(),
 ) -> type[BaseModel]:
     """O modelo de validação de uma linha com campos sem resposta trocados por `Any = None`.
 
@@ -372,23 +404,32 @@ def _skipping_model(
     serializador do campo, salvo o que o @model_serializer tira, que chega a
     ele como na execução, com o None no lugar do valor. Nos dois, o None não
     passa pelos validadores do campo, nem com o validate_default do modelo.
+    Na retomada, as fábricas dos campos de `guarded` identificam o campo se falharem.
     """
-    if not skipped and not hidden:
+    if not skipped and not hidden and not guarded:
         return model
     serializer_dropped = _dropped_by_model_serializer(model, _excluded_fields(model))
+    fields: dict[str, tuple[Any, FieldInfo | None]] = {
+        field_name: (
+            Any,
+            Field(None, exclude=field_name not in serializer_dropped, validate_default=False),
+        )
+        if field_name in hidden
+        else (Any, Field(None, validate_default=False))
+        for field_name in skipped | hidden
+    }
+    for field_name in guarded:
+        field = copy(model.model_fields[field_name])
+        factory = _guard_default_factory(
+            field_name, cast("Callable[..., Any]", field.default_factory)
+        )
+        field.default_factory = factory
+        # O Pydantic remonta o campo a partir dos atributos explícitos do FieldInfo.
+        field._attributes_set = {**field._attributes_set, "default_factory": factory}  # noqa: SLF001
+        fields[field_name] = (field.annotation, field)
     # Campos por **kwargs, que o ty não casa com as sobrecargas de create_model.
     return create_model(  # ty: ignore[no-matching-overload]
-        f"{model.__name__}Skipped",
-        __base__=model,
-        **{
-            field_name: (
-                Any,
-                Field(None, exclude=field_name not in serializer_dropped, validate_default=False),
-            )
-            if field_name in hidden
-            else (Any, Field(None, validate_default=False))
-            for field_name in skipped | hidden
-        },
+        f"{model.__name__}Skipped", __base__=model, **fields
     )
 
 
@@ -1436,7 +1477,9 @@ def read_df(
                bool ou Literal deles, ao lado de um texto voltam número e bool, e,
                na união de str com número, bool, Decimal, data, hora ou
                Literal, o texto que o checkpoint gravou entre aspas, como
-               "123" e "N/A", volta sem elas também do .xlsx.
+               "123" e "N/A", volta sem elas também do .xlsx. O mesmo vale
+               para o texto do campo str cuja fábrica lê os outros campos,
+               quando a assinatura do checkpoint ao lado marca o campo.
         normalize: Se True (padrão), normaliza colunas que parecem conter JSON.
                    Se False, não faz nenhuma normalização.
         **kwargs: Argumentos adicionais passados para a função de leitura do pandas.
@@ -1487,6 +1530,8 @@ def read_df(
         return df
 
     restored = _reread_as_written(df, file, ext, model, kwargs) if model is not None else set()
+    if model is not None and not kwargs:
+        _unquote_marked_text(df, file)
 
     # Normalizar colunas
     if not normalize:
@@ -1503,6 +1548,47 @@ def read_df(
         _normalize_all_json_columns(df)
 
     return df
+
+
+def _file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _signature_path(path: Path) -> Path:
+    return Path(f"{path}.dataframeit.json")
+
+
+def _read_checkpoint_signature(path: Path) -> dict[str, Any] | None:
+    try:
+        meta = json.loads(_signature_path(path).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _unquote_marked_text(df: pd.DataFrame, path: Path) -> None:
+    """Tira, in-place, as aspas do texto dos campos que a assinatura do checkpoint marca.
+
+    O checkpoint CSV e XLSX grava entre aspas o texto do campo `str` cuja
+    fábrica lê os outros campos quando o leitor o trocaria
+    (`_quoted_scalar_text`), e lista esses campos em `quoted_factory_text` na
+    assinatura ao lado. Sem a marca, como no checkpoint gravado sem o escape
+    ou no arquivo regravado depois da assinatura, as aspas fazem parte do
+    texto e ficam.
+    """
+    meta = _read_checkpoint_signature(path) or {}
+    fields = meta.get("quoted_factory_text")
+    if not isinstance(fields, list) or meta.get("checkpoint") != _file_hash(path):
+        return
+    for name in df.columns.intersection(fields):
+        df[name] = df[name].map(_unquote_cell)
+
+
+def _unquote_cell(value: object) -> object:
+    """O texto que `_quoted_scalar_text` gravou, sem as aspas, ou a célula como veio."""
+    if isinstance(value, str) and (text := _unquoted_scalar_text(value)) is not None:
+        return text
+    return value
 
 
 def _reread_as_written(
