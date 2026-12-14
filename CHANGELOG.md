@@ -14,8 +14,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- Com `provider="anthropic"`, a resposta vem pela saída estruturada nativa (`output_config.format`) na chamada direta e no agente de busca, quando o schema cabe nela; senão, por tool calling, que no agente de busca esses modelos continuam recusando. O agente de busca forçava a ferramenta da resposta (`tool_choice` `any`), e o Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e o Mythos 5.2 recusavam toda linha com erro 400. No agente, a resposta nativa recusada pelo modelo Pydantic volta ao modelo com o pedido de correção na mesma execução, sem repetir as buscas; depois de `max_retries` respostas recusadas na linha, mesmo com buscas entre elas, a linha termina com `ProviderOutputError`, sem nova tentativa e sem o valor recusado na mensagem.
-- O extra `anthropic` exige `langchain-anthropic>=1.7.11`, a primeira versão que não força a ferramenta nesses modelos, e o `dataframeit` exige `langchain>=1.4.0`, que deixa de ligar as ferramentas de busca como `strict` junto da saída nativa.
+- Com `provider="anthropic"`, a resposta vem pela saída estruturada nativa (`output_config.format`) na chamada direta e no agente de busca, quando o schema cabe nela; senão, por tool calling, que no agente de busca esses modelos continuam recusando. O agente de busca forçava a ferramenta da resposta (`tool_choice` `any`), e o Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e o Mythos 5.2 recusavam toda linha com erro 400. No agente, a resposta nativa recusada pelo modelo Pydantic volta ao modelo com o pedido de correção na mesma execução, sem repetir as buscas; depois de `max_retries` respostas recusadas na linha, mesmo com buscas entre elas, a linha termina com `ProviderOutputError`, sem nova tentativa e sem o valor recusado na mensagem. (#425)
+- O extra `anthropic` exige `langchain-anthropic>=1.7.11`, a primeira versão que não força a ferramenta nesses modelos, e o `dataframeit` exige `langchain>=1.4.0`, que deixa de ligar as ferramentas de busca como `strict` junto da saída nativa. (#425)
 
 ## [0.12.0] - 2026-12-14
 
