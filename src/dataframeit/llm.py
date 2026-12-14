@@ -334,8 +334,12 @@ def forces_tool_choice(config: LLMConfig) -> bool:
     """
     if config.provider != "anthropic":
         return True
-    # Privada no langchain-anthropic, que não expõe a lista de outro jeito.
-    from langchain_anthropic.chat_models import _supports_forced_tool_choice  # noqa: PLC0415
+    # Privada no langchain-anthropic, que não expõe a lista de outro jeito. Se
+    # ela sumir, a resposta sai pelo caminho que serve a qualquer modelo.
+    try:
+        from langchain_anthropic.chat_models import _supports_forced_tool_choice  # noqa: PLC0415
+    except ImportError:
+        return False
 
     llm = chat_model(config)
     thinking = getattr(llm, "thinking", None) or {}
@@ -636,15 +640,12 @@ def _messages(
     if not correction["human"]:
         if isinstance(prompt, str) and not history:
             return prompt
-        return [*history, ("human", prompt)]
-    if correction["ai"]:
-        return [
-            *history,
-            ("human", prompt),
-            ("ai", correction["ai"]),
-            ("human", correction["human"]),
-        ]
-    return [*history, ("human", _with_text(prompt, correction["human"]))]
+        turns = [("human", prompt)]
+    elif correction["ai"]:
+        turns = [("human", prompt), ("ai", correction["ai"]), ("human", correction["human"])]
+    else:
+        turns = [("human", _with_text(prompt, correction["human"]))]
+    return [*history, *turns]
 
 
 def _raw_payload(raw_message: object) -> tuple[dict[str, Any] | None, str]:

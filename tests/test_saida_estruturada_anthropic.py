@@ -7,6 +7,7 @@ chamada com o langchain-anthropic, sem rede.
 
 import json
 from enum import StrEnum
+from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 from unittest.mock import MagicMock
 
@@ -22,6 +23,7 @@ from dataframeit.llm import (
     SearchConfig,
     build_structured_llm,
     call_langchain,
+    forces_tool_choice,
     native_structured_output,
     prompt_content,
 )
@@ -413,6 +415,8 @@ def test_agente_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch, busca):
     assert "tool_choice" not in payload
     assert "output_config" not in payload
     assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
+    # Sem a ferramenta da resposta, o esquema vai no system prompt, para guiar as buscas.
+    assert '"contagem"' in payload["system"]
 
 
 def test_agente_nao_forca_ferramenta_com_thinking_ligado(monkeypatch, busca):
@@ -522,9 +526,14 @@ def test_chamada_final_corrige_sem_refazer_as_buscas(monkeypatch, tavily_sem_red
     corpos = _corpos(chamadas)
     assert [tool["name"] for tool in corpos[3]["tools"]] == ["ComDict"]
     # Sem a resposta crua no erro do parser, o pedido de correção vai junto do
-    # pedido final, como na chamada direta.
+    # pedido final, como na chamada direta. A resposta vazia do agente sai, e
+    # uma resposta só de texto fecha as buscas: o resultado da busca não vai na
+    # mesma mensagem do pedido final.
     mensagens = corpos[3]["messages"]
-    pedido = mensagens[-1]["content"][-1]["text"]
+    assert [bloco["type"] for bloco in mensagens[-3]["content"]] == ["tool_result"]
+    assert mensagens[-2]["role"] == "assistant"
+    assert mensagens[-2] == {"role": "assistant", "content": "Buscas concluídas."}
+    pedido = mensagens[-1]["content"]
     assert "ComDict" in pedido
     assert "não veio no formato estruturado" in pedido
     assert all(mensagem["role"] != "assistant" or mensagem["content"] for mensagem in mensagens)
@@ -565,3 +574,42 @@ def test_falha_do_agente_refaz_a_execucao(monkeypatch, tavily_sem_rede):
 
     assert resultado["data"] == {"contagem": {}}
     assert len(chamadas) == 3
+
+
+def test_duracao_do_trace_e_a_da_tentativa_que_respondeu(monkeypatch):
+    """A tentativa que falhou não entra na duração; a execução reaproveitada do agente entra."""
+    relogio = iter([0.0, 100.0, 100.5])
+    monkeypatch.setattr(
+        "dataframeit.agent.time", SimpleNamespace(perf_counter=lambda: next(relogio))
+    )
+    respostas = iter(
+        [RuntimeError("instável"), {"messages": [], "structured_response": Resposta(campo="x")}]
+    )
+
+    class Agente:
+        def invoke(self, *args, **kwargs):
+            resposta = next(respostas)
+            if isinstance(resposta, Exception):
+                raise resposta
+            return resposta
+
+    provedor = MagicMock()
+    provedor.name = "tavily"
+    provedor.calculate_credits.return_value = 0
+    built = SimpleNamespace(agent=Agente(), provider=provedor, tool_name="busca", final_answer=None)
+    monkeypatch.setattr("dataframeit.agent.build_search_agent", lambda *a, **k: built)
+    with pytest.warns(UserWarning, match="Tentativa 1/2"):
+        resultado = call_agent(
+            "o texto", Resposta, TEMPLATE, _config_de_busca(max_retries=2), save_trace="minimal"
+        )
+
+    assert resultado["trace"]["duration_seconds"] == 0.5
+
+
+def test_sem_a_lista_privada_do_langchain_anthropic_nao_forca(monkeypatch):
+    """Se a função privada sumir, o agente usa a chamada final, que serve a qualquer modelo."""
+    from langchain_anthropic import chat_models  # noqa: PLC0415
+
+    monkeypatch.delattr(chat_models, "_supports_forced_tool_choice")
+
+    assert forces_tool_choice(_config("claude-sonnet-5")) is False

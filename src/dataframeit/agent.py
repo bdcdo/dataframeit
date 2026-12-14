@@ -7,6 +7,7 @@ Suporta múltiplos provedores de busca:
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from copy import copy
@@ -46,6 +47,7 @@ from .llm import (
     _BuildOnce,
     _clear_failed_usage,
     _messages,
+    _model_title,
     _parse_usage_metadata,
     _ParserUsageCapture,
     _rejected_output,
@@ -462,6 +464,13 @@ def _recursion_limit(max_search_calls: int) -> int:
     return 3 * max_search_calls + 20
 
 
+# System prompt do agente que só busca, quando a resposta sai da chamada final.
+_SEARCH_SCHEMA_PROMPT = (
+    "Busque o que for preciso para responder ao pedido do usuário. Depois das "
+    "buscas, a resposta vai preencher este esquema JSON:\n{schema}"
+)
+
+
 @dataclass(frozen=True)
 class SearchAgent:
     """Agente de busca montado para um modelo Pydantic e uma SearchConfig.
@@ -514,6 +523,7 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # dois, o agente só busca, e a resposta sai da chamada final, com a
     # ferramenta do esquema sem forçar e o pedido de correção de call_langchain.
     final_answer = None
+    system_prompt = None
     if native_structured_output(pydantic_model, config):
         response_format: Any = ProviderStrategy(pydantic_model)
         middleware.append(_native_output_correction(pydantic_model, config.max_retries))
@@ -522,9 +532,16 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     else:
         response_format = None
         final_answer = build_structured_llm(pydantic_model, config)
+        # Sem o esquema na chamada, o agente não saberia o que buscar.
+        system_prompt = _SEARCH_SCHEMA_PROMPT.format(
+            schema=json.dumps(
+                pydantic_model.model_json_schema(), ensure_ascii=False, separators=(",", ":")
+            )
+        )
     agent = create_agent(
         model=chat_model(config),
         tools=[search_tool],
+        system_prompt=system_prompt,
         response_format=response_format,
         middleware=middleware,
     )
@@ -568,24 +585,27 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
     # pedido de correção, sem pagar as buscas de novo.
     searched: list[BaseMessage] = []
     correction: dict[str, str | None] = {"ai": None, "human": None}
-    elapsed = 0.0
+    # Duração da execução do agente guardada em `searched`.
+    search_duration = 0.0
 
     def _attempt() -> tuple[Any, list[BaseMessage]]:
-        final_answer = built.final_answer
-        if final_answer is None or not searched:
+        nonlocal search_duration
+        if built.final_answer is None:
             result = _run_agent(built, user_prompt, text, config, usage_total)
-            if final_answer is None:
-                return result.get("structured_response"), result["messages"]
-            searched.extend(result["messages"])
-        return _final_answer(final_answer, pydantic_model, searched, correction, usage_total)
+            return result.get("structured_response"), result["messages"]
+        if not searched:
+            start_time = time.perf_counter()
+            result = _run_agent(built, user_prompt, text, config, usage_total)
+            searched.extend(_without_thinking(result["messages"]))
+            search_duration = time.perf_counter() - start_time
+        return _final_answer(built.final_answer, pydantic_model, searched, correction, usage_total)
 
     def _call() -> dict[str, Any]:
-        nonlocal elapsed
-        start_time = time.perf_counter()
-        try:
-            structured, messages = _attempt()
-        finally:
-            elapsed += time.perf_counter() - start_time
+        # A duração é a da tentativa, mais a da execução do agente que ela
+        # reaproveita de uma tentativa anterior.
+        start_time = time.perf_counter() - search_duration
+        structured, messages = _attempt()
+        duration = time.perf_counter() - start_time
 
         if structured is None:
             msg = "Agente não retornou resposta estruturada"
@@ -598,7 +618,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         # Extrair trace se habilitado
         if bool(save_trace):
             response["trace"] = _extract_trace(
-                {"messages": messages}, config.model, elapsed, save_trace, provider, tool_name
+                {"messages": messages}, config.model, duration, save_trace, provider, tool_name
             )
 
         return response
@@ -658,6 +678,8 @@ _FINAL_ANSWER_REQUEST = (
 )
 # Blocos de raciocínio da Anthropic numa mensagem do modelo.
 _THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
+# Resposta do modelo que fecha as buscas quando a do agente sai vazia.
+_SEARCHES_DONE = "Buscas concluídas."
 
 
 def _final_answer(
@@ -669,37 +691,47 @@ def _final_answer(
 ) -> tuple[BaseModel, list[BaseMessage]]:
     """A resposta estruturada da chamada final e as mensagens da linha, para o trace.
 
-    O histórico vai sem os blocos de raciocínio: a assinatura de cada um
-    registra as ferramentas da chamada que o produziu, e a chamada final leva
-    a ferramenta do esquema no lugar da de busca. Os modelos com raciocínio
-    preservado recusam o bloco reenviado com outro conjunto de ferramentas, e
-    tirá-los do começo do histórico é permitido.
+    ``searched`` é o histórico do agente já sem os blocos de raciocínio (ver
+    ``_without_thinking``).
     """
     from langchain_core.messages import convert_to_messages  # noqa: PLC0415
-    from langchain_core.utils.function_calling import convert_to_openai_tool  # noqa: PLC0415
 
-    request = _FINAL_ANSWER_REQUEST.format(
-        tool=convert_to_openai_tool(pydantic_model)["function"]["name"]
-    )
-    sent = convert_to_messages(_messages(request, correction, _without_thinking(searched)))
+    request = _FINAL_ANSWER_REQUEST.format(tool=_model_title(pydantic_model))
+    sent = convert_to_messages(_messages(request, correction, searched))
     parsed, raw_message = structured_attempt(model, pydantic_model, sent, correction, usage_total)
     return parsed, [*sent, raw_message]
 
 
 def _without_thinking(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """As mensagens sem os blocos de raciocínio; a do modelo que fica vazia sai."""
+    """As mensagens sem os blocos de raciocínio; a do modelo que fica vazia sai.
+
+    A assinatura de cada bloco registra as ferramentas da chamada que o
+    produziu, e a chamada final leva a ferramenta do esquema no lugar da de
+    busca. Os modelos com raciocínio preservado recusam o bloco reenviado com
+    outro conjunto de ferramentas, e tirá-los do começo do histórico é
+    permitido. Se a última mensagem que fica é um resultado de busca, uma resposta do
+    modelo só com texto fecha o laço de ferramentas: com o resultado e o pedido
+    final na mesma mensagem do usuário, a API exigiria o bloco de raciocínio na
+    chamada de ferramenta anterior.
+    """
+    from langchain_core.messages import AIMessage  # noqa: PLC0415
+
     kept: list[BaseMessage] = []
     for message in messages:
-        if message.type == "ai" and isinstance(message.content, list):
+        if not isinstance(message, AIMessage):
+            kept.append(message)
+            continue
+        content = message.content
+        if isinstance(content, list):
             content = [
                 block
-                for block in message.content
+                for block in content
                 if not (isinstance(block, dict) and block.get("type") in _THINKING_BLOCKS)
             ]
-            if not content and not getattr(message, "tool_calls", None):
-                continue
-            message = message.model_copy(update={"content": content})  # noqa: PLW2901
-        kept.append(message)
+        if content or message.tool_calls:
+            kept.append(message.model_copy(update={"content": content}))
+    if kept[-1].type == "tool":
+        kept.append(AIMessage(content=_SEARCHES_DONE))
     return kept
 
 
