@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+# Os comandos uv run instalam as versões do uv.lock e reprovam se ele não
+# acompanha o pyproject.toml: uma versão nova de dependência só chega ao PR
+# pelo lock, e não derruba o CI de quem não mexeu nela. O job lowest-direct
+# resolve o piso à parte, com uv pip compile, que não lê o lock, e o
+# upgrade.yml testa toda semana as versões mais novas.
+env:
+  UV_LOCKED: "1"
+
 jobs:
   # ty e deptry resolvem os imports dos extras opcionais, e por isso o job
   # instala todos eles, inclusive o codex, cujo módulo o ty confere contra o SDK.
