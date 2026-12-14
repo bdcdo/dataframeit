@@ -14,6 +14,7 @@ import ast
 import collections.abc
 import datetime as dt
 import functools
+import hashlib
 import inspect
 import json
 import math
@@ -1509,6 +1510,10 @@ def read_df(
     return df
 
 
+def _file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def _signature_path(path: Path) -> Path:
     return Path(f"{path}.dataframeit.json")
 
@@ -1527,11 +1532,15 @@ def _unquote_marked_text(df: pd.DataFrame, path: Path) -> None:
     O checkpoint CSV e XLSX grava entre aspas o texto do campo `str` cuja
     fábrica lê os outros campos quando o leitor o trocaria
     (`_quoted_scalar_text`), e lista esses campos em `quoted_factory_text` na
-    assinatura ao lado. Sem a marca, como no checkpoint gravado sem o escape,
-    as aspas fazem parte do texto e ficam.
+    assinatura ao lado. Sem a marca, como no checkpoint gravado sem o escape
+    ou no arquivo regravado depois da assinatura, as aspas fazem parte do
+    texto e ficam.
     """
     meta = _read_checkpoint_signature(path) or {}
-    for name in df.columns.intersection(meta.get("quoted_factory_text", [])):
+    fields = meta.get("quoted_factory_text")
+    if not isinstance(fields, list) or meta.get("checkpoint") != _file_hash(path):
+        return
+    for name in df.columns.intersection(fields):
         df[name] = df[name].map(_unquote_cell)
 
 

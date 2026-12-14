@@ -99,6 +99,7 @@ from .utils import (
     _column_rank,
     _dropped_by_model_serializer,
     _excluded_fields,
+    _file_hash,
     _is_structure_class,
     _json_default,
     _keeps_nan,
@@ -3305,10 +3306,6 @@ def _text_hashes(texts: pd.Series) -> list[str | None]:
     ]
 
 
-def _file_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _write_checkpoint_signature(path: Path, meta: dict[str, Any]) -> None:
     """Grava, ao lado do checkpoint, a assinatura, o hash dos textos e o do arquivo."""
     target = _signature_path(path)
@@ -3681,7 +3678,8 @@ def _cell_for_checkpoint(  # noqa: PLR0913 (uma opção por forma de gravar a c�
     if nan_text and isinstance(value, float) and math.isnan(value):
         return _FLOAT_NAN_TEXT
     if scalar_text and isinstance(value, str):
-        return _quoted_scalar_text(value)
+        # O membro de um `(str, Enum)` é texto, e o f-string daria o nome dele.
+        return _quoted_scalar_text(value.value if isinstance(value, Enum) else value)
     # No campo que também é `Any`, o escape de `any_text` abaixo já põe o texto
     # "NaN" entre aspas, e o texto que se leria como estrutura precisa dele.
     if nan_text and not any_text and isinstance(value, str):

@@ -3,6 +3,7 @@
 import contextlib
 import csv
 import datetime as dt
+import json
 import warnings
 from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Mapping, Sequence
@@ -43,6 +44,7 @@ from dataframeit.core import (
     _same_at,
     _same_json,
     _save_checkpoint,
+    _signature_path,
     _validate_processed_rows,
 )
 
@@ -1628,6 +1630,64 @@ def test_read_df_do_checkpoint_tira_as_aspas_do_campo_com_fabrica_dos_dados(
 
     llm.assert_not_called()
     assert list(retomada["campo1"]) == list(saida["campo1"]) == [valor, valor]
+
+
+class CorDeTexto(str, Enum):  # noqa: UP042 (no StrEnum o f-string já dá o valor)
+    NUM = "1"
+    VAZIO = ""
+
+
+class EnumComFabricaDoOutro(BaseModel):
+    outro: str
+    cor: CorDeTexto = Field(default_factory=lambda dados: CorDeTexto.NUM)
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+@pytest.mark.parametrize("cor", list(CorDeTexto))
+def test_enum_de_texto_com_fabrica_dos_dados_volta_pelo_valor(tmp_path, formato, cor):
+    """O membro de um (str, Enum) vai ao checkpoint pelo valor, e não pelo nome."""
+    direta, retomada, chamadas = _direta_e_retomada(
+        tmp_path, formato, EnumComFabricaDoOutro, lambda _: {"outro": "x", "cor": cor}
+    )
+
+    assert chamadas == ["b"]
+    assert list(retomada["cor"]) == list(direta["cor"]) == [cor, cor]
+    assert list(read_df(tmp_path / f"ckpt.{formato}", EnumComFabricaDoOutro)["cor"]) == [
+        cor.value,
+        cor.value,
+    ]
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+def test_read_df_ignora_a_marca_de_assinatura_que_nao_descreve_o_arquivo(tmp_path, formato):
+    """O arquivo regravado depois da assinatura guarda as aspas como parte do texto."""
+    valor = '"N/A"'
+    _direta_e_retomada(
+        tmp_path, formato, ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": valor}
+    )
+    caminho = tmp_path / f"ckpt.{formato}"
+    lido = read_df(caminho, ComFabricaDoOutro)
+    assert list(lido["campo1"]) == [valor, valor]
+
+    if formato == "csv":
+        lido.to_csv(caminho, index=False)
+    else:
+        lido.to_excel(caminho, index=False)
+
+    assert list(read_df(caminho, ComFabricaDoOutro)["campo1"]) == [valor, valor]
+
+
+@pytest.mark.parametrize("marca", [None, "campo1", 5])
+def test_read_df_ignora_marca_de_assinatura_que_nao_e_lista(tmp_path, marca):
+    """A marca corrompida não derruba o read_df, e as aspas ficam no texto."""
+    _direta_e_retomada(tmp_path, "csv", ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": ""})
+    caminho = tmp_path / "ckpt.csv"
+    metadados = _read_checkpoint_signature(caminho)
+    assert metadados is not None
+    metadados["quoted_factory_text"] = marca
+    _signature_path(caminho).write_text(json.dumps(metadados))
+
+    assert list(read_df(caminho, ComFabricaDoOutro)["campo1"]) == ['""', '""']
 
 
 @pytest.mark.parametrize("formato", ["csv", "xlsx", "parquet"])
