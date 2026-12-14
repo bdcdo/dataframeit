@@ -48,8 +48,8 @@ from .llm import (
     _ParserUsageCapture,
     _set_failed_usage,
     _take_failed_usage,
-    build_prompt,
     chat_model,
+    prompt_content,
 )
 from .search import get_provider
 from .utils import (
@@ -534,7 +534,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
     usage_total: Usage = {}
 
     def _call() -> dict[str, Any]:
-        prompt = build_prompt(user_prompt, text)
+        prompt = prompt_content(user_prompt, text, config.provider)
 
         # Medir tempo de execução
         start_time = time.perf_counter()
@@ -1239,6 +1239,12 @@ def _extract_trace(  # noqa: PLR0913, PLR0917 (os dados do trace vêm de fontes 
         # Content - omite para tool messages em modo minimal
         if msg.type == "tool" and mode == "minimal":
             msg_data["content"] = "[omitted]"
+        elif msg.type == "human" and isinstance(msg.content, list):
+            # O prompt vai em blocos para o cache da Anthropic; o trace guarda o
+            # texto que o modelo leu, sem os marcadores.
+            msg_data["content"] = "".join(
+                block if isinstance(block, str) else block.get("text", "") for block in msg.content
+            )
         else:
             msg_data["content"] = msg.content
 

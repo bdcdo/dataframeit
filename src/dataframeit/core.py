@@ -81,6 +81,7 @@ from .llm import (
     _take_failed_usage,
     build_structured_llm,
     call_langchain,
+    prompt_cache_key,
     with_shared_chat_model,
 )
 from .search import get_available_providers, get_provider
@@ -1086,6 +1087,9 @@ def _provider_backend(
     chamada: o import do pacote não carrega o que a execução não usa, e as
     funções ficam substituíveis no próprio módulo.
     """
+    config = dataclasses.replace(
+        config, prompt_cache_key=prompt_cache_key(config.model, user_prompt, pydantic_model)
+    )
     search_config = config.search_config
     if search_config and search_config.enabled:
         config = with_shared_chat_model(config)
