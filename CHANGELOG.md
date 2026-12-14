@@ -7,6 +7,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-14
+
 ### Adicionado
 
 - Provider `antigravity`, que processa cada linha com o CLI do Antigravity (`agy`) e a cota da conta logada, com o schema em `--json-schema`, no modo `plan` e numa pasta temporária vazia. Aceita `effort` e `timeout` em `model_kwargs`. O guia de provedores apresenta primeiro os backends de ferramenta local (`claude_code`, `codex` e `antigravity`) (#423).
@@ -608,7 +610,8 @@ Primeira versão publicada no PyPI depois da 0.6.0; a 0.7.0 e a 0.7.1 não foram
 
 ---
 
-[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/bdcdo/dataframeit/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/bdcdo/dataframeit/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/bdcdo/dataframeit/compare/v0.9.0...v0.10.0
