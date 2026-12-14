@@ -207,15 +207,15 @@ TEXT_COLUMN_CANDIDATES = ("texto", "text", "decisao", "content", "content_text")
 
 # Modelo usado quando o usuário escolhe o provider sem escolher o modelo. Mandar
 # o modelo de um provider para outro falha em toda linha, por isso o default
-# acompanha o provider. 'codex' e 'claude_code' ficam de fora: com model=None,
-# o runtime de cada um escolhe o modelo.
+# acompanha o provider. 'codex', 'claude_code' e 'antigravity' ficam de fora:
+# com model=None, o runtime de cada um escolhe o modelo.
 DEFAULT_MODELS = {
     "openai": "gpt-6-luna",
     "google_genai": "gemini-3.8-flash",
     "anthropic": "claude-sonnet-5",
     "groq": "openai/gpt-oss-120b",
 }
-_RUNTIME_DEFAULT_PROVIDERS = frozenset({"codex", "claude_code"})
+_RUNTIME_DEFAULT_PROVIDERS = frozenset({"codex", "claude_code", "antigravity"})
 
 
 # Limite de queries concorrentes acima do qual vale avisar o usuário.
@@ -1096,7 +1096,7 @@ def _provider_backend(
 ) -> Generator[ProviderBackend, None, None]:
     """Seleciona e vincula uma única implementação para toda a execução.
 
-    Os módulos de backend (agent, codex, claude_code) são importados na
+    Os módulos de backend (agent, codex, claude_code, antigravity) são importados na
     chamada: o import do pacote não carrega o que a execução não usa, e as
     funções ficam substituíveis no próprio módulo.
     """
@@ -1155,6 +1155,14 @@ def _provider_backend(
         yield ProviderBackend(
             label="claude_code",
             invoke=lambda text: call_claude_code(text, pydantic_model, user_prompt, config),
+        )
+        return
+
+    if config.provider == "antigravity":
+        from .antigravity import antigravity_backend  # noqa: PLC0415 (ver _provider_backend)
+
+        yield ProviderBackend(
+            label="antigravity", invoke=antigravity_backend(config, pydantic_model, user_prompt)
         )
         return
 
@@ -1684,9 +1692,11 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
         reprocess_columns: Lista de colunas para forçar reprocessamento. Útil para
             atualizar colunas específicas com novas instruções sem perder outras.
         model: Nome do modelo LLM. Se None, usa o default do provider em
-            DEFAULT_MODELS; com 'codex' e 'claude_code', o runtime escolhe.
+            DEFAULT_MODELS; com 'codex', 'claude_code' e 'antigravity', o runtime
+            escolhe.
         provider: Provider do LangChain ('openai', 'google_genai', 'anthropic', etc),
-            'claude_code' ou 'codex'. Codex usa o SDK Python oficial.
+            'claude_code', 'codex' ou 'antigravity'. Codex usa o SDK Python oficial, e
+            antigravity, o CLI `agy`.
         status_column: Coluna para rastrear progresso. Se None, usa
             "_dataframeit_status". Não pode ser a coluna de texto, um campo do
             modelo nem outra coluna de controle do dataframeit, e a coluna
@@ -1711,7 +1721,7 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
             logging configurado, o resumo sai em stderr; setLevel(logging.WARNING)
             nesse logger o silencia e mantém as colunas.
         model_kwargs: Parâmetros extras do modelo (ex: temperature, reasoning_effort).
-            Com provider='codex', aceita somente effort.
+            Com provider='codex' ou 'antigravity', aceita somente effort e timeout.
         parallel_requests: Número de requisições paralelas (padrão: 1 = sequencial).
             Se > 1, processa múltiplas linhas simultaneamente.
             Quando uma linha falha depois de todas as tentativas com erro de rate limit,
@@ -1837,7 +1847,7 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
         checkpoint = _Checkpoint(path, batch_size)
 
     # Providers de SDK usam structured output direto, sem o agente LangChain de busca.
-    if use_search and provider in {"claude_code", "codex"}:
+    if use_search and provider in {"claude_code", "codex", "antigravity"}:
         msg = (
             f"Busca web (use_search=True) não é suportada com provider='{provider}'. "
             "Use um provider LangChain como 'google_genai' ou 'openai' para busca web."

@@ -225,7 +225,7 @@ Toda linha repete o mesmo começo de chamada: o schema do modelo Pydantic e o tr
 
 Para o cache funcionar, coloque `{texto}` no **fim** do prompt, como o dataframeit já faz quando o template não tem `{texto}`. O que vem depois de `{texto}` muda com a linha e fica fora do cache. Prefixos curtos também ficam de fora: cada provider tem um tamanho mínimo, em geral entre 512 e 4096 tokens, conforme o modelo.
 
-A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `codex` e `claude_code`, o próprio runtime cuida do cache.
+A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `claude_code`, `codex` e `antigravity`, o próprio runtime cuida do cache.
 
 ## Métricas de Throughput
 

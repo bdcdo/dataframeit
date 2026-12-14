@@ -48,7 +48,7 @@ resultado = dataframeit(
     prompt,                  # Template do prompt
     text_column=None,        # Coluna com textos (None = inferência automática)
     model=None,              # None = modelo padrão do provider
-    provider='openai',       # 'openai', 'google_genai', 'anthropic', 'groq', 'claude_code', 'codex'
+    provider='openai',       # 'openai', 'google_genai', 'anthropic', 'groq', 'claude_code', 'codex', 'antigravity'
     resume=True,             # Continua de onde parou
     reprocess_columns=None,  # Colunas a refazer mesmo em linhas já processadas
     status_column=None,      # None = '_dataframeit_status'
@@ -212,6 +212,8 @@ resultado = dataframeit(
 O provider `codex` aceita somente `effort` e `timeout` em `model_kwargs` e não suporta `use_search=True`. A integração desativa busca web, shell e servidores MCP, nega aprovações e usa sandbox somente leitura para bloquear escrita, e o modelo recebe o request sem nenhuma ferramenta. Consulte [Instalação](../getting-started/installation.md) para os requisitos de runtime e autenticação.
 
 O provider `claude_code` usa a autenticação do Claude Code (credenciais de um login do Claude Code na máquina, ou `ANTHROPIC_API_KEY`) e ignora `api_key`. Em `model_kwargs`, lê só `max_turns`, `max_budget_usd` (teto por tentativa) e `effort`. Não suporta `use_search=True`. Roda sem ferramentas e sem os settings e servidores MCP do usuário. Ver [Provedores](../guides/providers.md#claude-code).
+
+O provider `antigravity` chama o CLI do Antigravity (`agy`), com o login e a cota da conta, e recusa `api_key`. Em `model_kwargs`, aceita somente `effort` e `timeout`. Não suporta `use_search=True`. Roda no modo `plan`, que nega a leitura de arquivos e a execução de comandos, numa pasta temporária vazia; a busca na web continua disponível ao agente. Ver [Provedores](../guides/providers.md#antigravity).
 
 ---
 

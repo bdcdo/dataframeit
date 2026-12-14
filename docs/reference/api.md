@@ -65,9 +65,9 @@ def dataframeit(
 | Parâmetro | Tipo | Padrão | Descrição |
 |-----------|------|--------|-----------|
 | `model` | str \| None | `None` | Nome do modelo LLM; `None` usa o modelo padrão do provider, listado em [Provedores](../guides/providers.md) |
-| `provider` | str | `'openai'` | Identificador do provider; `claude_code` e `codex` usam os SDKs oficiais em vez de LangChain (ver [Provedores](../guides/providers.md)) |
-| `api_key` | str | `None` | API key (usa env var se None); não aceito com `provider='codex'` e ignorado com `provider='claude_code'` |
-| `model_kwargs` | dict | `None` | Parâmetros extras; com `claude_code`, só `max_turns`, `max_budget_usd` e `effort` são lidos, e o resto é ignorado; com `codex`, apenas `effort` e `timeout` são aceitos |
+| `provider` | str | `'openai'` | Identificador do provider; `claude_code` e `codex` usam os SDKs oficiais, e `antigravity`, o CLI `agy`, em vez de LangChain (ver [Provedores](../guides/providers.md)) |
+| `api_key` | str | `None` | API key (usa env var se None); não aceito com `provider='codex'` nem `'antigravity'`, e ignorado com `provider='claude_code'` |
+| `model_kwargs` | dict | `None` | Parâmetros extras; com `claude_code`, só `max_turns`, `max_budget_usd` e `effort` são lidos, e o resto é ignorado; com `codex` e `antigravity`, apenas `effort` e `timeout` são aceitos |
 
 #### Resiliência
 
@@ -92,7 +92,7 @@ def dataframeit(
 
 | Parâmetro | Tipo | Padrão | Descrição |
 |-----------|------|--------|-----------|
-| `use_search` | bool | `False` | Habilita busca web; não suportado com `provider='claude_code'` nem `'codex'` |
+| `use_search` | bool | `False` | Habilita busca web; não suportado com `provider='claude_code'`, `'codex'` nem `'antigravity'` |
 | `search_provider` | str | `'tavily'` | `'tavily'` (requer `TAVILY_API_KEY`) ou `'exa'` (requer `EXA_API_KEY`) |
 | `search_per_field` | bool | `False` | Executa um agente separado por campo; necessário para `condition` e `search_groups` |
 | `max_results` | int | `5` | Resultados por busca (1-20) |

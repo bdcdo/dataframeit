@@ -581,6 +581,16 @@ _PROVIDER_OVERRIDES = {
         "auth_hint": CODEX_FILE_AUTH_LOGIN_COMMAND,
         "uses_langchain": False,
     },
+    # O backend chama o executável do CLI, e não um pacote Python: o CLI é
+    # procurado ao abrir o backend, antes da primeira linha.
+    "antigravity": {
+        "package": None,
+        "install": None,
+        "env_var": None,
+        "name": "Antigravity",
+        "auth_hint": "agy login",
+        "uses_langchain": False,
+    },
     "google_vertexai": {
         "package": "langchain_google_vertexai",
         "install": "langchain-google-vertexai",
@@ -744,6 +754,8 @@ def validate_provider_dependencies(provider: str | None) -> None:
 
     # Providers de SDK falam diretamente com seus runtimes, sem LangChain.
     if not provider_data.get("uses_langchain", True):
+        if provider_data["package"] is None:
+            return
         try:
             importlib.import_module(provider_data["package"])
         except ImportError as err:
@@ -1352,8 +1364,8 @@ def _is_recoverable_http_status(status: int) -> bool:
     """Diz se o status HTTP indica falha que vale repetir: 5xx e os 4xx transitórios.
 
     É a regra única dos três caminhos: o erro de SDK que chega pelo LangChain,
-    classificado em is_recoverable_error, e os status que o claude_code e o codex
-    recebem do próprio runtime e convertem nas classes Provider*Error.
+    classificado em is_recoverable_error, e os status que o claude_code, o codex e
+    o antigravity recebem do próprio runtime e convertem nas classes Provider*Error.
     """
     return status >= _HTTP_SERVER_ERROR_MIN or status in _RECOVERABLE_CLIENT_STATUSES
 
