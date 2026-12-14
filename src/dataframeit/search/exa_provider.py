@@ -11,6 +11,7 @@ Recomendado para:
 
 from __future__ import annotations
 
+import inspect
 import re
 from typing import Any
 
@@ -100,15 +101,27 @@ class ExaProvider(SearchProvider):
         # até o retry, como SearchToolError, ou como ProviderUsageLimitError no
         # crédito esgotado.
         exa = ExaSearchResults()
+        cliente = exa.client
+        # O exa-py 2 traz o conteúdo pelo `contents` do search e depreca o
+        # search_and_contents; o exa-py 1, que o langchain-exa < 1.2 fixa, só
+        # tem o search_and_contents. Os dois mandam o mesmo corpo à API.
+        contents_no_search = "contents" in inspect.signature(cliente.search).parameters
 
         def exa_search(query: str) -> str:
             """Busca na web e devolve título, URL e trecho de cada resultado."""
             try:
-                resultados = exa.client.search_and_contents(
-                    query,
-                    num_results=max_results,
-                    text={"max_characters": 1000},
-                )
+                if contents_no_search:
+                    resultados = cliente.search(
+                        query,
+                        num_results=max_results,
+                        contents={"text": {"max_characters": 1000}},
+                    )
+                else:
+                    resultados = cliente.search_and_contents(  # ty: ignore[deprecated]
+                        query,
+                        num_results=max_results,
+                        text={"max_characters": 1000},
+                    )
             except Exception as erro:
                 encontrado = _STATUS_NO_TEXTO.match(str(erro))
                 raise search_failure(

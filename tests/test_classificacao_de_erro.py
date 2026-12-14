@@ -167,7 +167,9 @@ def test_classes_do_provider_mantem_precedencia_sobre_status():
 
 
 def _resposta_http(status):
-    return Mock(status_code=status, headers={}, request=Mock())
+    """Resposta HTTP de verdade: o SDK lê os headers da requisição ao montar o erro."""
+    httpx = pytest.importorskip("httpx")
+    return httpx.Response(status, request=httpx.Request("POST", "https://api.example.com/v1/x"))
 
 
 def test_excecoes_reais_do_openai():

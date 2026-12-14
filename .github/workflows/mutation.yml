@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+# As versões do uv.lock, as mesmas do CI do PR.
+env:
+  UV_LOCKED: "1"
+
 jobs:
   mutmut:
     runs-on: ubuntu-latest
