@@ -104,7 +104,10 @@ class ExaProvider(SearchProvider):
         def exa_search(query: str) -> str:
             """Busca na web e devolve título, URL e trecho de cada resultado."""
             try:
-                resultados = exa.client.search_and_contents(
+                # O exa-py 2.x deprecia search_and_contents em favor de
+                # search(contents=...), parâmetro que o exa-py 1.16.2, o mínimo
+                # que o langchain-exa>=1.0.0 aceita, não tem.
+                resultados = exa.client.search_and_contents(  # ty: ignore[deprecated]
                     query,
                     num_results=max_results,
                     text={"max_characters": 1000},

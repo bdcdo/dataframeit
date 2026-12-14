@@ -213,6 +213,20 @@ custo_total = custo_input + custo_output
 print(f"Custo estimado: ${custo_total:.4f}")
 ```
 
+## Cache de Prompt
+
+Toda linha repete o mesmo começo de chamada: o schema do modelo Pydantic e o trecho do prompt antes de `{texto}`. Os providers de API cobram esse prefixo com desconto quando ele já está em cache, e o dataframeit monta as chamadas para aproveitar isso:
+
+| Provider | O que o dataframeit faz |
+|---|---|
+| `anthropic` | Marca o fim da parte fixa do prompt com `cache_control`. O texto da linha vai num bloco seguinte, fora do cache. |
+| `openai` | O cache de prefixo é automático. O dataframeit envia `prompt_cache_key`, a mesma em todas as linhas, para que as chamadas caiam no mesmo servidor. Com `base_url` própria (servidor compatível com a API da OpenAI), a chave não é enviada. |
+| `google_genai` | O cache implícito dos modelos Gemini é automático; o prefixo já sai igual em todas as linhas. |
+
+Para o cache funcionar, coloque `{texto}` no **fim** do prompt, como o dataframeit já faz quando o template não tem `{texto}`. O que vem depois de `{texto}` muda com a linha e fica fora do cache. Prefixos curtos também ficam de fora: cada provider tem um tamanho mínimo, em geral entre 512 e 4096 tokens, conforme o modelo.
+
+A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `codex` e `claude_code`, o próprio runtime cuida do cache.
+
 ## Métricas de Throughput
 
 A seção de throughput do resumo acima mostra as requisições e os tokens por minuto efetivos. Use esses números para calibrar `parallel_requests` e `rate_limit_delay` para os limites da sua conta.
