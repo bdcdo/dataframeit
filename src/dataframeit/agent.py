@@ -1239,6 +1239,12 @@ def _extract_trace(  # noqa: PLR0913, PLR0917 (os dados do trace vêm de fontes 
         # Content - omite para tool messages em modo minimal
         if msg.type == "tool" and mode == "minimal":
             msg_data["content"] = "[omitted]"
+        elif msg.type == "human" and isinstance(msg.content, list):
+            # O prompt vai em blocos para o cache da Anthropic; o trace guarda o
+            # texto que o modelo leu, sem os marcadores.
+            msg_data["content"] = "".join(
+                block if isinstance(block, str) else block.get("text", "") for block in msg.content
+            )
         else:
             msg_data["content"] = msg.content
 

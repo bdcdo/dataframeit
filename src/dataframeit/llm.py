@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Generic, NoReturn, TypedDict, TypeVar, ca
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
@@ -511,21 +510,19 @@ def _with_text(content: PromptContent, extra: str) -> PromptContent:
 
 def _messages(
     prompt: PromptContent, correction: dict[str, Any]
-) -> PromptContent | list[BaseMessage]:
+) -> str | list[tuple[str, PromptContent]]:
     """O prompt sozinho, ou a conversa com a resposta recusada e o pedido de correção.
 
     Sem a resposta bruta, o pedido vai na mesma mensagem do prompt: duas
-    mensagens seguidas do usuário não são aceitas por todo provider.
+    mensagens seguidas do usuário não são aceitas por todo provider. Prompt em
+    blocos vai sempre numa mensagem do usuário, porque uma lista solta seria
+    lida como lista de mensagens.
     """
     if not correction["human"]:
-        return prompt if isinstance(prompt, str) else [HumanMessage(content=prompt)]
+        return prompt if isinstance(prompt, str) else [("human", prompt)]
     if correction["ai"]:
-        return [
-            HumanMessage(content=prompt),
-            AIMessage(content=correction["ai"]),
-            HumanMessage(content=correction["human"]),
-        ]
-    return [HumanMessage(content=_with_text(prompt, correction["human"]))]
+        return [("human", prompt), ("ai", correction["ai"]), ("human", correction["human"])]
+    return [("human", _with_text(prompt, correction["human"]))]
 
 
 def _raw_payload(raw_message: object) -> tuple[dict[str, Any] | None, str]:

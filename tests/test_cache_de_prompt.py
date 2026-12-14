@@ -9,7 +9,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import BaseModel
 
-from dataframeit.agent import call_agent
+from dataframeit.agent import _extract_trace, call_agent
 from dataframeit.core import DEFAULT_MODELS, dataframeit
 from dataframeit.llm import (
     LLMConfig,
@@ -102,7 +102,7 @@ def test_anthropic_sem_texto_nem_sufixo_manda_so_a_parte_fixa():
 
 def test_blocos_vao_numa_mensagem_do_usuario():
     blocos = prompt_content(TEMPLATE, "t", "anthropic")
-    assert _messages(blocos, SEM_CORRECAO) == [HumanMessage(content=blocos)]
+    assert _messages(blocos, SEM_CORRECAO) == [("human", blocos)]
 
 
 def test_texto_sem_correcao_segue_como_texto():
@@ -113,23 +113,17 @@ def test_texto_sem_correcao_segue_como_texto():
 def test_correcao_com_resposta_bruta_mantem_o_prompt_na_primeira_mensagem(provider):
     prompt = prompt_content(TEMPLATE, "t", provider)
     mensagens = _messages(prompt, {"ai": '{"x": 1}', "human": "corrija"})
-    assert mensagens == [
-        HumanMessage(content=prompt),
-        AIMessage(content='{"x": 1}'),
-        HumanMessage(content="corrija"),
-    ]
+    assert mensagens == [("human", prompt), ("ai", '{"x": 1}'), ("human", "corrija")]
 
 
 def test_correcao_sem_resposta_bruta_junta_o_pedido_ao_texto():
-    assert _messages("prompt", {"ai": None, "human": "corrija"}) == [
-        HumanMessage(content="prompt\n\ncorrija")
-    ]
+    assert _messages("prompt", {"ai": None, "human": "corrija"}) == [("human", "prompt\n\ncorrija")]
 
 
 def test_correcao_sem_resposta_bruta_vem_depois_do_bloco_marcado():
     blocos = prompt_content(TEMPLATE, "t", "anthropic")
     assert _messages(blocos, {"ai": None, "human": "corrija"}) == [
-        HumanMessage(content=[*blocos, {"type": "text", "text": "\n\ncorrija"}])
+        ("human", [*blocos, {"type": "text", "text": "\n\ncorrija"}])
     ]
 
 
@@ -147,7 +141,7 @@ def test_call_langchain_manda_os_blocos_para_a_anthropic():
         call_langchain("o texto", Resposta, TEMPLATE, _config("anthropic"))
 
     assert structured_llm.invoke.call_args[0][0] == [
-        HumanMessage(content=prompt_content(TEMPLATE, "o texto", "anthropic"))
+        ("human", prompt_content(TEMPLATE, "o texto", "anthropic"))
     ]
 
 
@@ -175,6 +169,16 @@ def test_agente_de_busca_manda_os_blocos_para_a_anthropic(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("mode", ["full", "minimal"])
+def test_trace_guarda_o_prompt_em_texto(mode):
+    """O trace mostra o prompt que o modelo leu, sem os blocos do cache."""
+    blocos = [*prompt_content(TEMPLATE, "o texto", "anthropic"), "!"]
+    mensagens = [HumanMessage(content=blocos), AIMessage(content="ok")]
+    trace = _extract_trace({"messages": mensagens}, "m", 0.1, mode)
+    assert trace["messages"][0] == {"type": "human", "content": PREFIXO + "o texto!"}
+    assert trace["messages"][1]["content"] == "ok"
+
+
 def test_corpo_da_anthropic_leva_o_marcador_no_bloco_fixo():
     """O langchain-anthropic repassa o cache_control do bloco ao corpo da chamada."""
     pytest.importorskip("langchain_anthropic")
@@ -190,6 +194,17 @@ def test_corpo_da_anthropic_leva_o_marcador_no_bloco_fixo():
                 {"type": "text", "text": "o texto"},
             ],
         }
+    ]
+
+
+def test_corpo_da_anthropic_na_correcao_mantem_o_marcador():
+    pytest.importorskip("langchain_anthropic")
+    blocos = prompt_content(TEMPLATE, "o texto", "anthropic")
+    payload = _corpo(_config("anthropic"), _messages(blocos, {"ai": "{}", "human": "corrija"}))
+    assert payload["messages"] == [
+        {"role": "user", "content": blocos},
+        {"role": "assistant", "content": "{}"},
+        {"role": "user", "content": "corrija"},
     ]
 
 
