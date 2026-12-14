@@ -16,6 +16,8 @@ uv run --extra dev ruff check src tests example  # lint
 uv run --extra docs mkdocs serve              # documentação em http://127.0.0.1:8000
 ```
 
+O `uv run` instala as versões do `uv.lock`, as mesmas do CI. Quem muda uma dependência no `pyproject.toml` roda `uv lock` e manda o lock no mesmo PR, porque o CI reprova o lock desatualizado.
+
 Os testes não chamam nenhum provider de verdade e não precisam de chave de API. Alguns testes só rodam com o extra correspondente instalado, como `--extra codex` ou `--extra search-all`; sem ele, são pulados.
 
 A cobertura de ramos exigida, 100%, é a soma de duas execuções, como no CI: o ramo de `codex.py` que trata o SDK ausente só roda sem o extra `codex`, e o código que usa o SDK só roda com ele. O `--exact` tira do ambiente os pacotes dos extras não pedidos, que o `uv run` deixaria instalados. O relatório confronta as linhas gravadas com o fonte no disco quando é gerado, e um arquivo de `src/` editado durante a execução sai com linhas executadas dadas como não cobertas.
@@ -53,7 +55,7 @@ No macOS, rode com `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`: sem ela, os proces
 1. Abra uma issue antes de uma mudança grande, para combinar o desenho.
 2. Crie uma branch a partir da `main` com o prefixo do tipo de mudança: `feature/`, `fix/`, `docs/` ou `refactor/`.
 3. Escreva o teste junto com a mudança. Uma correção de bug vem com o teste que falhava antes dela. Um aviso que escapa do teste o reprova: o aviso esperado fica num `pytest.warns` com `match`.
-4. Abra o PR contra a `main`. O CI roda lint, a auditoria dos workflows pelo `zizmor`, testes em Python 3.11, 3.13 e 3.14, a suíte duas vezes no mesmo processo, que reprova o teste que só passa na primeira execução, os testes com as versões mínimas das dependências e o build da documentação.
+4. Abra o PR contra a `main`. O CI roda lint, a auditoria dos workflows pelo `zizmor`, testes em Python 3.11, 3.13 e 3.14, a suíte duas vezes no mesmo processo, que reprova o teste que só passa na primeira execução, os testes com as versões mínimas das dependências e o build da documentação. Fora o job das versões mínimas, o CI instala as versões do `uv.lock`. Toda segunda-feira, fora do CI do PR, o workflow `upgrade.yml` roda o `ty` e a suíte com as versões mais novas que o `pyproject.toml` aceita.
 
 ## Convenções
 

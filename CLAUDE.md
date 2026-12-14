@@ -4,6 +4,8 @@
 
 Use `uv` para gerenciar dependências e executar comandos Python. O CI (`tests.yml`) roda os testes com `uv run --extra dev` e o build da documentação com `uv run --extra docs`. Rode localmente com os mesmos extras, porque o `pytest` só existe no extra `dev`.
 
+O `uv.lock` é versionado, e o CI instala as versões dele (`UV_LOCKED=1` nos workflows): o PR que muda dependência no `pyproject.toml` leva junto o lock atualizado (`uv lock`). O Dependabot atualiza o lock toda semana, o job `lowest-direct` testa o piso das faixas e o workflow `upgrade.yml` testa, toda segunda-feira, as versões mais novas que o `pyproject.toml` aceita.
+
 ```bash
 # Instalar dependências
 uv sync --extra dev

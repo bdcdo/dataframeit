@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+# Build com as versões do uv.lock, as mesmas que o job docs do tests.yml valida no PR.
+env:
+  UV_LOCKED: "1"
+
 concurrency:
   group: "pages"
   cancel-in-progress: false
