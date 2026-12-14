@@ -3,6 +3,7 @@
 import contextlib
 import csv
 import datetime as dt
+import json
 import warnings
 from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Mapping, Sequence
@@ -38,10 +39,12 @@ from typing_extensions import TypedDict, override
 from dataframeit import ProviderUsageLimitError, dataframeit, read_df
 from dataframeit.core import (
     _dropped_by_model_serializer,
+    _read_checkpoint_signature,
     _run_signature,
     _same_at,
     _same_json,
     _save_checkpoint,
+    _signature_path,
     _validate_processed_rows,
 )
 
@@ -1538,26 +1541,153 @@ class ComFabricaDoOutro(BaseModel):
     campo1: str = Field(default_factory=lambda dados: dados["outro"].upper())
 
 
-@pytest.mark.parametrize(("formato", "valor"), [("csv", "O"), ("xlsx", "O"), ("parquet", "")])
-def test_texto_vazio_do_campo_com_fabrica_dos_dados_vira_o_valor_da_fabrica(
-    tmp_path, formato, valor
-):
-    """O texto vazio do campo cuja fábrica lê os outros campos não é restaurado.
-
-    No CSV e no XLSX, a célula vazia dele conta como ausente, e a retomada a
-    preenche com o valor da fábrica, embora a execução tenha gravado "". O
-    parquet guarda o texto vazio, que volta como foi gravado.
-    """
+@pytest.mark.parametrize("formato", ["csv", "xlsx", "parquet"])
+@pytest.mark.parametrize("valor", ["", '""', "N/A"])
+def test_texto_do_campo_com_fabrica_dos_dados_volta_como_foi_gravado(tmp_path, formato, valor):
+    """O texto vazio e o texto com aspas voltam intactos, sem usar a fábrica."""
     direta, retomada, chamadas = _direta_e_retomada(
         tmp_path,
         formato,
         ComFabricaDoOutro,
-        lambda text: {"outro": "o", "campo1": ""} if text == "a" else {"outro": "x", "campo1": "y"},
+        lambda text: (
+            {"outro": "o", "campo1": valor} if text == "a" else {"outro": "x", "campo1": "y"}
+        ),
     )
 
     assert chamadas == ["b"]
-    assert list(direta["campo1"]) == ["", "y"]
-    assert list(retomada["campo1"]) == [valor, "y"]
+    assert list(retomada["campo1"]) == list(direta["campo1"]) == [valor, "y"]
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+def test_texto_vazio_volta_sem_rodar_a_fabrica_dos_dados_que_levanta(tmp_path, formato):
+    """Uma resposta vazia já gravada dispensa a fábrica que lê os outros campos."""
+
+    def fabrica(dados):
+        return dados["outro_inexistente"]
+
+    class ComFabricaQueLevanta(BaseModel):
+        outro: str
+        campo1: str = Field(default_factory=fabrica)
+
+    direta, retomada, chamadas = _direta_e_retomada(
+        tmp_path, formato, ComFabricaQueLevanta, lambda _: {"outro": "x", "campo1": ""}
+    )
+
+    assert chamadas == ["b"]
+    assert list(retomada["campo1"]) == list(direta["campo1"]) == ["", ""]
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+def test_checkpoint_sem_marca_de_aspas_mantem_o_texto_literal(tmp_path, formato):
+    """Aspas gravadas sem escape são a resposta original, não o texto vazio."""
+    valor = '""'
+    _, saida, _ = _direta_e_retomada(
+        tmp_path, formato, ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": valor}
+    )
+    caminho = tmp_path / f"ckpt.{formato}"
+    metadados = _read_checkpoint_signature(caminho)
+    assert metadados is not None
+    metadados.pop("quoted_factory_text")
+    saida["_dataframeit_status"] = "processed"
+    _save_checkpoint(saida, caminho, metadados)
+
+    with patch("dataframeit.core.call_langchain") as llm:
+        retomada = dataframeit(
+            pd.DataFrame({"texto": ["a", "b"]}),
+            questions=ComFabricaDoOutro,
+            prompt="{texto}",
+            batch_size=1,
+            checkpoint_path=caminho,
+        )
+
+    llm.assert_not_called()
+    assert list(retomada["campo1"]) == [valor, valor]
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+@pytest.mark.parametrize("valor", ["", '""', "123", "N/A"])
+def test_read_df_do_checkpoint_tira_as_aspas_do_campo_com_fabrica_dos_dados(
+    tmp_path, formato, valor
+):
+    """O read_df do checkpoint, passado como entrada da retomada, devolve o texto gravado."""
+    _, saida, _ = _direta_e_retomada(
+        tmp_path, formato, ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": valor}
+    )
+    caminho = tmp_path / f"ckpt.{formato}"
+
+    lido = read_df(caminho, ComFabricaDoOutro)
+
+    assert list(lido["campo1"]) == [valor, valor]
+    with patch("dataframeit.core.call_langchain") as llm:
+        retomada = dataframeit(
+            lido,
+            questions=ComFabricaDoOutro,
+            prompt="{texto}",
+            resume=True,
+            batch_size=1,
+            checkpoint_path=caminho,
+        )
+
+    llm.assert_not_called()
+    assert list(retomada["campo1"]) == list(saida["campo1"]) == [valor, valor]
+
+
+class CorDeTexto(str, Enum):  # noqa: UP042 (no StrEnum o f-string já dá o valor)
+    NUM = "1"
+    VAZIO = ""
+
+
+class EnumComFabricaDoOutro(BaseModel):
+    outro: str
+    cor: CorDeTexto = Field(default_factory=lambda dados: CorDeTexto.NUM)
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+@pytest.mark.parametrize("cor", list(CorDeTexto))
+def test_enum_de_texto_com_fabrica_dos_dados_volta_pelo_valor(tmp_path, formato, cor):
+    """O membro de um (str, Enum) vai ao checkpoint pelo valor, e não pelo nome."""
+    direta, retomada, chamadas = _direta_e_retomada(
+        tmp_path, formato, EnumComFabricaDoOutro, lambda _: {"outro": "x", "cor": cor}
+    )
+
+    assert chamadas == ["b"]
+    assert list(retomada["cor"]) == list(direta["cor"]) == [cor, cor]
+    assert list(read_df(tmp_path / f"ckpt.{formato}", EnumComFabricaDoOutro)["cor"]) == [
+        cor.value,
+        cor.value,
+    ]
+
+
+@pytest.mark.parametrize("formato", ["csv", "xlsx"])
+def test_read_df_ignora_a_marca_de_assinatura_que_nao_descreve_o_arquivo(tmp_path, formato):
+    """O arquivo regravado depois da assinatura guarda as aspas como parte do texto."""
+    valor = '"N/A"'
+    _direta_e_retomada(
+        tmp_path, formato, ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": valor}
+    )
+    caminho = tmp_path / f"ckpt.{formato}"
+    lido = read_df(caminho, ComFabricaDoOutro)
+    assert list(lido["campo1"]) == [valor, valor]
+
+    if formato == "csv":
+        lido.to_csv(caminho, index=False)
+    else:
+        lido.to_excel(caminho, index=False)
+
+    assert list(read_df(caminho, ComFabricaDoOutro)["campo1"]) == [valor, valor]
+
+
+@pytest.mark.parametrize("marca", [None, "campo1", 5])
+def test_read_df_ignora_marca_de_assinatura_que_nao_e_lista(tmp_path, marca):
+    """A marca corrompida não derruba o read_df, e as aspas ficam no texto."""
+    _direta_e_retomada(tmp_path, "csv", ComFabricaDoOutro, lambda _: {"outro": "x", "campo1": ""})
+    caminho = tmp_path / "ckpt.csv"
+    metadados = _read_checkpoint_signature(caminho)
+    assert metadados is not None
+    metadados["quoted_factory_text"] = marca
+    _signature_path(caminho).write_text(json.dumps(metadados))
+
+    assert list(read_df(caminho, ComFabricaDoOutro)["campo1"]) == ['""', '""']
 
 
 @pytest.mark.parametrize("formato", ["csv", "xlsx", "parquet"])
