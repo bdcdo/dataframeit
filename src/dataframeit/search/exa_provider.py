@@ -38,7 +38,7 @@ def _format_results(results: Sequence[Any]) -> str:
     """
     blocks = []
     for result in results:
-        lines = [result.title or "(sem título)", result.url]
+        lines = [result.title or "(no title)", result.url]
         if result.published_date:
             lines.append(f"Published: {result.published_date}")
         lines.extend(f"- {highlight}" for highlight in result.highlights or [])
@@ -145,7 +145,8 @@ class ExaProvider(SearchProvider):
             name="exa_search",
             description=(
                 "Search the web with Exa. Input is a search query. Output lists the"
-                " title, URL and the passages most relevant to the query of each result."
+                " title, URL, publication date and the passages most relevant to the"
+                " query of each result."
             ),
         )
 

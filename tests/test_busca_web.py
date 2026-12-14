@@ -91,7 +91,7 @@ def test_exa_entrega_ao_modelo_titulo_url_data_e_trechos(monkeypatch):
 
     assert saida == (
         "Resolução da Anvisa\nhttps://anvisa.gov.br/r\nPublished: 2026-03-01\n"
-        "- trecho um\n- trecho dois\n\n(sem título)\nhttps://exemplo.org"
+        "- trecho um\n- trecho dois\n\n(no title)\nhttps://exemplo.org"
     )
 
 

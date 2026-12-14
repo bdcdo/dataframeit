@@ -1411,7 +1411,7 @@ def is_recoverable_error(error: Exception) -> bool:
     """Verifica se um erro é recuperável (vale a pena fazer retry).
 
     A decisão segue esta precedência: as classes Provider*Error; o
-    `is_retryable` do ModelError do langchain-core, quando existe; o status HTTP
+    `is_retryable` do ModelError do langchain-core; o status HTTP
     estruturado da exceção ou da sua causa (408, 409, 429 e 5xx são recuperáveis,
     os demais 4xx não); os padrões de NON_RECOVERABLE_ERRORS na mensagem; e, se
     nenhum casar, o erro é tratado como recuperável.
