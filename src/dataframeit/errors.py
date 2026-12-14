@@ -531,8 +531,6 @@ NON_RECOVERABLE_ERRORS = (
     "MissingAPIKeyError",
     "InvalidAPIKeyError",
     "BadRequestError",
-    # Prompt maior que a janela de contexto: repetir não muda o tamanho
-    "ContextOverflowError",
 )
 
 # Os padrões em minúsculas, como a mensagem com que is_recoverable_error os compara.
@@ -1430,7 +1428,7 @@ def is_recoverable_error(error: Exception) -> bool:
     ):
         return False
     if isinstance(error, ModelError):
-        return bool(error.is_retryable)
+        return error.is_retryable
 
     status = _http_error_status(error)
     if status is not None:

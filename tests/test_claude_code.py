@@ -9,7 +9,7 @@ import threading
 import types
 import warnings
 from contextlib import nullcontext
-from dataclasses import fields, replace
+from dataclasses import replace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -1010,11 +1010,7 @@ def test_sdk_real_classifica_pelo_resultado_de_erro_e_soma_o_custo(monkeypatch):
 
 
 def test_sdk_real_nao_repete_o_401(monkeypatch):
-    sdk = pytest.importorskip("claude_agent_sdk")
-    # As versões do SDK que não leem api_error_status entregam o ResultMessage
-    # sem status, e o erro fica transitório.
-    if "api_error_status" not in {campo.name for campo in fields(sdk.ResultMessage)}:
-        pytest.skip("ResultMessage desta versão do SDK não traz api_error_status")
+    pytest.importorskip("claude_agent_sdk")
 
     erro, chamadas = _chamar_pelo_sdk_real(monkeypatch)
 

@@ -51,14 +51,15 @@ def exa_falso(monkeypatch):
     exa_py = pytest.importorskip("exa_py")
 
     monkeypatch.setenv("EXA_API_KEY", "chave-de-teste")
-    chamadas = []
+    # O teste lê as chamadas e preenche os resultados que a busca devolve.
+    falso = SimpleNamespace(chamadas=[], resultados=[])
 
     def search(self, query, *, num_results=None, contents=None):
-        chamadas.append((query, {"num_results": num_results, "contents": contents}))
-        return SimpleNamespace(results=[])
+        falso.chamadas.append((query, {"num_results": num_results, "contents": contents}))
+        return SimpleNamespace(results=falso.resultados)
 
     monkeypatch.setattr(exa_py.Exa, "search", search)
-    return chamadas
+    return falso
 
 
 def test_exa_respeita_max_results_e_pede_highlights(exa_falso):
@@ -66,13 +67,13 @@ def test_exa_respeita_max_results_e_pede_highlights(exa_falso):
     ferramenta = get_provider("exa").create_tool(max_results=3)
     ferramenta.invoke({"query": "dipirona anvisa"})
 
-    assert exa_falso == [("dipirona anvisa", {"num_results": 3, "contents": {"highlights": True}})]
+    assert exa_falso.chamadas == [
+        ("dipirona anvisa", {"num_results": 3, "contents": {"highlights": True}})
+    ]
 
 
-def test_exa_entrega_ao_modelo_titulo_url_data_e_trechos(monkeypatch):
-    exa_py = pytest.importorskip("exa_py")
-    monkeypatch.setenv("EXA_API_KEY", "chave-de-teste")
-    resultados = [
+def test_exa_entrega_ao_modelo_titulo_url_data_e_trechos(exa_falso):
+    exa_falso.resultados[:] = [
         SimpleNamespace(
             title="Resolução da Anvisa",
             url="https://anvisa.gov.br/r",
@@ -83,9 +84,6 @@ def test_exa_entrega_ao_modelo_titulo_url_data_e_trechos(monkeypatch):
             title=None, url="https://exemplo.org", published_date=None, highlights=None
         ),
     ]
-    monkeypatch.setattr(
-        exa_py.Exa, "search", lambda self, query, **kwargs: SimpleNamespace(results=resultados)
-    )
 
     saida = get_provider("exa").create_tool(max_results=3).invoke({"query": "x"})
 
@@ -99,12 +97,6 @@ def test_exa_sem_resultados_diz_isso_ao_modelo(exa_falso):
     saida = get_provider("exa").create_tool(max_results=3).invoke({"query": "x"})
 
     assert saida == "No results."
-
-
-def test_exa_expoe_so_a_consulta_ao_modelo(exa_falso):
-
-    ferramenta = get_provider("exa").create_tool(max_results=3)
-    assert set(ferramenta.args) == {"query"}
 
 
 def _exa_que_falha(monkeypatch, erro_do_cliente):

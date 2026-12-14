@@ -102,9 +102,8 @@ async def _async_query(
         # código não zero, e o SDK levanta essa saída como exceção (ResultError
         # nas versões recentes, Exception com o texto nas antigas) depois de
         # entregar a mensagem. A mensagem já recebida traz o custo da tentativa
-        # e o status da API; quem a classifica é
-        # _raise_for_result_error, e a exceção, repassada, seria classificada
-        # pelo texto.
+        # e o status da API; quem a classifica é _raise_for_result_error, e a
+        # exceção, repassada, seria classificada pelo texto.
         if not getattr(result, "is_error", False):
             raise
 

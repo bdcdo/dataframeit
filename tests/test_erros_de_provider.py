@@ -11,7 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from langchain_core.exceptions import ModelAPIError, ModelInvalidRequestError, ModelRateLimitError
+from langchain_core.exceptions import (
+    ContextOverflowError,
+    ModelAPIError,
+    ModelInvalidRequestError,
+    ModelRateLimitError,
+)
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
@@ -358,9 +363,7 @@ def test_sobrecarga_529_reduz_workers():
 
 
 def test_context_overflow_nao_e_re_tentado():
-    class ContextOverflowError(Exception):
-        pass
-
+    # Prompt maior que a janela de contexto: repetir não muda o tamanho.
     assert is_recoverable_error(ContextOverflowError("prompt too long")) is False
 
 

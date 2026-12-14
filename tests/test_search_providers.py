@@ -290,31 +290,23 @@ def test_create_tool_tavily(monkeypatch):
 
 
 def test_create_tool_exa(monkeypatch):
-    """A ferramenta do Exa fixa max_results e pede os highlights na chamada ao cliente.
+    """A ferramenta do Exa expõe só a consulta e cria o cliente com a chave do ambiente.
 
-    O módulo exa_py falso dispensa o extra de busca: o teste confere só os
-    argumentos que a ferramenta passa ao cliente.
+    O módulo exa_py falso dispensa o extra de busca; os argumentos da busca ficam
+    em test_busca_web.py, com o exa_py real.
     """
-
-    chamadas = []
 
     class ExaFalso:
         def __init__(self, api_key):
             # None faz o exa_py ler a chave de EXA_API_KEY.
             assert api_key is None
 
-        def search(self, query, **kwargs):
-            chamadas.append((query, kwargs))
-            return types.SimpleNamespace(results=[])
-
     monkeypatch.setitem(sys.modules, "exa_py", types.SimpleNamespace(Exa=ExaFalso))
 
     tool = ExaProvider().create_tool(max_results=15)
-    tool.invoke({"query": "dipirona"})
 
     assert tool.name == "exa_search"
     assert set(tool.args) == {"query"}
-    assert chamadas == [("dipirona", {"num_results": 15, "contents": {"highlights": True}})]
 
 
 # =============================================================================
