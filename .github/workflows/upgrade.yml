@@ -1,0 +1,55 @@
+name: Upgrade
+
+# O CI do PR instala as versões do uv.lock. Este workflow sobe todas as
+# dependências para a versão mais nova que o pyproject.toml aceita, como recebe
+# quem instala hoje do PyPI, e roda o ty e a suíte com elas. Fica fora do CI do
+# PR e não grava o lock: a falha aponta a versão nova que quebra o pacote antes
+# de o PR do Dependabot trazê-la. Roda toda segunda-feira e sob demanda.
+on:
+  schedule:
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.13', '3.14']
+    env:
+      EXTRAS: --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      # O resumo do job lista as versões que mudaram em relação ao lock. O
+      # pipefail reprova o passo quando o uv lock falha, em vez de seguir com o
+      # status do tee e testar o lock antigo.
+      - name: Upgrade lock
+        run: |
+          set -o pipefail
+          uv lock --upgrade 2>&1 | tee "$RUNNER_TEMP/upgrade.txt"
+          {
+            echo '```'
+            grep -E '^(Updated|Added|Removed) ' "$RUNNER_TEMP/upgrade.txt" || echo 'Nenhuma versão mudou.'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: ty
+        run: uv run --python "${{ matrix.python-version }}" $EXTRAS ty check
+
+      - name: Run tests
+        run: uv run --python "${{ matrix.python-version }}" $EXTRAS pytest

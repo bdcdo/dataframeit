@@ -262,7 +262,7 @@ class TestOpcoesSemFerramentas:
         assert not opcoes.kwargs.get("allowed_tools")
 
     def test_sdk_real_aceita_tools_vazio(self):
-        """A versão instalada do SDK aceita `tools=[]` e o traduz em `--tools ''`."""
+        """A versão instalada do SDK aceita `tools=[]` e o traduz em `--tools` vazio."""
         sdk = pytest.importorskip("claude_agent_sdk")
         # Import direto, e não importorskip: se o módulo interno mudar de lugar numa
         # versão nova do SDK, o teste deve quebrar, e não pular.
@@ -273,10 +273,24 @@ class TestOpcoesSemFerramentas:
         transporte._cli_path = "claude"
         comando = transporte._build_command()
 
-        indice = comando.index("--tools")
-        assert comando[indice + 1] == ""
-        assert comando[comando.index("--permission-mode") + 1] == "default"
-        assert "--allowedTools" not in comando
+        assert _valor_da_flag(comando, "--tools") == ""
+        assert _valor_da_flag(comando, "--permission-mode") == "default"
+        assert not any(arg.split("=")[0] == "--allowedTools" for arg in comando)
+
+
+def _valor_da_flag(comando, flag):
+    """Valor da flag no comando do CLI, em `--flag valor` ou `--flag=valor`.
+
+    As versões recentes do SDK juntam flag e valor num argumento só; as antigas
+    os passam separados.
+    """
+    for indice, argumento in enumerate(comando):
+        if argumento == flag:
+            return comando[indice + 1]
+        if argumento.startswith(f"{flag}="):
+            return argumento.removeprefix(f"{flag}=")
+    msg = f"{flag} ausente do comando: {comando}"
+    raise AssertionError(msg)
 
 
 class TestEventLoopAtivo:
