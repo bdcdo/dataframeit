@@ -203,7 +203,9 @@ result = dataframeit(
 
 In direct calls and in the search agent, the answer comes through Anthropic's native structured output (`output_config.format`), which constrains generation to the Pydantic model's schema. It accepts only part of JSON Schema, and the answer comes through tool calling when the model has a free-key `dict` field, `extra="allow"`, `Any`, or a recursive reference, or has more than 24 optional fields or more than 16 fields with a union (`X | None` counts), summed across submodels. Value constraints the API does not accept, such as `ge`, `le`, and `max_length`, are left out of the schema sent and are still validated by Pydantic.
 
-With tool calling, Claude Opus 5.5, Sonnet 5.5, and Fable 5.1 and 5.2 do not accept forcing the tool. In direct calls, an answer that comes without the tool goes back to the model with the correction request. In the search agent, the API rejects the call with a 400 error: the schema must fit the native output, or the model must be a different one.
+With native output, an answer the Pydantic model rejects goes back to the model with the correction request. In the search agent, the correction happens within the same run, without repeating the searches, and after `max_retries` rejected answers the row ends with `ProviderOutputError`, without another attempt.
+
+With tool calling, Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.2 do not accept forcing the tool. In direct calls, an answer that comes without the tool goes back to the model with the correction request. In the search agent, the API rejects the call with a 400 error: the schema must fit the native output, or the model must be a different one.
 
 ## Groq
 

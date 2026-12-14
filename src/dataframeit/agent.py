@@ -32,7 +32,6 @@ from .conditional import (
 from .errors import (
     ProviderAbortError,
     ProviderOutputError,
-    ProviderRejectedOutputError,
     dump_response,
     retry_with_backoff,
     validation_error_summary,
@@ -47,9 +46,9 @@ from .llm import (
     _clear_failed_usage,
     _parse_usage_metadata,
     _ParserUsageCapture,
+    _rejected_output,
     _set_failed_usage,
     _take_failed_usage,
-    _validation_error_of,
     chat_model,
     native_structured_output,
     prompt_content,
@@ -65,8 +64,11 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from uuid import UUID
 
+    from langchain.agents.middleware import AgentMiddleware, ModelRequest
+    from langchain_core.messages import AnyMessage
     from langchain_core.runnables import Runnable
     from pydantic.fields import FieldInfo
 
@@ -486,28 +488,29 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
         search_depth=search_config.search_depth,
     )
 
-    # O ToolStrategy força a ferramenta da resposta (tool_choice "any"), que os
-    # modelos atuais da Anthropic recusam; o ProviderStrategy usa a saída
-    # estruturada nativa, e a busca segue com tool_choice livre.
-    response_format = (
-        ProviderStrategy(pydantic_model)
-        if native_structured_output(pydantic_model, config)
-        else ToolStrategy(pydantic_model)
-    )
     # Sem teto, um modelo que insiste em buscar gasta créditos até o limite de
     # recursão do grafo. "continue" bloqueia as buscas excedentes e deixa o
     # modelo responder com o que já tem.
+    middleware: list[Any] = [
+        ToolCallLimitMiddleware(
+            tool_name=search_tool.name,
+            run_limit=search_config.max_search_calls,
+            exit_behavior="continue",
+        )
+    ]
+    # O ToolStrategy força a ferramenta da resposta (tool_choice "any"), que os
+    # modelos atuais da Anthropic recusam; o ProviderStrategy usa a saída
+    # estruturada nativa, e a busca segue com tool_choice livre.
+    if native_structured_output(pydantic_model, config):
+        response_format: Any = ProviderStrategy(pydantic_model)
+        middleware.append(_native_output_correction(pydantic_model, config.max_retries))
+    else:
+        response_format = ToolStrategy(pydantic_model)
     agent = create_agent(
         model=chat_model(config),
         tools=[search_tool],
         response_format=response_format,
-        middleware=[
-            ToolCallLimitMiddleware(
-                tool_name=search_tool.name,
-                run_limit=search_config.max_search_calls,
-                exit_behavior="continue",
-            )
-        ],
+        middleware=middleware,
     )
     return SearchAgent(agent=agent, provider=provider, tool_name=search_tool.name)
 
@@ -558,7 +561,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
                     "callbacks": [capture],
                 },
             )
-        except Exception as error:
+        except Exception:
             # O agente não devolve as mensagens já cobradas quando uma ferramenta
             # ou o modelo levanta. O callback recebeu as chamadas concluídas.
             _add_usage(usage_total, capture.usage)
@@ -574,9 +577,6 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
                 usage_total["search_credits"] = (
                     usage_total.get("search_credits", 0) + search_credits
                 )
-            rejected = _rejected_native_output(error, pydantic_model)
-            if rejected is not None:
-                raise rejected from error
             raise
         duration = time.perf_counter() - start_time
 
@@ -615,29 +615,47 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
     )
 
 
-def _rejected_native_output(
-    error: Exception, pydantic_model: type[BaseModel]
-) -> ProviderRejectedOutputError | None:
-    """A resposta final da saída estruturada nativa que o modelo Pydantic recusou.
+def _native_output_correction(
+    pydantic_model: type[BaseModel], attempts: int
+) -> AgentMiddleware[Any, Any]:
+    """Middleware que devolve ao modelo a resposta nativa recusada, com o pedido de correção.
 
-    O ProviderStrategy não repete a chamada quando a validação falha: o agente
-    levanta StructuredOutputValidationError, e a linha é tentada de novo como na
-    chamada direta. A mensagem leva o caminho e a regra de cada erro, sem o
-    valor recusado.
+    O ToolStrategy devolve o erro de validação ao modelo dentro da mesma
+    execução; o ProviderStrategy levanta StructuredOutputValidationError. Aqui a
+    correção acontece dentro da execução, com os resultados das buscas no
+    contexto, e a resposta recusada e o pedido entram no estado do agente, de
+    onde saem o uso e o trace. Depois de ``attempts`` respostas recusadas, o erro
+    é definitivo: tentar a linha de novo do zero pagaria as buscas outra vez.
+    A mensagem leva o caminho e a regra de cada erro, sem o valor recusado.
     """
+    from langchain.agents.middleware import ModelResponse, wrap_model_call  # noqa: PLC0415
     from langchain.agents.structured_output import (  # noqa: PLC0415
         StructuredOutputValidationError,
     )
+    from langchain_core.messages import HumanMessage  # noqa: PLC0415
 
-    if not isinstance(error, StructuredOutputValidationError):
-        return None
-    validation_error = _validation_error_of(error.source, pydantic_model, None)
-    summary = (
-        validation_error_summary(validation_error)
-        if validation_error is not None
-        else "resposta fora do esquema"
-    )
-    return ProviderRejectedOutputError(f"Falha no parsing do structured output: {summary}")
+    @wrap_model_call
+    def corrigir(
+        request: ModelRequest[Any], handler: Callable[[ModelRequest[Any]], ModelResponse[Any]]
+    ) -> ModelResponse[Any]:
+        added: list[AnyMessage] = []
+        rejections = 0
+        while True:
+            try:
+                response = handler(request.override(messages=[*request.messages, *added]))
+            except StructuredOutputValidationError as error:
+                rejections += 1
+                correction, message = _rejected_output(pydantic_model, error.source, None)
+                if rejections == attempts:
+                    raise ProviderOutputError(message) from error
+                added += [error.ai_message, HumanMessage(content=correction)]
+            else:
+                return ModelResponse(
+                    result=[*added, *response.result],
+                    structured_response=response.structured_response,
+                )
+
+    return corrigir
 
 
 def _run_nested_searches(
