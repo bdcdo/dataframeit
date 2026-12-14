@@ -289,26 +289,71 @@ def test_create_tool_tavily(monkeypatch):
     assert tool.kwargs["search_depth"] == "advanced"
 
 
-def test_create_tool_exa(monkeypatch):
+class _ClienteExa2:
+    """Cliente do exa-py 2: o conteúdo vem pelo `contents` do search."""
+
+    def __init__(self):
+        self.chamadas = []
+
+    def search(self, query, *, num_results=None, contents=None):
+        self.chamadas.append(("search", query, {"num_results": num_results, "contents": contents}))
+        return "resultados"
+
+    def search_and_contents(self, query, **kwargs):
+        pytest.fail("o search_and_contents é deprecado no exa-py 2")
+
+
+class _ClienteExa1:
+    """Cliente do exa-py 1: o search não aceita `contents`."""
+
+    def __init__(self):
+        self.chamadas = []
+
+    def search(self, query, *, num_results=None):
+        pytest.fail("o search do exa-py 1 não traz o conteúdo")
+
+    def search_and_contents(self, query, **kwargs):
+        self.chamadas.append(("search_and_contents", query, kwargs))
+        return "resultados"
+
+
+@pytest.mark.parametrize(
+    ("classe_do_cliente", "chamada_esperada"),
+    [
+        (
+            _ClienteExa2,
+            (
+                "search",
+                "dipirona",
+                {"num_results": 15, "contents": {"text": {"max_characters": 1000}}},
+            ),
+        ),
+        (
+            _ClienteExa1,
+            (
+                "search_and_contents",
+                "dipirona",
+                {"num_results": 15, "text": {"max_characters": 1000}},
+            ),
+        ),
+    ],
+)
+def test_create_tool_exa(monkeypatch, classe_do_cliente, chamada_esperada):
     """A ferramenta do Exa fixa max_results e o limite de texto na chamada ao cliente.
 
     ExaSearchResults aceita num_results no construtor sem usá-lo; por isso a
-    classe falsa tem cliente, e o teste confere os argumentos da busca.
+    classe falsa tem cliente, e o teste confere os argumentos da busca, no
+    search do exa-py 2 e no search_and_contents do exa-py 1.
     """
 
-    chamadas = []
-
-    class ClienteFalso:
-        def search_and_contents(self, query, **kwargs):
-            chamadas.append((query, kwargs))
-            return "resultados"
+    cliente = classe_do_cliente()
 
     class DummyExaSearchResults:
         name = "exa_search_results_json"
         description = "Exa Search"
 
         def __init__(self, **kwargs):
-            self.client = ClienteFalso()
+            self.client = cliente
 
     mock_module = types.SimpleNamespace(ExaSearchResults=DummyExaSearchResults)
     monkeypatch.setitem(sys.modules, "langchain_exa", mock_module)
@@ -318,7 +363,7 @@ def test_create_tool_exa(monkeypatch):
 
     assert tool.name == "exa_search_results_json"
     assert set(tool.args) == {"query"}
-    assert chamadas == [("dipirona", {"num_results": 15, "text": {"max_characters": 1000}})]
+    assert cliente.chamadas == [chamada_esperada]
 
 
 # =============================================================================

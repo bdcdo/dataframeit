@@ -54,11 +54,11 @@ def exa_falso(monkeypatch):
     monkeypatch.setenv("EXA_API_KEY", "chave-de-teste")
     chamadas = []
 
-    def search_and_contents(self, query, **kwargs):
-        chamadas.append((query, kwargs))
+    def search(self, query, *, num_results=None, contents=None):
+        chamadas.append((query, {"num_results": num_results, "contents": contents}))
         return "resultados"
 
-    monkeypatch.setattr(exa_py.Exa, "search_and_contents", search_and_contents)
+    monkeypatch.setattr(exa_py.Exa, "search", search)
     return chamadas
 
 
@@ -67,7 +67,9 @@ def test_exa_respeita_max_results_e_limite_de_texto(exa_falso):
     ferramenta = get_provider("exa").create_tool(max_results=3)
     ferramenta.invoke({"query": "dipirona anvisa"})
 
-    assert exa_falso == [("dipirona anvisa", {"num_results": 3, "text": {"max_characters": 1000}})]
+    assert exa_falso == [
+        ("dipirona anvisa", {"num_results": 3, "contents": {"text": {"max_characters": 1000}}})
+    ]
 
 
 def test_exa_expoe_so_a_consulta_ao_modelo(exa_falso):
@@ -84,11 +86,11 @@ def _exa_que_falha(monkeypatch, erro_do_cliente):
     monkeypatch.setenv("EXA_API_KEY", "chave-de-teste")
     chamadas = []
 
-    def falha(self, query, **kwargs):
+    def falha(self, query, *, num_results=None, contents=None):
         chamadas.append(1)
         raise erro_do_cliente
 
-    monkeypatch.setattr(exa_py.Exa, "search_and_contents", falha)
+    monkeypatch.setattr(exa_py.Exa, "search", falha)
     return chamadas
 
 
