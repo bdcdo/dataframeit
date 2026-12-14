@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- Cache de prompt nos providers de API: com `anthropic`, a parte fixa do prompt (antes de `{texto}`) vai num bloco marcado com `cache_control` e o texto da linha num bloco seguinte, na chamada direta e no agente de busca; com `openai`, as chamadas levam um `prompt_cache_key` derivado do modelo, do template e do schema, exceto com `base_url` própria. O guia de performance explica o arranjo e o cache implícito do Gemini (#413).
 - Uma regressão pela API pública confere as pausas de retry produzidas pelos defaults de `base_delay` e `max_delay`, que os testes anteriores só cobriam na função interna.
 - Teste de mutação de `errors.py` e `utils.py` com o `mutmut`, configurado no `pyproject.toml` e rodado pelo workflow `mutation.yml` toda segunda-feira e sob demanda, fora do CI do PR. Os mutantes que sobreviviam e mudavam o resultado viraram testes: cada padrão de texto que decide uma caixa de erro, o texto das mensagens de pacote ausente, os defaults de `retry_with_backoff` e os casos de `parse_json` sem bloco JSON. Os que não mudam o resultado ganharam `# pragma: no mutate` com o motivo (#212).
 

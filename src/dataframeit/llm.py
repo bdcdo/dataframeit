@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from dataclasses import dataclass, field, replace
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Generic, NoReturn, TypedDict, TypeVar, ca
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from pydantic import BaseModel, ValidationError
 from typing_extensions import override
 
@@ -117,12 +119,29 @@ class LLMConfig:
     rate_limit_delay: float
     model_kwargs: dict[str, Any] = field(default_factory=dict)
     search_config: SearchConfig | None = None
+    # Chave de roteamento do cache de prompt da OpenAI, a mesma em todas as
+    # linhas da execução; preenchida por _provider_backend a partir do modelo,
+    # do template e do schema, e por isso fora da comparação.
+    prompt_cache_key: str | None = field(default=None, repr=False, compare=False)
     # Modelo LangChain da execução, preenchido por _provider_backend. As cópias
     # com overrides de busca por campo ou grupo herdam o mesmo objeto, então
     # todas as linhas e threads reusam um único cliente.
     shared_chat_model: _BuildOnce[BaseChatModel] | None = field(
         default=None, repr=False, compare=False
     )
+
+
+def prompt_cache_key(model: str | None, user_prompt: str, pydantic_model: type[BaseModel]) -> str:
+    """Chave estável para o mesmo modelo, template e schema.
+
+    A OpenAI usa a chave para mandar ao mesmo servidor as chamadas com o mesmo
+    prefixo, o que aumenta o acerto do cache. Template e schema formam o prefixo
+    de toda linha, então a chave se repete entre linhas e entre execuções.
+    """
+    digest = hashlib.sha256(
+        "\0".join((model or "", user_prompt, pydantic_model.__qualname__)).encode()
+    ).hexdigest()
+    return f"dataframeit-{digest[:32]}"
 
 
 def build_prompt(user_prompt: str, text: str) -> str:
@@ -251,21 +270,44 @@ class _ParserUsageCapture(BaseCallbackHandler):
 
 def with_shared_chat_model(config: LLMConfig) -> LLMConfig:
     """Cópia da config com um único modelo LangChain para a execução inteira."""
-    return replace(
-        config,
-        shared_chat_model=_BuildOnce(
-            lambda: _create_langchain_llm(
-                config.model, config.provider, config.api_key, config.model_kwargs
-            )
-        ),
-    )
+    return replace(config, shared_chat_model=_BuildOnce(lambda: _chat_model_for(config)))
 
 
 def chat_model(config: LLMConfig) -> BaseChatModel:
     """Devolve o modelo LangChain da execução, ou cria um se não há compartilhado."""
     if config.shared_chat_model is not None:
         return config.shared_chat_model()
-    return _create_langchain_llm(config.model, config.provider, config.api_key, config.model_kwargs)
+    return _chat_model_for(config)
+
+
+def _chat_model_for(config: LLMConfig) -> BaseChatModel:
+    llm = _create_langchain_llm(config.model, config.provider, config.api_key, config.model_kwargs)
+    if config.provider == "openai" and config.prompt_cache_key is not None:
+        return _with_openai_cache_key(llm, config.prompt_cache_key)
+    return llm
+
+
+def _with_openai_cache_key(llm: BaseChatModel, key: str) -> BaseChatModel:
+    """O modelo com ``prompt_cache_key`` no corpo das chamadas à API da OpenAI.
+
+    O cache de prefixo da OpenAI é automático; a chave só melhora o roteamento.
+    Servidores compatíveis com a API da OpenAI, em outra base_url, podem
+    recusar o parâmetro, e ficam sem ele. A chave que o usuário passa em
+    ``model_kwargs`` prevalece.
+    """
+    model_kwargs = getattr(llm, "model_kwargs", None)
+    client = getattr(llm, "root_client", None)
+    host = getattr(getattr(client, "base_url", None), "host", None)
+    if not isinstance(model_kwargs, dict) or host != _OPENAI_API_HOST:
+        return llm
+    if "prompt_cache_key" in model_kwargs:
+        return llm
+    # model_copy mantém os clientes HTTP já criados; model_kwargs vai ao corpo
+    # de cada chamada, na Chat Completions e na Responses API.
+    return llm.model_copy(update={"model_kwargs": {**model_kwargs, "prompt_cache_key": key}})
+
+
+_OPENAI_API_HOST = "api.openai.com"
 
 
 def build_structured_llm(pydantic_model: type[BaseModel], config: LLMConfig) -> Runnable[Any, Any]:
@@ -303,7 +345,7 @@ def call_langchain(  # noqa: C901 (cada caminho de recusa preserva o uso antes d
     else:
         model = build_structured_llm(pydantic_model, config)
 
-    prompt = build_prompt(user_prompt, text)
+    prompt = prompt_content(user_prompt, text, config.provider)
     # Estado entre tentativas: depois de uma resposta recusada, a tentativa
     # seguinte leva ao modelo a resposta e o erro, porque repetir o mesmo prompt
     # tende a repetir o mesmo erro. O uso soma as tentativas cuja resposta chegou,
@@ -425,17 +467,65 @@ def _read_sdk_body(body: dict[str, Any]) -> tuple[str, Usage | None]:
     }
 
 
-def _messages(prompt: str, correction: dict[str, Any]) -> str | list[tuple[str, str]]:
+# Marca do fim do prefixo que a Anthropic guarda em cache. O TTL padrão, de
+# 5 minutos, conta a partir do início de cada chamada que lê o cache, e as
+# linhas de uma execução saem com intervalos bem menores que isso.
+_ANTHROPIC_CACHE_CONTROL = {"type": "ephemeral"}
+
+PromptContent = str | list[str | dict[Any, Any]]
+
+
+def prompt_content(user_prompt: str, text: str, provider: str) -> PromptContent:
+    """O prompt da linha, com a parte fixa marcada para o cache da Anthropic.
+
+    O cache de prompt dos providers casa o prefixo da chamada: schema (tools ou
+    formato de resposta) e o template até ``{texto}`` se repetem em toda linha.
+    OpenAI e Google guardam esse prefixo sozinhos. A Anthropic só guarda até um
+    marcador ``cache_control``, que aqui fecha o bloco da parte fixa; o texto da
+    linha vai em outro bloco, depois dele. Sem parte fixa antes de ``{texto}``,
+    não há o que marcar. Prefixo abaixo do mínimo do modelo não entra no cache,
+    sem erro.
+    """
+    prompt = build_prompt(user_prompt, text)
+    if provider != "anthropic":
+        return prompt
+    prefix, placeholder, _ = user_prompt.partition("{texto}")
+    if not placeholder or not prefix.strip():
+        return prompt
+    blocks: list[str | dict[Any, Any]] = [
+        {"type": "text", "text": prefix, "cache_control": _ANTHROPIC_CACHE_CONTROL}
+    ]
+    # A Anthropic recusa bloco de texto vazio: com texto e sufixo vazios, o
+    # prompt é só a parte fixa.
+    if rest := prompt[len(prefix) :]:
+        blocks.append({"type": "text", "text": rest})
+    return blocks
+
+
+def _with_text(content: PromptContent, extra: str) -> PromptContent:
+    """O conteúdo com ``extra`` no fim, mantendo os blocos e o marcador de cache."""
+    if isinstance(content, str):
+        return f"{content}\n\n{extra}"
+    return [*content, {"type": "text", "text": f"\n\n{extra}"}]
+
+
+def _messages(
+    prompt: PromptContent, correction: dict[str, Any]
+) -> PromptContent | list[BaseMessage]:
     """O prompt sozinho, ou a conversa com a resposta recusada e o pedido de correção.
 
     Sem a resposta bruta, o pedido vai na mesma mensagem do prompt: duas
     mensagens seguidas do usuário não são aceitas por todo provider.
     """
     if not correction["human"]:
-        return prompt
+        return prompt if isinstance(prompt, str) else [HumanMessage(content=prompt)]
     if correction["ai"]:
-        return [("human", prompt), ("ai", correction["ai"]), ("human", correction["human"])]
-    return [("human", f"{prompt}\n\n{correction['human']}")]
+        return [
+            HumanMessage(content=prompt),
+            AIMessage(content=correction["ai"]),
+            HumanMessage(content=correction["human"]),
+        ]
+    return [HumanMessage(content=_with_text(prompt, correction["human"]))]
 
 
 def _raw_payload(raw_message: object) -> tuple[dict[str, Any] | None, str]:

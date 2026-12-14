@@ -1,0 +1,295 @@
+"""Cache de prompt nos providers de API: prefixo fixo marcado e chave de roteamento."""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pandas as pd
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
+from pydantic import BaseModel
+
+from dataframeit.agent import call_agent
+from dataframeit.core import DEFAULT_MODELS, dataframeit
+from dataframeit.llm import (
+    LLMConfig,
+    SearchConfig,
+    _messages,
+    _with_openai_cache_key,
+    call_langchain,
+    chat_model,
+    prompt_cache_key,
+    prompt_content,
+)
+
+TEMPLATE = "Instruções fixas.\n\nTexto a analisar:\n{texto}"
+PREFIXO = "Instruções fixas.\n\nTexto a analisar:\n"
+MARCA = {"type": "ephemeral"}
+SEM_CORRECAO = {"ai": None, "human": None}
+
+
+class Resposta(BaseModel):
+    campo: str
+
+
+class Outra(BaseModel):
+    campo: str
+
+
+def _config(provider, **kwargs):
+    return LLMConfig(
+        model="m",
+        provider=provider,
+        api_key="chave-falsa",
+        max_retries=1,
+        base_delay=0.0,
+        max_delay=0.0,
+        rate_limit_delay=0.0,
+        **kwargs,
+    )
+
+
+# =============================================================================
+# Conteúdo do prompt
+# =============================================================================
+
+
+@pytest.mark.parametrize("provider", ["openai", "google_genai", "groq"])
+def test_outros_providers_recebem_o_prompt_em_texto(provider):
+    """OpenAI e Google guardam o prefixo sozinhos; o prompt segue como antes."""
+    assert prompt_content(TEMPLATE, "o texto", provider) == PREFIXO + "o texto"
+
+
+def test_anthropic_marca_o_fim_da_parte_fixa():
+    assert prompt_content(TEMPLATE, "o texto", "anthropic") == [
+        {"type": "text", "text": PREFIXO, "cache_control": MARCA},
+        {"type": "text", "text": "o texto"},
+    ]
+
+
+def test_anthropic_leva_o_sufixo_no_bloco_do_texto():
+    """Só o que vem antes do primeiro {texto} é fixo; o resto muda com a linha."""
+    assert prompt_content("Antes {texto} depois {texto}.", "X", "anthropic") == [
+        {"type": "text", "text": "Antes ", "cache_control": MARCA},
+        {"type": "text", "text": "X depois X."},
+    ]
+
+
+@pytest.mark.parametrize("template", ["{texto}\n\nInstruções depois.", "  \n{texto}", "sem marca"])
+def test_anthropic_sem_parte_fixa_antes_do_texto_nao_marca(template):
+    assert prompt_content(template, "o texto", "anthropic") == template.replace(
+        "{texto}", "o texto"
+    )
+
+
+def test_anthropic_sem_texto_nem_sufixo_manda_so_a_parte_fixa():
+    """A Anthropic recusa bloco de texto vazio."""
+    assert prompt_content(TEMPLATE, "", "anthropic") == [
+        {"type": "text", "text": PREFIXO, "cache_control": MARCA},
+    ]
+
+
+# =============================================================================
+# Mensagens, com e sem pedido de correção
+# =============================================================================
+
+
+def test_blocos_vao_numa_mensagem_do_usuario():
+    blocos = prompt_content(TEMPLATE, "t", "anthropic")
+    assert _messages(blocos, SEM_CORRECAO) == [HumanMessage(content=blocos)]
+
+
+def test_texto_sem_correcao_segue_como_texto():
+    assert _messages("prompt", SEM_CORRECAO) == "prompt"
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_correcao_com_resposta_bruta_mantem_o_prompt_na_primeira_mensagem(provider):
+    prompt = prompt_content(TEMPLATE, "t", provider)
+    mensagens = _messages(prompt, {"ai": '{"x": 1}', "human": "corrija"})
+    assert mensagens == [
+        HumanMessage(content=prompt),
+        AIMessage(content='{"x": 1}'),
+        HumanMessage(content="corrija"),
+    ]
+
+
+def test_correcao_sem_resposta_bruta_junta_o_pedido_ao_texto():
+    assert _messages("prompt", {"ai": None, "human": "corrija"}) == [
+        HumanMessage(content="prompt\n\ncorrija")
+    ]
+
+
+def test_correcao_sem_resposta_bruta_vem_depois_do_bloco_marcado():
+    blocos = prompt_content(TEMPLATE, "t", "anthropic")
+    assert _messages(blocos, {"ai": None, "human": "corrija"}) == [
+        HumanMessage(content=[*blocos, {"type": "text", "text": "\n\ncorrija"}])
+    ]
+
+
+def test_call_langchain_manda_os_blocos_para_a_anthropic():
+    structured_llm = MagicMock()
+    structured_llm.invoke.return_value = {
+        "parsed": Resposta(campo="ok"),
+        "raw": None,
+        "parsing_error": None,
+    }
+    base_llm = MagicMock()
+    base_llm.with_structured_output.return_value = structured_llm
+
+    with patch("dataframeit.llm._create_langchain_llm", return_value=base_llm):
+        call_langchain("o texto", Resposta, TEMPLATE, _config("anthropic"))
+
+    assert structured_llm.invoke.call_args[0][0] == [
+        HumanMessage(content=prompt_content(TEMPLATE, "o texto", "anthropic"))
+    ]
+
+
+def test_agente_de_busca_manda_os_blocos_para_a_anthropic(monkeypatch):
+    enviado = {}
+
+    class AgenteFalso:
+        def invoke(self, payload, config=None):
+            enviado.update(payload)
+            return {"structured_response": Resposta(campo="ok"), "messages": []}
+
+    provider = MagicMock()
+    provider.name = "tavily"
+    provider.create_tool = lambda **kwargs: SimpleNamespace(name="busca_web")
+    provider.calculate_credits.return_value = 0
+    monkeypatch.setattr("dataframeit.llm._create_langchain_llm", lambda *a, **k: object())
+    monkeypatch.setattr("langchain.agents.create_agent", lambda **kwargs: AgenteFalso())
+    monkeypatch.setattr("dataframeit.agent.get_provider", lambda name: provider)
+
+    config = _config("anthropic", search_config=SearchConfig(enabled=True))
+    call_agent("o texto", Resposta, TEMPLATE, config)
+
+    assert enviado["messages"] == [
+        {"role": "user", "content": prompt_content(TEMPLATE, "o texto", "anthropic")}
+    ]
+
+
+def test_corpo_da_anthropic_leva_o_marcador_no_bloco_fixo():
+    """O langchain-anthropic repassa o cache_control do bloco ao corpo da chamada."""
+    pytest.importorskip("langchain_anthropic")
+    llm = chat_model(_config("anthropic"))
+    payload = llm._get_request_payload(
+        _messages(prompt_content(TEMPLATE, "o texto", "anthropic"), SEM_CORRECAO)
+    )
+    assert payload["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": PREFIXO, "cache_control": MARCA},
+                {"type": "text", "text": "o texto"},
+            ],
+        }
+    ]
+
+
+# =============================================================================
+# Chave de roteamento do cache da OpenAI
+# =============================================================================
+
+
+def test_chave_estavel_para_o_mesmo_modelo_template_e_schema():
+    chave = prompt_cache_key("gpt", TEMPLATE, Resposta)
+    assert chave == prompt_cache_key("gpt", TEMPLATE, Resposta)
+    assert chave.startswith("dataframeit-")
+    assert len(chave) == len("dataframeit-") + 32
+
+
+@pytest.mark.parametrize(
+    ("modelo", "template", "schema"),
+    [("outro", TEMPLATE, Resposta), ("gpt", "Outro {texto}", Resposta), ("gpt", TEMPLATE, Outra)],
+)
+def test_chave_muda_com_o_prefixo(modelo, template, schema):
+    assert prompt_cache_key(modelo, template, schema) != prompt_cache_key("gpt", TEMPLATE, Resposta)
+
+
+def test_chave_sem_modelo():
+    assert prompt_cache_key(None, TEMPLATE, Resposta) != prompt_cache_key("m", TEMPLATE, Resposta)
+
+
+@pytest.mark.parametrize("use_responses_api", [False, True])
+def test_corpo_da_openai_leva_a_chave(use_responses_api):
+    pytest.importorskip("langchain_openai")
+    config = _config(
+        "openai",
+        model_kwargs={"use_responses_api": use_responses_api},
+        prompt_cache_key="chave",
+    )
+    payload = chat_model(config)._get_request_payload("prompt")
+    assert payload["prompt_cache_key"] == "chave"
+
+
+def test_openai_em_outra_base_url_fica_sem_a_chave():
+    """Servidor compatível com a API da OpenAI pode recusar o parâmetro."""
+    pytest.importorskip("langchain_openai")
+    config = _config(
+        "openai", model_kwargs={"base_url": "http://localhost:8000/v1"}, prompt_cache_key="chave"
+    )
+    assert "prompt_cache_key" not in chat_model(config)._get_request_payload("prompt")
+
+
+def test_chave_do_usuario_prevalece():
+    pytest.importorskip("langchain_openai")
+    config = _config(
+        "openai",
+        model_kwargs={"model_kwargs": {"prompt_cache_key": "minha"}},
+        prompt_cache_key="chave",
+    )
+    assert chat_model(config)._get_request_payload("prompt")["prompt_cache_key"] == "minha"
+
+
+def test_modelo_sem_model_kwargs_segue_igual():
+    llm = SimpleNamespace(
+        root_client=SimpleNamespace(base_url=SimpleNamespace(host="api.openai.com"))
+    )
+    assert _with_openai_cache_key(llm, "chave") is llm
+
+
+@pytest.mark.parametrize(
+    ("provider", "chave"), [("openai", None), ("anthropic", "chave"), ("google_genai", "chave")]
+)
+def test_chave_so_vai_para_a_openai(provider, chave):
+    modelo = object()
+    with (
+        patch("dataframeit.llm._create_langchain_llm", return_value=modelo),
+        patch("dataframeit.llm._with_openai_cache_key") as com_chave,
+    ):
+        assert chat_model(_config(provider, prompt_cache_key=chave)) is modelo
+    com_chave.assert_not_called()
+
+
+@pytest.mark.parametrize("use_search", [False, True])
+def test_execucao_usa_a_chave_do_template_e_do_schema(use_search):
+    """Todas as linhas, com ou sem busca, saem com a chave do prefixo da execução."""
+    chaves = []
+
+    def com_chave(llm, chave):
+        chaves.append(chave)
+        return llm
+
+    llm = MagicMock()
+    llm.with_structured_output.return_value.invoke.return_value = {
+        "parsed": Resposta(campo="ok"),
+        "raw": None,
+        "parsing_error": None,
+    }
+    agente = MagicMock()
+    agente.invoke.return_value = {"structured_response": Resposta(campo="ok"), "messages": []}
+    provider = MagicMock()
+    provider.create_tool = lambda **kwargs: SimpleNamespace(name="busca_web")
+    provider.calculate_credits.return_value = 0
+
+    with (
+        patch("dataframeit.llm._create_langchain_llm", return_value=llm),
+        patch("dataframeit.llm._with_openai_cache_key", side_effect=com_chave),
+        patch("langchain.agents.create_agent", return_value=agente),
+        patch("dataframeit.agent.get_provider", return_value=provider),
+        patch("dataframeit.core.validate_provider_dependencies"),
+        patch("dataframeit.core.validate_search_dependencies"),
+    ):
+        dataframeit(pd.DataFrame({"texto": ["a", "b"]}), Resposta, TEMPLATE, use_search=use_search)
+
+    assert chaves == [prompt_cache_key(DEFAULT_MODELS["openai"], TEMPLATE, Resposta)]

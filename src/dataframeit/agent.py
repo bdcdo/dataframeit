@@ -48,8 +48,8 @@ from .llm import (
     _ParserUsageCapture,
     _set_failed_usage,
     _take_failed_usage,
-    build_prompt,
     chat_model,
+    prompt_content,
 )
 from .search import get_provider
 from .utils import (
@@ -534,7 +534,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
     usage_total: Usage = {}
 
     def _call() -> dict[str, Any]:
-        prompt = build_prompt(user_prompt, text)
+        prompt = prompt_content(user_prompt, text, config.provider)
 
         # Medir tempo de execução
         start_time = time.perf_counter()
