@@ -6,7 +6,7 @@ Enriqueça seus dados com busca web usando Tavily ou Exa.
 
 O DataFrameIt pode buscar informações na web para complementar a análise de cada texto. Isso é útil quando você precisa de contexto adicional que não está no texto original.
 
-Com `use_search=True`, cada linha é processada por um agente que decide quando buscar, com até `max_search_calls` buscas (padrão 10), e depois responde no formato do modelo Pydantic. A busca funciona com os providers via LangChain; `claude_code` e `codex` não a suportam.
+Com `use_search=True`, cada linha é processada por um agente que decide quando buscar, com até `max_search_calls` buscas (padrão 10), e depois responde no formato do modelo Pydantic. A busca funciona com os providers via LangChain; `claude_code`, `codex` e `antigravity` não a suportam.
 
 ## Configuração
 

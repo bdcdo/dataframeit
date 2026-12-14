@@ -106,7 +106,8 @@ class SearchConfig:
 class LLMConfig:
     """Configuração para chamadas de LLM.
 
-    `model` é None só com providers cujo runtime escolhe o modelo (codex, claude_code).
+    `model` é None só com providers cujo runtime escolhe o modelo (codex, claude_code,
+    antigravity).
     """
 
     model: str | None
@@ -662,5 +663,5 @@ def _create_langchain_llm(
         kwargs.update(extra_kwargs)
 
     # Com model=None o LangChain devolve um modelo configurável; aqui model só é
-    # None com codex e claude_code, que não criam modelo LangChain.
+    # None com codex, claude_code e antigravity, que não criam modelo LangChain.
     return init_chat_model(model, **kwargs)  # ty: ignore[invalid-return-type]

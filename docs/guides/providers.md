@@ -1,17 +1,18 @@
 # Provedores
 
-Configure diferentes provedores de LLM via LangChain ou pelos SDKs oficiais de ferramentas locais.
+Configure diferentes provedores de LLM: as ferramentas locais Claude Code, Codex e Antigravity, que usam a assinatura da conta, ou as APIs, via LangChain.
 
 ## Provedores Suportados
 
 | Provider | Identificador | Modelos atuais | Modelo padrão |
 |----------|---------------|----------------|---------------|
+| Claude Code | `claude_code` | Modelos e aliases aceitos pelo Claude Code (`sonnet`, `haiku`, `opus`) | Escolhido pelo runtime |
+| OpenAI Codex (experimental) | `codex` | Modelos suportados pelo runtime empacotado | Escolhido pelo runtime |
+| Antigravity | `antigravity` | Modelos listados por `agy models` | Escolhido pelo runtime |
 | OpenAI | `openai` | gpt-6-luna, gpt-6-sol, gpt-6-astra | `gpt-6-luna` |
 | Google | `google_genai` | gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite | `gemini-3.8-flash` |
 | Anthropic | `anthropic` | claude-sonnet-5, claude-opus-5-5, claude-haiku-4-5 | `claude-sonnet-5` |
 | Groq | `groq` | openai/gpt-oss-120b, openai/gpt-oss-20b | `openai/gpt-oss-120b` |
-| OpenAI Codex (experimental) | `codex` | Modelos suportados pelo runtime empacotado | Escolhido pelo runtime |
-| Claude Code | `claude_code` | Modelos e aliases aceitos pelo Claude Code (`sonnet`, `haiku`, `opus`) | Escolhido pelo runtime |
 | Cohere | `cohere` | [Catálogo da Cohere](https://docs.cohere.com/docs/models) | Informe `model` |
 | Mistral | `mistralai` | [Catálogo da Mistral](https://docs.mistral.ai/getting-started/models/) | Informe `model` |
 
@@ -21,14 +22,88 @@ Sem `provider`, o dataframeit usa `openai` com `gpt-6-luna`. Com `provider` e se
 
 | Situação | Provedor | Por quê |
 |----------|----------|---------|
+| Assinatura do Claude Code, do Codex ou do Antigravity, sem chave de API | `claude_code`, `codex` ou `antigravity` | Usam a autenticação local da ferramenta e a cota da assinatura; não suportam busca web |
 | Começar, ou volume alto com custo baixo | `openai` (padrão) | O `gpt-6-luna` tem o menor preço por token entre os modelos com preço listado abaixo |
 | Free tier para testar | `groq` | Limites gratuitos por minuto em cada modelo |
 | Tarefa mais difícil que o modelo padrão resolve mal | modelo maior do mesmo provider (`gpt-6-sol`, `claude-opus-5-5`) | Custa mais por token; compare numa amostra antes |
-| Login do Codex ou do Claude Code, sem chave de API | `codex` ou `claude_code` | Usam a autenticação local da ferramenta; não suportam busca web |
 | Dados que precisam ficar no Brasil | Vertex AI, Bedrock ou Azure | Ver [Servidor no Brasil](#servidor-no-brasil-sao-paulo) |
-| Busca web | qualquer provider via LangChain | `codex` e `claude_code` não suportam `use_search=True` |
+| Busca web | qualquer provider via LangChain | `claude_code`, `codex` e `antigravity` não suportam `use_search=True` |
 
 Antes de processar o dataset inteiro, rode uma amostra de 20 a 50 linhas e confira o resultado e o custo no resumo de estatísticas.
+
+## Claude Code
+
+O provider `claude_code` usa o [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python), que executa o Claude Code CLI. A autenticação é a do próprio Claude Code: as credenciais de um login feito numa instalação do Claude Code na máquina (o CLI que o extra traz não fica no `PATH`), ou `ANTHROPIC_API_KEY`. O parâmetro `api_key` é ignorado.
+
+```bash
+pip install dataframeit[claude-code]
+```
+
+```python
+resultado = dataframeit(
+    df,
+    Model,
+    PROMPT,
+    provider='claude_code',
+    model='haiku',
+    model_kwargs={'max_budget_usd': 0.25, 'effort': 'low'},
+)
+```
+
+Em `model_kwargs`, o provider lê `max_turns` (padrão 1), `max_budget_usd` (padrão 0.50) e `effort`; outras chaves são ignoradas. `max_budget_usd` é o teto de gasto de cada tentativa: como uma resposta vazia ou fora do schema é tentada de novo, uma linha pode gastar até `max_retries` vezes esse valor. `use_search=True` não é suportado.
+
+O texto das linhas é tratado como conteúdo não confiável. A execução roda sem ferramentas, sem os settings de usuário e de projeto e com `--strict-mcp-config`, de modo que servidores MCP e regras `permissions.allow` configurados no Claude Code não chegam a ela. Uma linha que estoura `max_budget_usd` ou `max_turns` termina em erro definitivo, sem nova tentativa.
+
+Com `track_tokens=True`, o resumo ao fim da execução mostra o custo informado pelo SDK, somando as tentativas re-tentadas e as linhas que falharam.
+
+## OpenAI Codex (Experimental)
+
+O provider `codex` usa o [SDK Python oficial](https://github.com/openai/codex/tree/main/sdk/python) e permanece experimental. Para instalar o extra, entender qual runtime é executado e configurar a autenticação local em arquivo, consulte [Instalação](../getting-started/installation.md).
+
+```python
+resultado = dataframeit(
+    df,
+    Model,
+    PROMPT,
+    provider='codex',                  # sem model: o runtime escolhe
+    model_kwargs={'effort': 'medium'},
+    parallel_requests=3,
+)
+```
+
+Para esse provider, `model_kwargs` aceita somente `effort` e `timeout`. O `effort` recebe um dos valores que o SDK declara: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` e `ultra`; cada modelo aceita só parte deles. O `timeout` é o prazo, em segundos, de cada tentativa, da abertura da thread ao fim do turno, com padrão de 600: o turno que não termina no prazo é interrompido, a tentativa falha com `ProviderTransientError` e a linha é repetida conforme `max_retries`. Se o prazo acaba antes de o app-server responder à abertura da thread ou do turno, o app-server é encerrado e a execução para com `ProviderAbortError`; as linhas sem status ficam para `resume=True`. Com `timeout=None`, não há prazo. Trocar o `timeout` não impede retomar um checkpoint. `use_search=True` não é suportado. O modelo Pydantic deve ter campos no nível raiz e usar o [subconjunto de JSON Schema aceito por Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas); `RootModel`, `Any`, campos `dict` com chaves dinâmicas, keywords de validação fora do subconjunto, como as de tuplas fixas, `set` e `min_length`/`max_length` em texto, `format` fora da lista suportada, como os de `bytes`, `Path`, `AnyUrl` e `UUID4`, e `pattern` com lookahead, lookbehind ou referência a grupo, como o que o pydantic anterior à 2.14 gera para `Decimal`, são rejeitados no preflight. Chaves que não restringem o valor, como as anotações próprias em `json_schema_extra` e os metadados `examples` e `deprecated`, são descartadas do schema enviado, com um aviso que as lista; a resposta continua validada pelo modelo Pydantic. A autenticação configurada durante a instalação vem de `auth.json`, portanto não passe `api_key` ao `dataframeit()`.
+
+Com `model`, a biblioteca confere na abertura, por uma thread sem turno, que o runtime resolveu o modelo pedido, e falha antes da primeira linha se não resolveu; sem `model`, um aviso diz qual modelo será usado. Um turno que o runtime reroteia para outro modelo é interrompido, e a linha falha. O `effort` vai em cada turno e não volta na resposta do runtime, então não é conferido.
+
+O erro de um turno que falha é classificado pelo código que o runtime envia: sobrecarga, limite de requisições, falta de capacidade no tier flex, HTTP 429 e 5xx são repetidos; a cota de uso esgotada e o runtime encerrado interrompem a execução, como descrito em [Checkpoints](performance.md#checkpoints-em-execucoes-longas). Quando uma tentativa seguinte dá certo, os tokens das que falharam entram no uso da linha.
+
+O DataFrameIt mantém um `codex app-server` por execução do DataFrame e abre uma thread efêmera por tentativa de cada linha. Ao fim da tentativa, a thread recebe `thread/unsubscribe`, e o app-server a descarrega depois de cerca de um minuto sem assinante; a memória dele acompanha as threads do último minuto, e não o total de linhas. Cada execução usa `CODEX_HOME` e workspace isolados, e `HOME` aponta para o mesmo diretório, para que skills do usuário, como as de `~/.agents/skills`, não entrem na execução (no Windows, onde a pasta do usuário não vem de `HOME`, esse isolamento não foi verificado); `auth.json` é o único arquivo do estado persistente do Codex vinculado ao runtime, que ainda herda as outras variáveis de ambiente do processo. Enquanto uma execução usa a credencial, outra execução do DataFrameIt com o mesmo `auth.json` falha antes de iniciar o runtime; isso impede refresh concorrente sem afetar `parallel_requests` dentro da execução ativa. Esse lock coordena somente instâncias do DataFrameIt, portanto não execute o Codex CLI com a mesma credencial até o processamento terminar. Busca web, shell, servidores MCP, sub-agentes, visualização de imagens, perguntas ao usuário e a ferramenta de pausa ficam desativados, assim como a repetição sem limite da conexão que falha, que deixaria o turno esperando para sempre; a linha sem conexão falha com erro transitório e é repetida conforme `max_retries`. Aprovações são negadas e o sandbox somente leitura bloqueia escrita. No início da execução, o DataFrameIt lê o catálogo de modelos da conta, ou o embutido no runtime quando o download falha, e o passa ao runtime sem os campos que ligam o code mode (`exec` e `wait`), as ferramentas experimentais e o `apply_patch`; assim o modelo recebe o request sem nenhuma ferramenta. O catálogo é lido uma vez por execução e não muda durante ela.
+
+## Antigravity
+
+O provider `antigravity` chama o CLI do Antigravity (`agy`) uma vez por tentativa de cada linha e usa a cota da conta logada no Antigravity. Não há extra para instalar: instale o CLI do Antigravity, rode `agy install` para pôr o `agy` no `PATH` e faça o login com `agy login`. Com o executável fora do `PATH` ou com outro nome, aponte a variável `DATAFRAMEIT_ANTIGRAVITY_CLI` para ele. Antes da primeira linha, a biblioteca roda `agy login --status` e falha com `ProviderConfigurationError` se o CLI não tem login. Não passe `api_key`: o provider a recusa com `ProviderConfigurationError`.
+
+```python
+resultado = dataframeit(
+    df,
+    Model,
+    PROMPT,
+    provider='antigravity',
+    model='claude-sonnet-5-5',         # sem model: o modelo padrão da conta
+    model_kwargs={'effort': 'low'},
+    parallel_requests=3,
+)
+```
+
+`agy models` lista os modelos aceitos, como `gemini-4-neon-high` e `claude-sonnet-5-5-low`. Em `model_kwargs`, o provider aceita somente `effort` (`none`, `low`, `medium`, `high`, `xhigh` ou `max`) e `timeout`, e recusa as outras chaves antes de começar. O `timeout` é o prazo, em segundos, de cada tentativa, com padrão de 600: a tentativa que não termina no prazo falha com `ProviderTransientError` e é repetida conforme `max_retries`; com `timeout=None`, não há prazo. `use_search=True` não é suportado.
+
+O schema do modelo Pydantic vai ao CLI em `--json-schema`, e a resposta é validada pelo modelo; a que não passa, ou que não vem, é tentada de novo.
+
+O texto das linhas é tratado como conteúdo não confiável. O CLI não permite tirar as ferramentas do agente, e por isso a chamada roda no modo `plan`, com as regras `permissions.allow` das configurações do usuário anuladas, numa pasta temporária vazia. Nesse modo, as ferramentas que leem arquivos, abrem URLs ou rodam comandos pedem permissão, e o CLI sem terminal nega o pedido; a linha em que o agente tenta usá-las termina sem resposta e é tentada de novo. A busca na web continua disponível ao agente, e as regras `deny` do Antigravity não a bloqueiam. Ferramentas de servidores MCP configurados no Antigravity não foram verificadas nesse isolamento: desative-os (`agy mcp disable`) antes de processar dados sensíveis.
+
+A cota da assinatura esgotada (429 com "quota reached") interrompe a execução, que pode ser retomada com `resume=True` quando a cota renovar, como descrito em [Checkpoints](performance.md#checkpoints-em-execucoes-longas). O rate limit (429) e a sobrecarga (529) reduzem os workers; os 5xx, o 408 e o 409 são repetidos, e os outros erros com status são definitivos; o erro sem status é repetido.
+
+Cada chamada leva o prompt de sistema do agente do Antigravity: em dezembro de 2026, foram de 15 a 25 mil tokens de entrada por linha, que contam na cota. Cada linha também fica salva como conversa no Antigravity; `agy conversations clean` as apaga.
 
 ## OpenAI (Padrão)
 
@@ -91,54 +166,6 @@ resultado = dataframeit(
 | `gemini-3.8-flash` | Uso geral, mais recente | $0.75 / $3.75 até 31/12/2026; $1.50 / $7.50 a partir de 2027 |
 | `gemini-3.6-flash` | Uso geral | $0.75 / $3.75 até 31/12/2026; $1.50 / $7.50 a partir de 2027 |
 | `gemini-3.5-flash-lite` | Alto volume, econômico | $0.30 / $2.50 |
-
-## OpenAI Codex (Experimental)
-
-O provider `codex` usa o [SDK Python oficial](https://github.com/openai/codex/tree/main/sdk/python) e permanece experimental. Para instalar o extra, entender qual runtime é executado e configurar a autenticação local em arquivo, consulte [Instalação](../getting-started/installation.md).
-
-```python
-resultado = dataframeit(
-    df,
-    Model,
-    PROMPT,
-    provider='codex',                  # sem model: o runtime escolhe
-    model_kwargs={'effort': 'medium'},
-    parallel_requests=3,
-)
-```
-
-Para esse provider, `model_kwargs` aceita somente `effort` e `timeout`. O `effort` recebe um dos valores que o SDK declara: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` e `ultra`; cada modelo aceita só parte deles. O `timeout` é o prazo, em segundos, de cada tentativa, da abertura da thread ao fim do turno, com padrão de 600: o turno que não termina no prazo é interrompido, a tentativa falha com `ProviderTransientError` e a linha é repetida conforme `max_retries`. Se o prazo acaba antes de o app-server responder à abertura da thread ou do turno, o app-server é encerrado e a execução para com `ProviderAbortError`; as linhas sem status ficam para `resume=True`. Com `timeout=None`, não há prazo. Trocar o `timeout` não impede retomar um checkpoint. `use_search=True` não é suportado. O modelo Pydantic deve ter campos no nível raiz e usar o [subconjunto de JSON Schema aceito por Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas); `RootModel`, `Any`, campos `dict` com chaves dinâmicas, keywords de validação fora do subconjunto, como as de tuplas fixas, `set` e `min_length`/`max_length` em texto, `format` fora da lista suportada, como os de `bytes`, `Path`, `AnyUrl` e `UUID4`, e `pattern` com lookahead, lookbehind ou referência a grupo, como o que o pydantic anterior à 2.14 gera para `Decimal`, são rejeitados no preflight. Chaves que não restringem o valor, como as anotações próprias em `json_schema_extra` e os metadados `examples` e `deprecated`, são descartadas do schema enviado, com um aviso que as lista; a resposta continua validada pelo modelo Pydantic. A autenticação configurada durante a instalação vem de `auth.json`, portanto não passe `api_key` ao `dataframeit()`.
-
-Com `model`, a biblioteca confere na abertura, por uma thread sem turno, que o runtime resolveu o modelo pedido, e falha antes da primeira linha se não resolveu; sem `model`, um aviso diz qual modelo será usado. Um turno que o runtime reroteia para outro modelo é interrompido, e a linha falha. O `effort` vai em cada turno e não volta na resposta do runtime, então não é conferido.
-
-O erro de um turno que falha é classificado pelo código que o runtime envia: sobrecarga, limite de requisições, falta de capacidade no tier flex, HTTP 429 e 5xx são repetidos; a cota de uso esgotada e o runtime encerrado interrompem a execução, como descrito em [Checkpoints](performance.md#checkpoints-em-execucoes-longas). Quando uma tentativa seguinte dá certo, os tokens das que falharam entram no uso da linha.
-
-O DataFrameIt mantém um `codex app-server` por execução do DataFrame e abre uma thread efêmera por tentativa de cada linha. Ao fim da tentativa, a thread recebe `thread/unsubscribe`, e o app-server a descarrega depois de cerca de um minuto sem assinante; a memória dele acompanha as threads do último minuto, e não o total de linhas. Cada execução usa `CODEX_HOME` e workspace isolados, e `HOME` aponta para o mesmo diretório, para que skills do usuário, como as de `~/.agents/skills`, não entrem na execução (no Windows, onde a pasta do usuário não vem de `HOME`, esse isolamento não foi verificado); `auth.json` é o único arquivo do estado persistente do Codex vinculado ao runtime, que ainda herda as outras variáveis de ambiente do processo. Enquanto uma execução usa a credencial, outra execução do DataFrameIt com o mesmo `auth.json` falha antes de iniciar o runtime; isso impede refresh concorrente sem afetar `parallel_requests` dentro da execução ativa. Esse lock coordena somente instâncias do DataFrameIt, portanto não execute o Codex CLI com a mesma credencial até o processamento terminar. Busca web, shell, servidores MCP, sub-agentes, visualização de imagens, perguntas ao usuário e a ferramenta de pausa ficam desativados, assim como a repetição sem limite da conexão que falha, que deixaria o turno esperando para sempre; a linha sem conexão falha com erro transitório e é repetida conforme `max_retries`. Aprovações são negadas e o sandbox somente leitura bloqueia escrita. No início da execução, o DataFrameIt lê o catálogo de modelos da conta, ou o embutido no runtime quando o download falha, e o passa ao runtime sem os campos que ligam o code mode (`exec` e `wait`), as ferramentas experimentais e o `apply_patch`; assim o modelo recebe o request sem nenhuma ferramenta. O catálogo é lido uma vez por execução e não muda durante ela.
-
-## Claude Code
-
-O provider `claude_code` usa o [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python), que executa o Claude Code CLI. A autenticação é a do próprio Claude Code: as credenciais de um login feito numa instalação do Claude Code na máquina (o CLI que o extra traz não fica no `PATH`), ou `ANTHROPIC_API_KEY`. O parâmetro `api_key` é ignorado.
-
-```bash
-pip install dataframeit[claude-code]
-```
-
-```python
-resultado = dataframeit(
-    df,
-    Model,
-    PROMPT,
-    provider='claude_code',
-    model='haiku',
-    model_kwargs={'max_budget_usd': 0.25, 'effort': 'low'},
-)
-```
-
-Em `model_kwargs`, o provider lê `max_turns` (padrão 1), `max_budget_usd` (padrão 0.50) e `effort`; outras chaves são ignoradas. `max_budget_usd` é o teto de gasto de cada tentativa: como uma resposta vazia ou fora do schema é tentada de novo, uma linha pode gastar até `max_retries` vezes esse valor. `use_search=True` não é suportado.
-
-O texto das linhas é tratado como conteúdo não confiável. A execução roda sem ferramentas, sem os settings de usuário e de projeto e com `--strict-mcp-config`, de modo que servidores MCP e regras `permissions.allow` configurados no Claude Code não chegam a ela. Uma linha que estoura `max_budget_usd` ou `max_turns` termina em erro definitivo, sem nova tentativa.
-
-Com `track_tokens=True`, o resumo ao fim da execução mostra o custo informado pelo SDK, somando as tentativas re-tentadas e as linhas que falharam.
 
 ## Anthropic Claude
 
@@ -353,4 +380,4 @@ resultado = dataframeit(
 | `top_p` | Nucleus sampling | Depende do modelo, como `temperature` |
 | `max_tokens` | Limite de saída | Providers via LangChain |
 
-Os providers `codex` e `claude_code` não usam esses parâmetros: o `codex` aceita só `effort` e `timeout` e recusa as outras chaves antes de começar; o `claude_code` lê só `max_turns`, `max_budget_usd` e `effort` e ignora o resto.
+Os providers `claude_code`, `codex` e `antigravity` não usam esses parâmetros: o `codex` e o `antigravity` aceitam só `effort` e `timeout` e recusam as outras chaves antes de começar; o `claude_code` lê só `max_turns`, `max_budget_usd` e `effort` e ignora o resto.

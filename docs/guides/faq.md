@@ -18,7 +18,7 @@ O extra do provider, como `dataframeit[anthropic]`, instala o mesmo pacote. O `a
 
 A chave de API não foi encontrada ou foi recusada. Confira a variável de ambiente do provider (`OPENAI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`) no mesmo processo que roda o Python; num notebook, defina-a antes de chamar `dataframeit()`. Erro de autenticação não ganha nova tentativa: todas as linhas terminam com status `'error'`.
 
-Os providers `codex` e `claude_code` usam a autenticação local das ferramentas. O `codex` recusa `api_key` com `ProviderConfigurationError`, e o `claude_code` a ignora; ver [Provedores](providers.md).
+Os providers `claude_code`, `codex` e `antigravity` usam a autenticação local das ferramentas. O `codex` e o `antigravity` recusam `api_key` com `ProviderConfigurationError`, e o `claude_code` a ignora; ver [Provedores](providers.md).
 
 ## Resultado
 
