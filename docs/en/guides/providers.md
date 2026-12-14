@@ -1,17 +1,18 @@
 # Providers
 
-Configure different LLM providers through LangChain or official SDKs for local tools.
+Configure different LLM providers: the local tools Claude Code, Codex and Antigravity, which use the account's subscription, or the APIs, through LangChain.
 
 ## Supported Providers
 
 | Provider | Identifier | Current models | Default model |
 |----------|------------|----------------|---------------|
+| Claude Code | `claude_code` | Models and aliases accepted by Claude Code (`sonnet`, `haiku`, `opus`) | Chosen by the runtime |
+| OpenAI Codex (experimental) | `codex` | Models supported by the bundled runtime | Chosen by the runtime |
+| Antigravity | `antigravity` | Models listed by `agy models` | Chosen by the runtime |
 | OpenAI | `openai` | gpt-6-luna, gpt-6-sol, gpt-6-astra | `gpt-6-luna` |
 | Google | `google_genai` | gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite | `gemini-3.8-flash` |
 | Anthropic | `anthropic` | claude-sonnet-5, claude-opus-5-5, claude-haiku-4-5 | `claude-sonnet-5` |
 | Groq | `groq` | openai/gpt-oss-120b, openai/gpt-oss-20b | `openai/gpt-oss-120b` |
-| OpenAI Codex (experimental) | `codex` | Models supported by the bundled runtime | Chosen by the runtime |
-| Claude Code | `claude_code` | Models and aliases accepted by Claude Code (`sonnet`, `haiku`, `opus`) | Chosen by the runtime |
 | Cohere | `cohere` | [Cohere catalog](https://docs.cohere.com/docs/models) | Pass `model` |
 | Mistral | `mistralai` | [Mistral catalog](https://docs.mistral.ai/getting-started/models/) | Pass `model` |
 
@@ -21,14 +22,88 @@ Without `provider`, dataframeit uses `openai` with `gpt-6-luna`. With `provider`
 
 | Situation | Provider | Why |
 |-----------|----------|-----|
+| Claude Code, Codex or Antigravity subscription, no API key | `claude_code`, `codex` or `antigravity` | They use the tool's local authentication and the subscription's quota; they do not support web search |
 | Getting started, or high volume at low cost | `openai` (default) | `gpt-6-luna` has the lowest price per token among the models with prices listed below |
 | Free tier for testing | `groq` | Free per-minute limits on each model |
 | A harder task that the default model handles poorly | larger model from the same provider (`gpt-6-sol`, `claude-opus-5-5`) | Costs more per token; compare on a sample first |
-| Codex or Claude Code login, no API key | `codex` or `claude_code` | They use the tool's local authentication; they do not support web search |
 | Data that must stay in Brazil | Vertex AI, Bedrock or Azure | See [Brazilian region](#brazilian-region-sao-paulo) |
-| Web search | any provider via LangChain | `codex` and `claude_code` do not support `use_search=True` |
+| Web search | any provider via LangChain | `claude_code`, `codex` and `antigravity` do not support `use_search=True` |
 
 Before processing the whole dataset, run a sample of 20 to 50 rows and check the result and the cost in the statistics summary.
+
+## Claude Code
+
+The `claude_code` provider uses the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python), which runs the Claude Code CLI. Authentication is Claude Code's own: the credentials of a login done with a Claude Code installation on the machine (the CLI shipped with the extra is not on `PATH`), or `ANTHROPIC_API_KEY`. The `api_key` parameter is ignored.
+
+```bash
+pip install dataframeit[claude-code]
+```
+
+```python
+result = dataframeit(
+    df,
+    Model,
+    PROMPT,
+    provider='claude_code',
+    model='haiku',
+    model_kwargs={'max_budget_usd': 0.25, 'effort': 'low'},
+)
+```
+
+In `model_kwargs`, the provider reads `max_turns` (default 1), `max_budget_usd` (default 0.50) and `effort`; other keys are ignored. `max_budget_usd` caps the spending of each attempt: since an empty or off-schema answer is retried, a row can spend up to `max_retries` times that value. `use_search=True` is not supported.
+
+Row text is treated as untrusted content. The run has no tools, no user or project settings and uses `--strict-mcp-config`, so MCP servers and `permissions.allow` rules configured in Claude Code do not reach it. A row that exceeds `max_budget_usd` or `max_turns` ends in a final error, with no retry.
+
+With `track_tokens=True`, the summary at the end of the run shows the cost reported by the SDK, including retried attempts and rows that failed.
+
+## OpenAI Codex (Experimental)
+
+The `codex` provider uses the [official Python SDK](https://github.com/openai/codex/tree/main/sdk/python) and remains experimental. For extra installation, runtime selection, and local file-backed authentication, see [Installation](../getting-started/installation.md).
+
+```python
+result = dataframeit(
+    df,
+    Model,
+    PROMPT,
+    provider='codex',                  # no model: the runtime chooses
+    model_kwargs={'effort': 'medium'},
+    parallel_requests=3,
+)
+```
+
+For this provider, `model_kwargs` accepts only `effort` and `timeout`. `effort` takes one of the values the SDK declares: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`; each model accepts only some of them. `timeout` is the deadline, in seconds, for each attempt, from opening the thread to the end of the turn, with a default of 600: a turn that does not finish in time is interrupted, the attempt fails with `ProviderTransientError`, and the row is retried according to `max_retries`. If the deadline runs out before the app-server answers the request that opens the thread or the turn, the app-server is shut down and the run stops with `ProviderAbortError`; rows without a status are left for `resume=True`. With `timeout=None`, there is no deadline. Changing `timeout` does not prevent resuming a checkpoint. `use_search=True` is not supported. The Pydantic model must have fields at the root and use the [JSON Schema subset accepted by Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas); `RootModel`, `Any`, dynamic-key `dict` fields, validation keywords outside the subset, such as those of fixed tuples, sets, and `min_length`/`max_length` on strings, `format` values outside the supported list, such as those of `bytes`, `Path`, `AnyUrl`, and `UUID4`, and `pattern` values with lookahead, lookbehind, or backreferences, such as the one pydantic before 2.14 generates for `Decimal`, are rejected during preflight. Keys that do not constrain the value, such as custom annotations in `json_schema_extra` and the `examples` and `deprecated` metadata, are dropped from the schema sent, with a warning listing them; the response is still validated by the Pydantic model. Authentication configured during installation comes from `auth.json`, so do not pass `api_key` to `dataframeit()`.
+
+With `model`, the library checks at startup, through a thread with no turn, that the runtime resolved the requested model, and fails before the first row if it did not; without `model`, a warning says which model will be used. A turn that the runtime reroutes to another model is interrupted, and the row fails. `effort` is sent with each turn and does not come back in the runtime's response, so it is not checked.
+
+The error of a failed turn is classified by the code the runtime sends: overload, rate limiting, missing flex-tier capacity, HTTP 429, and 5xx are retried; an exhausted usage quota and a terminated runtime interrupt the run, as described in [Checkpoints](performance.md#checkpoints-for-long-runs). When a later attempt succeeds, tokens from the failed ones count toward the row's usage.
+
+DataFrameIt keeps one `codex app-server` per DataFrame run and opens one ephemeral thread per attempt of each row. When the attempt ends, the thread receives `thread/unsubscribe`, and the app-server unloads it after about one minute without a subscriber; its memory follows the threads of the last minute, not the total number of rows. Every run uses isolated `CODEX_HOME` and workspace directories, and `HOME` points to the same directory, so that user skills, such as those in `~/.agents/skills`, stay out of the run (on Windows, where the user folder does not come from `HOME`, this isolation has not been verified); `auth.json` is the only file from Codex's persistent state linked into the runtime, which still inherits the other process environment variables. While one run uses the credential, another DataFrameIt run with the same `auth.json` fails before starting the runtime; this prevents concurrent refresh without affecting `parallel_requests` within the active run. This lock coordinates DataFrameIt instances only, so do not run the Codex CLI with the same credential until processing finishes. Web search, shell access, MCP servers, subagents, image viewing, questions to the user, and the sleep tool are disabled, as is the runtime's unbounded retry of failed connections, which would leave the turn waiting forever; a row that cannot connect fails with a transient error and is retried according to `max_retries`. Approvals are denied, and the read-only sandbox blocks writes. At the start of a run, DataFrameIt reads the account's model catalog, or the runtime's bundled one when the download fails, and passes it to the runtime without the fields that enable code mode (`exec` and `wait`), the experimental tools, and `apply_patch`; the model therefore receives the request with no tools at all. The catalog is read once per run and does not change during it.
+
+## Antigravity
+
+The `antigravity` provider calls the Antigravity CLI (`agy`) once per attempt of each row and uses the quota of the account signed in to Antigravity. There is no extra to install: install Antigravity, run `antigravity install` to put `agy` on the `PATH`, and sign in with `agy login`. When the executable is not on the `PATH`, point the `DATAFRAMEIT_ANTIGRAVITY_CLI` variable to it. Do not pass `api_key`: the provider rejects it with `ProviderConfigurationError`.
+
+```python
+result = dataframeit(
+    df,
+    Model,
+    PROMPT,
+    provider='antigravity',
+    model='claude-sonnet-5-5',         # no model: the account's default model
+    model_kwargs={'effort': 'low'},
+    parallel_requests=3,
+)
+```
+
+`agy models` lists the accepted models, such as `gemini-4-neon-high` and `claude-sonnet-5-5-low`. In `model_kwargs`, the provider accepts only `effort` (`none`, `low`, `medium`, `high`, `xhigh` or `max`) and `timeout`, and rejects the other keys before starting. `timeout` is the deadline, in seconds, of each attempt, with a default of 600: an attempt that does not finish in time fails with `ProviderTransientError` and is retried according to `max_retries`; with `timeout=None`, there is no deadline. `use_search=True` is not supported.
+
+The Pydantic model's schema goes to the CLI in `--json-schema`, and the response is validated by the model; a response that fails validation, or that does not arrive, is retried.
+
+Row text is treated as untrusted content. The CLI cannot remove the agent's tools, so the call runs in `plan` mode, with the `permissions.allow` rules from the user's settings cleared, in an empty temporary folder. In this mode, the tools that read files, open URLs or run commands ask for permission, and the CLI without a terminal denies the request; a row in which the agent tries to use them ends without a response and is retried. Web search remains available to the agent, and Antigravity's `deny` rules do not block it. Tools from MCP servers configured in Antigravity have not been checked under this isolation: disable them (`agy mcp disable`) before processing sensitive data.
+
+An exhausted quota stops the run, which can be resumed with `resume=True` once the quota renews, as described in [Checkpoints](performance.md#checkpoints-for-long-runs). The rate limit (429) and the overload (529) reduce the workers; 5xx, 408 and 409 are retried, and the other errors with a status are final; an error without a status is retried.
+
+Each call carries the Antigravity agent's system prompt: in December 2026, that was 15 to 25 thousand input tokens per row, which count against the quota. Each row is also saved as a conversation in Antigravity; `agy conversations clean` deletes them.
 
 ## OpenAI (Default)
 
@@ -91,54 +166,6 @@ result = dataframeit(
 | `gemini-3.8-flash` | General use, newest | $0.75 / $3.75 through 12/31/2026; $1.50 / $7.50 from 2027 |
 | `gemini-3.6-flash` | General use | $0.75 / $3.75 through 12/31/2026; $1.50 / $7.50 from 2027 |
 | `gemini-3.5-flash-lite` | High volume, economical | $0.30 / $2.50 |
-
-## OpenAI Codex (Experimental)
-
-The `codex` provider uses the [official Python SDK](https://github.com/openai/codex/tree/main/sdk/python) and remains experimental. For extra installation, runtime selection, and local file-backed authentication, see [Installation](../getting-started/installation.md).
-
-```python
-result = dataframeit(
-    df,
-    Model,
-    PROMPT,
-    provider='codex',                  # no model: the runtime chooses
-    model_kwargs={'effort': 'medium'},
-    parallel_requests=3,
-)
-```
-
-For this provider, `model_kwargs` accepts only `effort` and `timeout`. `effort` takes one of the values the SDK declares: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and `ultra`; each model accepts only some of them. `timeout` is the deadline, in seconds, for each attempt, from opening the thread to the end of the turn, with a default of 600: a turn that does not finish in time is interrupted, the attempt fails with `ProviderTransientError`, and the row is retried according to `max_retries`. If the deadline runs out before the app-server answers the request that opens the thread or the turn, the app-server is shut down and the run stops with `ProviderAbortError`; rows without a status are left for `resume=True`. With `timeout=None`, there is no deadline. Changing `timeout` does not prevent resuming a checkpoint. `use_search=True` is not supported. The Pydantic model must have fields at the root and use the [JSON Schema subset accepted by Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas); `RootModel`, `Any`, dynamic-key `dict` fields, validation keywords outside the subset, such as those of fixed tuples, sets, and `min_length`/`max_length` on strings, `format` values outside the supported list, such as those of `bytes`, `Path`, `AnyUrl`, and `UUID4`, and `pattern` values with lookahead, lookbehind, or backreferences, such as the one pydantic before 2.14 generates for `Decimal`, are rejected during preflight. Keys that do not constrain the value, such as custom annotations in `json_schema_extra` and the `examples` and `deprecated` metadata, are dropped from the schema sent, with a warning listing them; the response is still validated by the Pydantic model. Authentication configured during installation comes from `auth.json`, so do not pass `api_key` to `dataframeit()`.
-
-With `model`, the library checks at startup, through a thread with no turn, that the runtime resolved the requested model, and fails before the first row if it did not; without `model`, a warning says which model will be used. A turn that the runtime reroutes to another model is interrupted, and the row fails. `effort` is sent with each turn and does not come back in the runtime's response, so it is not checked.
-
-The error of a failed turn is classified by the code the runtime sends: overload, rate limiting, missing flex-tier capacity, HTTP 429, and 5xx are retried; an exhausted usage quota and a terminated runtime interrupt the run, as described in [Checkpoints](performance.md#checkpoints-for-long-runs). When a later attempt succeeds, tokens from the failed ones count toward the row's usage.
-
-DataFrameIt keeps one `codex app-server` per DataFrame run and opens one ephemeral thread per attempt of each row. When the attempt ends, the thread receives `thread/unsubscribe`, and the app-server unloads it after about one minute without a subscriber; its memory follows the threads of the last minute, not the total number of rows. Every run uses isolated `CODEX_HOME` and workspace directories, and `HOME` points to the same directory, so that user skills, such as those in `~/.agents/skills`, stay out of the run (on Windows, where the user folder does not come from `HOME`, this isolation has not been verified); `auth.json` is the only file from Codex's persistent state linked into the runtime, which still inherits the other process environment variables. While one run uses the credential, another DataFrameIt run with the same `auth.json` fails before starting the runtime; this prevents concurrent refresh without affecting `parallel_requests` within the active run. This lock coordinates DataFrameIt instances only, so do not run the Codex CLI with the same credential until processing finishes. Web search, shell access, MCP servers, subagents, image viewing, questions to the user, and the sleep tool are disabled, as is the runtime's unbounded retry of failed connections, which would leave the turn waiting forever; a row that cannot connect fails with a transient error and is retried according to `max_retries`. Approvals are denied, and the read-only sandbox blocks writes. At the start of a run, DataFrameIt reads the account's model catalog, or the runtime's bundled one when the download fails, and passes it to the runtime without the fields that enable code mode (`exec` and `wait`), the experimental tools, and `apply_patch`; the model therefore receives the request with no tools at all. The catalog is read once per run and does not change during it.
-
-## Claude Code
-
-The `claude_code` provider uses the [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python), which runs the Claude Code CLI. Authentication is Claude Code's own: the credentials of a login done with a Claude Code installation on the machine (the CLI shipped with the extra is not on `PATH`), or `ANTHROPIC_API_KEY`. The `api_key` parameter is ignored.
-
-```bash
-pip install dataframeit[claude-code]
-```
-
-```python
-result = dataframeit(
-    df,
-    Model,
-    PROMPT,
-    provider='claude_code',
-    model='haiku',
-    model_kwargs={'max_budget_usd': 0.25, 'effort': 'low'},
-)
-```
-
-In `model_kwargs`, the provider reads `max_turns` (default 1), `max_budget_usd` (default 0.50) and `effort`; other keys are ignored. `max_budget_usd` caps the spending of each attempt: since an empty or off-schema answer is retried, a row can spend up to `max_retries` times that value. `use_search=True` is not supported.
-
-Row text is treated as untrusted content. The run has no tools, no user or project settings and uses `--strict-mcp-config`, so MCP servers and `permissions.allow` rules configured in Claude Code do not reach it. A row that exceeds `max_budget_usd` or `max_turns` ends in a final error, with no retry.
-
-With `track_tokens=True`, the summary at the end of the run shows the cost reported by the SDK, including retried attempts and rows that failed.
 
 ## Anthropic Claude
 
@@ -353,4 +380,4 @@ result = dataframeit(
 | `top_p` | Nucleus sampling | Model-dependent, like `temperature` |
 | `max_tokens` | Output limit | Providers via LangChain |
 
-The `codex` and `claude_code` providers do not use these parameters: `codex` accepts only `effort` and `timeout` and rejects the other keys before starting; `claude_code` reads only `max_turns`, `max_budget_usd` and `effort` and ignores the rest.
+The `claude_code`, `codex` and `antigravity` providers do not use these parameters: `codex` and `antigravity` accept only `effort` and `timeout` and reject the other keys before starting; `claude_code` reads only `max_turns`, `max_budget_usd` and `effort` and ignores the rest.

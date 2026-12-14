@@ -79,7 +79,7 @@ Extraia as informações solicitadas do documento acima.
 
 ### 3. Provedores
 
-O DataFrameIt usa LangChain para abstrair diferentes provedores de LLM. Os providers `codex` e `claude_code` usam os SDKs oficiais das ferramentas, com a autenticação local delas; ver [Provedores](../guides/providers.md).
+O DataFrameIt usa LangChain para abstrair diferentes provedores de LLM. Os providers `claude_code`, `codex` e `antigravity` chamam as ferramentas locais (pelos SDKs oficiais ou, no Antigravity, pelo CLI), com a autenticação delas; ver [Provedores](../guides/providers.md).
 
 | Provider | Modelos Populares | Variável de Ambiente |
 |----------|-------------------|---------------------|

@@ -79,7 +79,7 @@ Extract the requested information from the document above.
 
 ### 3. Providers
 
-DataFrameIt uses LangChain to abstract different LLM providers. The `codex` and `claude_code` providers use the official SDKs of those tools, with their local authentication; see [Providers](../guides/providers.md).
+DataFrameIt uses LangChain to abstract different LLM providers. The `claude_code`, `codex` and `antigravity` providers call the local tools (through their official SDKs or, for Antigravity, its CLI), with their local authentication; see [Providers](../guides/providers.md).
 
 | Provider | Popular Models | Environment Variable |
 |----------|----------------|---------------------|

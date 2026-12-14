@@ -6,7 +6,7 @@ Enrich your data with web search using Tavily or Exa.
 
 DataFrameIt can search the web for information to complement the analysis of each text. This is useful when you need additional context not present in the original text.
 
-With `use_search=True`, each row is processed by an agent that decides when to search, with up to `max_search_calls` searches (default 10), and then answers in the format of the Pydantic model. Search works with the providers via LangChain; `claude_code` and `codex` do not support it.
+With `use_search=True`, each row is processed by an agent that decides when to search, with up to `max_search_calls` searches (default 10), and then answers in the format of the Pydantic model. Search works with the providers via LangChain; `claude_code`, `codex` and `antigravity` do not support it.
 
 ## Setup
 

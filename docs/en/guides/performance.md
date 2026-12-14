@@ -223,7 +223,7 @@ Every row repeats the same start of the request: the Pydantic model's schema and
 
 For caching to work, put `{texto}` at the **end** of the prompt, as dataframeit already does when the template has no `{texto}`. Whatever comes after `{texto}` changes with each row and stays out of the cache. Short prefixes stay out too: each provider has a minimum size, usually between 512 and 4096 tokens, depending on the model.
 
-The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `codex` and `claude_code` providers, the runtime itself handles caching.
+The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `claude_code`, `codex` and `antigravity` providers, the runtime itself handles caching.
 
 ## Throughput Metrics
 
