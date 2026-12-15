@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
+- Com `provider="anthropic"` e schema fora da saída nativa, a ferramenta da resposta não é forçada em nenhum modelo, na chamada direta e no agente de busca. Uma mensagem de sistema nomeia a ferramenta, e a resposta que vem sem ela volta ao modelo com o pedido de correção. Nos modelos que aceitavam a ferramenta forçada (Opus 4.5 a 5, Sonnet 4.6 e 5, Haiku 4.5 e 5.5, Fable 5), a resposta deixa de sair sem o raciocínio dos modelos que pensam por padrão, e no agente de busca ela sai da chamada final. Saem a lista de modelos que recusam a ferramenta forçada e as consultas às funções privadas do langchain-anthropic e do langchain-core que a regra fazia. (#PR)
 - A busca do Exa usa o `exa-py` direto, sem o `langchain-exa`: os extras `search-exa`, `search-all` e `all` passam a exigir `exa-py>=2.0.2`. A ferramenta, agora `exa_search`, pede à Exa os highlights, os trechos de cada página escolhidos pela relevância à consulta, no lugar dos primeiros 1000 caracteres do texto, e entrega ao modelo só o título, a URL, a data de publicação e os trechos de cada resultado.
 - Pisos novos: `langchain-core>=1.6`, que traz os erros `ModelError` com que a classificação de retry decide; `claude-agent-sdk>=0.1.76`, que informa o status HTTP do erro, de modo que o 429 e o 529 sempre reduzem os workers no `claude_code`, e cujo campo `strict_mcp_config` substitui a flag passada por `extra_args`; e `langchain-openai>=1.5`, a primeira versão que aceita o openai 3.
 

@@ -520,9 +520,9 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # O ProviderStrategy usa a saída estruturada nativa, e a busca segue com
     # tool_choice livre. O ToolStrategy força a ferramenta da resposta
     # (tool_choice "any"), só quando forces_tool_choice permite, a mesma regra
-    # da chamada direta. Sem nenhum dos dois, o agente só busca, e a resposta
-    # sai da chamada final, com a ferramenta do esquema sem forçar e o pedido
-    # de correção de call_langchain.
+    # da chamada direta, o que exclui a Anthropic. Sem nenhum dos dois, o
+    # agente só busca, e a resposta sai da chamada final, com a ferramenta do
+    # esquema sem forçar e o pedido de correção de call_langchain.
     final_answer = None
     system_prompt = None
     if native_structured_output(pydantic_model, config):
