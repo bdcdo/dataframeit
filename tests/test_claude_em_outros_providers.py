@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from dataframeit import dataframeit
 from dataframeit.agent import build_search_agent
@@ -24,7 +24,8 @@ from dataframeit.llm import (
     call_langchain,
     chat_model,
     forces_tool_choice,
-    marks_prompt_cache,
+    native_structured_output,
+    prompt_cache_marker,
     prompt_content,
 )
 
@@ -170,10 +171,30 @@ CLAUDE = [
     ),
 ]
 CASOS = [pytest.param(*caso, id=f"{caso[0]}-{caso[1]}-{sorted(caso[2])}") for caso in CLAUDE]
-DERIVADOS_DO_CHAT_ANTHROPIC = {"anthropic_bedrock", "bedrock_mantle_anthropic"}
-# Nos derivados do ChatAnthropic, a saída nativa depende do perfil do
-# langchain-aws, que não tem o Mythos 5.1 nem o ARN.
-SEM_PERFIL_NO_LANGCHAIN_AWS = {"anthropic.claude-mythos-5-1", ARN}
+# Classes com a saída nativa: os derivados do ChatAnthropic e o Converse.
+COM_SAIDA_NATIVA = {"anthropic_bedrock", "bedrock_mantle_anthropic", "bedrock_converse"}
+# A saída nativa depende do perfil que o langchain-aws dá ao ID, que não tem o
+# Mythos 5.1. O ARN só tem perfil no Converse, pelo base_model_id.
+SEM_PERFIL_NO_LANGCHAIN_AWS = {"mythos-5-1", "arn:aws"}
+
+
+def _tem_perfil(provider, model):
+    if provider == "bedrock_converse" and model == ARN:
+        return True
+    return not any(trecho in model for trecho in SEM_PERFIL_NO_LANGCHAIN_AWS)
+
+
+def _saida_nativa(corpo):
+    """O esquema da saída nativa do corpo, na Messages API ou no Converse; None sem ela."""
+    if "outputConfig" in corpo:
+        formato = corpo["outputConfig"]["textFormat"]
+        assert formato["type"] == "json_schema"
+        return json.loads(formato["structure"]["jsonSchema"]["schema"])
+    formato = corpo.get("output_config", {}).get("format")
+    if formato is None:
+        return None
+    assert formato["type"] == "json_schema"
+    return formato["schema"]
 
 
 @pytest.mark.parametrize(("provider", "model", "model_kwargs"), CASOS)
@@ -211,32 +232,135 @@ def test_agente_fora_da_saida_nativa(monkeypatch, provider, model, model_kwargs)
 
 
 @pytest.mark.parametrize(("provider", "model", "model_kwargs"), CASOS)
-def test_saida_nativa_so_nos_derivados_do_chat_anthropic(
+def test_saida_nativa_onde_a_classe_e_o_modelo_a_aceitam(
     monkeypatch, provider, model, model_kwargs
 ):
     config = _config(provider, model, model_kwargs)
     corpo = _corpo(monkeypatch, build_structured_llm(Resposta, config), "oi")
 
-    if provider in DERIVADOS_DO_CHAT_ANTHROPIC and model not in SEM_PERFIL_NO_LANGCHAIN_AWS:
-        assert corpo["output_config"]["format"]["type"] == "json_schema"
+    if provider in COM_SAIDA_NATIVA and _tem_perfil(provider, model):
+        assert _saida_nativa(corpo)["properties"]["campo"]["type"] == "string"
         assert "tools" not in corpo
+        assert "toolConfig" not in corpo
         assert "tool_choice" not in corpo
     else:
-        # O Converse, o Vertex e o modelo do Bedrock sem a saída estruturada
+        # O Vertex, o ChatBedrock e o modelo do Bedrock sem a saída estruturada
         # no perfil respondem pela ferramenta, sem forçá-la.
+        assert _saida_nativa(corpo) is None
         assert _ferramentas(corpo) == ["Resposta"]
         assert _escolha(corpo) is None
 
 
-@pytest.mark.parametrize("provider", sorted(DERIVADOS_DO_CHAT_ANTHROPIC))
-def test_agente_dos_derivados_usa_a_saida_nativa(monkeypatch, provider):
-    pytest.importorskip("langchain_tavily")
-    config = _config(provider, "anthropic.claude-opus-5-5", search=True)
-    corpo = _corpo(monkeypatch, build_search_agent(Resposta, config).agent, {"messages": []})
+class Restrito(BaseModel):
+    """Restrições de valor que a saída nativa não aceita e o Pydantic valida."""
 
+    nota: int = Field(ge=0, le=10)
+    sigla: str = Field(max_length=3)
+
+
+@pytest.mark.parametrize("provider", sorted(COM_SAIDA_NATIVA))
+def test_agente_usa_a_saida_nativa(monkeypatch, provider):
+    pytest.importorskip("langchain_tavily")
+    config = _config(provider, "us.anthropic.claude-opus-5-5", search=True)
+    built = build_search_agent(Restrito, config)
+    corpo = _corpo(monkeypatch, built.agent, {"messages": []})
+
+    assert built.final_answer is None
     assert _ferramentas(corpo) == ["tavily_search"]
-    assert "tool_choice" not in corpo
-    assert corpo["output_config"]["format"]["type"] == "json_schema"
+    assert _escolha(corpo) is None
+    # O Converse recebe o esquema saneado, como o ChatAnthropic o manda.
+    assert _saida_nativa(corpo)["properties"]["nota"]["type"] == "integer"
+    assert not {"minimum", "maximum", "maxLength"} & set(
+        json.dumps(_saida_nativa(corpo)).split('"')
+    )
+
+
+def test_converse_manda_o_esquema_sem_as_restricoes_de_valor(monkeypatch):
+    """O with_structured_output do langchain-aws mandaria o minimum e o maxLength, que a API recusa."""
+    config = _config("bedrock_converse", "us.anthropic.claude-opus-5-5")
+    corpo = _corpo(monkeypatch, build_structured_llm(Restrito, config), "oi")
+
+    esquema = _saida_nativa(corpo)
+    assert esquema["additionalProperties"] is False
+    assert set(esquema["properties"]) == {"nota", "sigla"}
+    assert not {"minimum", "maximum", "maxLength"} & set(json.dumps(esquema).split('"'))
+    assert corpo["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["name"] == "Restrito"
+
+
+def _resposta_em_texto(texto):
+    return _resposta_do_converse([{"text": texto}], "end_turn")
+
+
+def test_converse_valida_a_saida_nativa_e_pede_a_correcao(monkeypatch):
+    """As restrições que saíram do esquema continuam no Pydantic, com o pedido de correção."""
+    corpos = _interceptar(
+        monkeypatch,
+        _resposta_em_texto('{"nota": 11, "sigla": "ABC"}'),
+        _resposta_em_texto('{"nota": 9, "sigla": "ABC"}'),
+    )
+    config = _config("bedrock_converse", "us.anthropic.claude-opus-5-5")
+    config.max_retries = 2
+
+    with pytest.warns(UserWarning, match="Tentativa 1/2"):
+        resultado = call_langchain("o texto", Restrito, TEMPLATE, config)
+
+    assert resultado["data"] == {"nota": 9, "sigla": "ABC"}
+    assert resultado["usage"]["input_tokens"] == 20
+    assert corpos[1]["messages"][1]["content"] == [{"text": '{"nota": 11, "sigla": "ABC"}'}]
+    assert "nota" in json.dumps(corpos[1]["messages"][-1]["content"], ensure_ascii=False)
+
+
+def test_agente_no_converse_le_a_saida_nativa(monkeypatch):
+    pytest.importorskip("langchain_tavily")
+    from dataframeit.agent import call_agent  # noqa: PLC0415
+
+    corpos = _interceptar(monkeypatch, _resposta_em_texto('{"nota": 3, "sigla": "AB"}'))
+    config = _config("bedrock_converse", "us.anthropic.claude-opus-5-5", search=True)
+
+    resultado = call_agent("o texto", Restrito, TEMPLATE, config)
+
+    assert resultado["data"] == {"nota": 3, "sigla": "AB"}
+    assert len(corpos) == 1
+
+
+def test_converse_sem_o_sdk_da_anthropic_responde_pela_ferramenta(monkeypatch):
+    """O esquema saneado vem do SDK, que o langchain-aws sem o extra anthropic não instala."""
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    llm = chat_model(_config("bedrock_converse", "us.anthropic.claude-opus-5-5"))
+
+    assert native_structured_output(Resposta, llm) is False
+
+
+def test_converse_fora_do_claude_nao_usa_a_saida_nativa_do_claude():
+    """O Nova segue o padrão da integração, com a ferramenta forçada."""
+    llm = chat_model(_config("bedrock_converse", "us.amazon.nova-pro-v1:0"))
+
+    assert native_structured_output(Resposta, llm) is False
+
+
+# O Bedrock aceita só 12 campos opcionais na saída estruturada; a API da Anthropic, 24.
+def _opcionais(n):
+    """Modelo com ``n`` campos opcionais, sem união."""
+    campos = [f"c{i}" for i in range(n)]
+    return type(
+        "Opcionais",
+        (BaseModel,),
+        {"__annotations__": dict.fromkeys(campos, int)} | dict.fromkeys(campos, 0),
+    )
+
+
+@pytest.mark.parametrize("provider", sorted(COM_SAIDA_NATIVA))
+def test_bedrock_aceita_ate_doze_campos_opcionais(provider):
+    llm = chat_model(_config(provider, "us.anthropic.claude-opus-5-5"))
+
+    assert native_structured_output(_opcionais(12), llm) is True
+    assert native_structured_output(_opcionais(13), llm) is False
+
+
+def test_api_da_anthropic_aceita_mais_de_doze_campos_opcionais():
+    llm = ChatAnthropic(model="claude-opus-5-5", api_key="chave-falsa")
+
+    assert native_structured_output(_opcionais(13), llm) is True
 
 
 @pytest.mark.parametrize(
@@ -325,21 +449,45 @@ def test_converse_forca_a_ferramenta_fora_do_claude(monkeypatch):
 @pytest.mark.parametrize(
     ("provider", "model", "model_kwargs", "marca"),
     [
-        ("anthropic_bedrock", "global.anthropic.claude-sonnet-5", {}, True),
-        ("bedrock_mantle_anthropic", "anthropic.claude-sonnet-5", {}, True),
-        ("google_anthropic_vertex", "claude-sonnet-5", VERTEX, True),
-        # O Converse descarta o cache_control; ele marca o cache com cachePoint.
-        ("bedrock_converse", "global.anthropic.claude-sonnet-5", {}, False),
-        ("bedrock", "global.anthropic.claude-sonnet-5", {}, False),
+        ("anthropic_bedrock", "global.anthropic.claude-sonnet-5", {}, "cache_control"),
+        ("bedrock_mantle_anthropic", "anthropic.claude-sonnet-5", {}, "cache_control"),
+        ("google_anthropic_vertex", "claude-sonnet-5", VERTEX, "cache_control"),
+        # O ChatBedrock manda o corpo do InvokeModel, que é o da Messages API.
+        ("bedrock", "global.anthropic.claude-sonnet-5", {}, "cache_control"),
+        # O Converse descarta o cache_control e repassa o bloco cachePoint.
+        ("bedrock_converse", "global.anthropic.claude-sonnet-5", {}, "cachePoint"),
+        (
+            "bedrock_converse",
+            ARN,
+            {"provider": "anthropic", "base_model_id": "anthropic.claude-opus-5-5"},
+            "cachePoint",
+        ),
     ],
 )
 def test_parte_fixa_marcada_para_o_cache(monkeypatch, provider, model, model_kwargs, marca):
     llm = chat_model(_config(provider, model, model_kwargs))
-    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=marks_prompt_cache(llm))
+    blocos = prompt_content(TEMPLATE, "o texto", cache=prompt_cache_marker(llm))
     corpo = _corpo(monkeypatch, llm, [("human", blocos)])
 
-    assert marks_prompt_cache(llm) is marca
-    assert ("cache_control" in json.dumps(corpo["messages"][0]["content"])) is marca
+    assert prompt_cache_marker(llm) == marca
+    conteudo = corpo["messages"][0]["content"]
+    if marca == "cachePoint":
+        assert conteudo == [
+            {"text": "Instruções fixas.\n\nTexto a analisar:\n"},
+            {"cachePoint": {"type": "default"}},
+            {"text": "o texto"},
+        ]
+    else:
+        assert conteudo[0]["cache_control"] == MARCA
+        assert "cache_control" not in conteudo[1]
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [("bedrock_converse", "us.amazon.nova-pro-v1:0"), ("bedrock", "meta.llama3-70b-instruct-v1:0")],
+)
+def test_modelo_que_nao_e_o_claude_nao_recebe_o_marcador_do_claude(provider, model):
+    assert prompt_cache_marker(chat_model(_config(provider, model))) is None
 
 
 # =============================================================================
@@ -347,10 +495,10 @@ def test_parte_fixa_marcada_para_o_cache(monkeypatch, provider, model, model_kwa
 # =============================================================================
 
 
-def _resposta_do_converse(conteudo):
+def _resposta_do_converse(conteudo, motivo="tool_use"):
     return {
         "output": {"message": {"role": "assistant", "content": conteudo}},
-        "stopReason": "tool_use",
+        "stopReason": motivo,
         "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
         "metrics": {"latencyMs": 1},
     }

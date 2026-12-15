@@ -201,7 +201,7 @@ resultado = dataframeit(
 
 ### Saída estruturada
 
-Na chamada direta e no agente de busca, a resposta vem pela saída estruturada nativa da Anthropic (`output_config.format`), que restringe a geração ao schema do modelo Pydantic. Ela aceita só parte do JSON Schema, e a resposta vem por tool calling quando o modelo tem campo `dict` de chaves livres, `extra="allow"`, `Any`, referência recursiva ou tupla de tamanho fixo, ou passa de 24 campos opcionais ou de 16 uniões (`X | None` conta, inclusive em item de lista), somados os submodelos, e o submodelo usado em mais de um campo conta uma vez por campo. Restrições de valor que a API não aceita, como `ge`, `le` e `max_length`, saem do schema enviado e continuam validadas pelo Pydantic.
+Na chamada direta e no agente de busca, a resposta vem pela saída estruturada nativa da Anthropic (`output_config.format`), que restringe a geração ao schema do modelo Pydantic. Ela aceita só parte do JSON Schema, e a resposta vem por tool calling quando o modelo tem campo `dict` de chaves livres, `extra="allow"`, `Any`, referência recursiva ou tupla de tamanho fixo, ou passa de 24 campos opcionais ou de 16 uniões (`X | None` conta, inclusive em item de lista), somados os submodelos, e o submodelo usado em mais de um campo conta uma vez por campo. Restrições de valor que a API não aceita, como `ge`, `le` e `max_length`, saem do schema enviado e continuam validadas pelo Pydantic. Os modelos sem a saída estruturada (Claude 3.x e anteriores, Sonnet 4, Opus 4 e 4.1 e Sonnet 4.5), já aposentados na API da Anthropic, respondem por tool calling, para o caso de um gateway compatível com a Messages API que ainda os sirva.
 
 Na saída nativa, a resposta que o modelo Pydantic recusa volta ao modelo com o pedido de correção. No agente de busca, a correção acontece dentro da mesma execução, sem repetir as buscas, e depois de `max_retries` respostas recusadas a linha termina com `ProviderOutputError`, sem nova tentativa.
 
@@ -247,10 +247,11 @@ O Claude também chega pela AWS e pelo Google Cloud, e a saída estruturada segu
 | `provider` | Integração | Saída nativa | Cache da parte fixa do prompt |
 |---|---|---|---|
 | `anthropic_bedrock` (`bedrock-runtime`) e `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` e `ChatAnthropicMantle`, do `langchain-aws[anthropic]` | Sim, quando o schema cabe e o modelo tem a saída estruturada no perfil do `langchain-aws` | Sim |
-| `bedrock_converse` e `bedrock` | `ChatBedrockConverse` e `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling | Não |
+| `bedrock_converse` | `ChatBedrockConverse`, do `langchain-aws` | Como acima, com o SDK da Anthropic instalado (`langchain-aws[anthropic]`), de onde vem o schema saneado | Sim, com o bloco `cachePoint` do Converse |
+| `bedrock` | `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling | Sim |
 | `google_anthropic_vertex` | `ChatAnthropicVertex`, do `langchain-google-vertexai` | Não: a resposta vem por tool calling | Sim |
 
-Fora da saída nativa, a ferramenta da resposta não é forçada, como acima. No `bedrock_converse` e no `bedrock`, o Claude é reconhecido pelo fornecedor do ID (`global.anthropic.claude-opus-5-5`); com um perfil de inferência de aplicação (ARN), passe `provider='anthropic'` em `model_kwargs`, que o `langchain-aws` exige. No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o ARN não tem perfil no `langchain-aws`, e a resposta vem pela ferramenta. O `provider='google_vertexai'` serve só o Gemini.
+Fora da saída nativa, a ferramenta da resposta não é forçada, como acima. No `bedrock_converse` e no `bedrock`, o Claude é reconhecido pelo fornecedor do ID (`global.anthropic.claude-opus-5-5`); com um perfil de inferência de aplicação (ARN), passe `provider='anthropic'` em `model_kwargs`, que o `langchain-aws` exige. No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o ARN não tem perfil no `langchain-aws`, e a resposta vem pela ferramenta; no `bedrock_converse`, o perfil vem do `base_model_id`. O Bedrock aceita na saída nativa só 12 campos opcionais, e não 24; acima disso, a resposta vem pela ferramenta. O `provider='google_vertexai'` serve só o Gemini.
 
 ```python
 # pip install "langchain-aws[anthropic]"
@@ -512,7 +513,7 @@ No Bedrock, a Converse API só aceita o Claude Sonnet 5 por perfil de inferênci
 
 Para a API Bedrock legada (não-converse), troque por `provider='bedrock'` mantendo o mesmo `model_kwargs`. A nova API (`bedrock_converse`) é recomendada para novos projetos.
 
-Com o Claude, o `provider='anthropic_bedrock'` usa a saída estruturada nativa e o cache de prompt, que o `bedrock_converse` não usa; ver [Claude no Bedrock e no Vertex AI](#claude-no-bedrock-e-no-vertex-ai).
+Com o Claude, o `bedrock_converse` usa a saída estruturada nativa e o cache de prompt, como o `anthropic_bedrock`; ver [Claude no Bedrock e no Vertex AI](#claude-no-bedrock-e-no-vertex-ai).
 
 ### Azure (Brazil South)
 

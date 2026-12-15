@@ -81,29 +81,36 @@ O Claude chega também por outros providers, e a regra vale pela classe do model
 
 | `provider` | Classe | Reconhecido como Claude | Saída nativa | Cache da parte fixa |
 |---|---|---|---|---|
-| `anthropic` | `ChatAnthropic` | Qualquer modelo | Sim | Sim |
-| `anthropic_bedrock`, `bedrock_mantle_anthropic` | `ChatAnthropicBedrock`, `ChatAnthropicMantle` (derivam do `ChatAnthropic`) | Qualquer modelo | Com `structured_output` no perfil que o langchain-aws dá ao ID (`_native_output_supported`) | Sim |
-| `google_anthropic_vertex` | `ChatAnthropicVertex` | Qualquer modelo | Não | Sim |
-| `bedrock_converse`, `bedrock` | `ChatBedrockConverse`, `ChatBedrock` | Fornecedor `anthropic`, que o langchain-aws tira do ID ou recebe em `provider` (obrigatório com ARN) | Não | Não |
+| `anthropic` | `ChatAnthropic` | Qualquer modelo | Fora dos modelos aposentados sem a saída estruturada (`_WITHOUT_NATIVE_OUTPUT`) | `cache_control` |
+| `anthropic_bedrock`, `bedrock_mantle_anthropic` | `ChatAnthropicBedrock`, `ChatAnthropicMantle` (derivam do `ChatAnthropic`) | Qualquer modelo | Com `structured_output` no perfil que o langchain-aws dá ao ID (`_native_output_supported`) | `cache_control` |
+| `google_anthropic_vertex` | `ChatAnthropicVertex` | Qualquer modelo | Não | `cache_control` |
+| `bedrock_converse` | `ChatBedrockConverse` | Fornecedor `anthropic`, que o langchain-aws tira do ID ou recebe em `provider` (obrigatório com ARN) | Com `structured_output` no perfil do ID ou do `base_model_id` e com o SDK da Anthropic instalado, pelo `outputConfig` de `native_output_settings` | Bloco `cachePoint` |
+| `bedrock` | `ChatBedrock` | Como no Converse | Não | `cache_control` |
 
 O `google_vertexai` (`ChatVertexAI`) serve só o Gemini. Nos modelos que não são o Claude, vale o padrão de cada integração.
 
 Estado-alvo:
 
-- Nas classes que derivam do `ChatAnthropic`, o schema que cabe na saída nativa (`native_structured_output`) vai por `output_config.format`, sem ferramenta da resposta.
+- Nas classes que derivam do `ChatAnthropic` e no `ChatBedrockConverse`, o schema que cabe na saída nativa (`native_structured_output`) vai por `output_config.format` (no Converse, `outputConfig.textFormat`), sem ferramenta da resposta, nos modelos que a aceitam. O schema enviado é o que o SDK da Anthropic saneia (`transform_schema`), sem as restrições de valor que a API recusa, e o Pydantic continua a validá-las. No Bedrock, cabem só 12 campos opcionais; na API da Anthropic e no Foundry, 24.
+- A parte fixa do prompt vai marcada para o cache em toda classe da tabela de providers, com o marcador de cada API (`prompt_cache_marker`): o `cache_control` no bloco, na Messages API e no InvokeModel, ou o bloco `cachePoint`, no Converse.
 - Fora da saída nativa, a ferramenta da resposta do Claude nunca é forçada (`forces_tool_choice` é falso para o Claude em qualquer das classes da tabela acima), na chamada direta e no agente. Vários modelos recusam a ferramenta forçada com erro 400, e nos que a aceitam a resposta forçada sai sem raciocínio, inclusive nos que pensam por padrão. A regra não depende de lista de modelos, do perfil do modelo na integração nem do thinking no corpo da chamada.
 - A chamada direta monta a ferramenta sem `tool_choice` (`_unforced_tool_output`), com uma mensagem de sistema que a nomeia, como a Anthropic recomenda para `tool_choice` `auto`. O agente só busca, e a resposta sai de uma chamada final, que usa o mesmo modelo. A resposta sem a ferramenta volta ao modelo com o pedido de correção.
 
 | Schema | Chamada direta | Agente de busca |
 |---|---|---|
-| Cabe na saída nativa, em classe que deriva do `ChatAnthropic` e com o modelo que a aceita (ver a tabela de providers) | Saída nativa | Saída nativa (`ProviderStrategy`) |
-| Fora da saída nativa, ou o Claude pelo Converse, pelo `bedrock` ou pelo Vertex AI | Ferramenta sem forçar, nomeada na mensagem de sistema | Chamada final |
+| Cabe na saída nativa, em classe e modelo que a aceitam (ver a tabela de providers) | Saída nativa | Saída nativa (`ProviderStrategy`; no Converse, com o `outputConfig` saneado nos `model_settings` da chamada) |
+| Fora da saída nativa, ou o Claude pelo `bedrock` ou pelo Vertex AI | Ferramenta sem forçar, nomeada na mensagem de sistema | Chamada final |
 
 Definição de pronto:
 
 - [x] Nenhum corpo de chamada do Claude leva `tool_choice` `any` ou `tool`, em nenhum modelo, provider nem configuração de thinking ou esforço, na chamada direta e no agente.
 - [x] A chamada direta e a chamada final do agente levam a mensagem de sistema que nomeia a ferramenta da resposta, uma vez por tentativa, salvo com `system` em `model_kwargs` (ver os limites).
 - [x] O Claude pelo `anthropic_bedrock`, `bedrock_mantle_anthropic`, `bedrock_converse`, `bedrock` e `google_anthropic_vertex` segue a mesma regra, com a saída nativa e o cache nas classes indicadas na tabela de providers (testes sem rede em `tests/test_claude_em_outros_providers.py`, no job `claude-cloud` e no `upgrade.yml`, com o grupo de dependências `claude-cloud`).
+- [x] O Converse manda na chamada direta e no agente o schema saneado, sem `minimum` nem `maxLength`, valida a resposta pelo Pydantic e pede a correção da recusada; sem o SDK da Anthropic, responde pela ferramenta sem forçar.
+- [x] O teto de campos opcionais é 12 no Bedrock e 24 na API da Anthropic.
+- [x] Os modelos sem a saída estruturada (Claude 1, Instant, 2 e 3.x, Sonnet 4, Opus 4 e 4.1, Sonnet 4.5) respondem pela ferramenta no `ChatAnthropic`, e os servidos e o nome desconhecido, como o deployment do Foundry, pela saída nativa.
+- [x] O corpo do Converse leva o `cachePoint` depois da parte fixa, e o do `ChatBedrock`, o `cache_control`; os modelos do Bedrock que não são o Claude não recebem marcador.
+- [x] No `upgrade.yml`, os testes do Bedrock e do Vertex AI e a suíte principal rodam mesmo quando o passo anterior falha, desde que o lock novo tenha sido gerado.
 - [x] O pedido pelo `AnthropicFoundry`, com o token do Entra ID, sai para o endpoint `/anthropic/v1/messages` do recurso com a saída nativa ou a ferramenta sem forçar, e a resposta é lida (teste sem rede, com o transporte do cliente interceptado).
 - [x] A chamada direta e o agente decidem pela mesma função, `forces_tool_choice`.
 - [x] A resposta que vem sem a ferramenta volta ao modelo com o texto dela e o pedido de correção, nos dois caminhos, e conta no teto de `max_retries`.
@@ -117,10 +124,12 @@ Limites conhecidos:
 - Um `system` em `model_kwargs` vai no corpo no lugar da mensagem de sistema que nomeia a ferramenta: o langchain-anthropic monta o corpo com os `model_kwargs` por cima. A resposta continua pela ferramenta sem forçar, sem a instrução.
 - O schema fora da saída nativa também não tem `strict: true` na ferramenta, que segue os mesmos limites de JSON Schema: o formato só é garantido pela validação do Pydantic e pelo pedido de correção.
 - No Foundry, o caminho com o `AnthropicFoundry` foi conferido só sem rede, com o corpo e os cabeçalhos do SDK. Nenhuma chamada real confirmou o Foundry: que ele aceita a saída nativa vem da documentação da Microsoft, e que ele recusa a chave em `Authorization: Bearer` (o `ChatAnthropic` com `base_url` e `api_key`) vem do SDK da Anthropic, que a manda em `x-api-key` para o Foundry.
-- O Claude pelo Bedrock e pelo Vertex AI foi conferido só sem rede, com o corpo que o langchain-aws 1.10.3 e o langchain-google-vertexai 3.3.0 montam. Que a saída nativa e o cache por marcador valem no `bedrock-runtime` e no Mantle vem da documentação da Anthropic (páginas do Claude no Amazon Bedrock e de structured outputs), sem chamada real.
-- O `bedrock_converse` e o `google_anthropic_vertex` respondem por tool calling também quando o schema cabe na saída nativa. O Converse tem saída nativa (`outputConfig`, `method="json_schema"`), mas manda o schema sem tirar as restrições de valor que a API não aceita, como `ge` e `max_length`; o `ChatAnthropicVertex` não tem o método. O Converse também não leva o cache da parte fixa: ele descarta o `cache_control`, e o dataframeit não manda o `cachePoint` do Converse.
-- O ARN de um perfil de inferência no `anthropic_bedrock` e no `bedrock_mantle_anthropic` não tem perfil no langchain-aws: a resposta vem pela ferramenta, sem forçar. O modelo que o perfil do langchain-aws não lista, como o Mythos 5.1 no Mantle, também fica sem a saída nativa.
-- O provider `azure_ai` do `init_chat_model` (langchain-azure-ai) vai pela API compatível com a da OpenAI do Foundry, e não pela Messages API; a classe do langchain-azure-ai para o Claude (`AzureAIAnthropicChatModel`) não tem provider no `init_chat_model`.
+- O Claude pelo Bedrock e pelo Vertex AI foi conferido só sem rede, com o corpo que o langchain-aws 1.10.3 e o langchain-google-vertexai 3.3.0 montam. Que a saída nativa e o cache por marcador valem no `bedrock-runtime`, no Converse e no Mantle vem da documentação da Anthropic (páginas do Claude no Amazon Bedrock e de structured outputs) e da AWS (páginas de structured outputs e de prompt caching do Bedrock), sem chamada real. O teto de 12 campos opcionais vem da página de structured outputs da AWS, que não separa os modelos; a da Anthropic dá 24.
+- Os modelos sem a saída estruturada vêm das páginas de structured outputs e de deprecações da Anthropic (consultadas em 15/12/2026): todo modelo servido na API e no Foundry a aceita, e os que não a aceitam estão aposentados e respondem 404. A lista de `_WITHOUT_NATIVE_OUTPUT` só muda o caso de um gateway compatível com a Messages API que ainda sirva um deles. Um modelo novo sem a saída estruturada, ou um gateway que dê outro nome a um modelo antigo, receberia o `output_config.format` e falharia com 400 em toda linha.
+- O `google_anthropic_vertex` e o `bedrock` respondem por tool calling também quando o schema cabe na saída nativa: o `ChatAnthropicVertex` e o `ChatBedrock` não têm o método `json_schema`.
+- O Converse com a saída nativa depende do SDK da Anthropic (`transform_schema`), que o `langchain-aws[anthropic]` instala; sem ele, a resposta vem pela ferramenta, sem forçar. A primeira chamada com um schema novo compila a gramática, o que a AWS diz levar até cerca de 90 segundos, e o cliente do boto3 desiste da leitura em 60 segundos por padrão; a tentativa seguinte da linha encontra a gramática no cache da AWS. O tempo de leitura sobe com `timeout` (em segundos) em `model_kwargs`.
+- O ARN de um perfil de inferência no `anthropic_bedrock` e no `bedrock_mantle_anthropic` não tem perfil no langchain-aws: a resposta vem pela ferramenta, sem forçar. No `bedrock_converse`, o perfil vem do `base_model_id`. O modelo que o perfil do langchain-aws não lista, como o Mythos 5.1, também fica sem a saída nativa.
+- O provider `azure_ai` do `init_chat_model` (langchain-azure-ai) vai pela API compatível com a da OpenAI do Foundry, e não pela Messages API. A classe do langchain-azure-ai para o Claude (`AzureAIAnthropicChatModel`) não tem provider no `init_chat_model`, e o dataframeit não a cria. Ela deriva do `ChatAnthropic` (langchain-azure-ai 1.4.3), e seguiria a regra pela classe; o que ela acrescenta é o `credential` do `azure-identity` e o `project_endpoint`, e o mesmo endpoint, com chave ou token do Entra ID, já chega pelo `provider="anthropic"` com o cliente `AnthropicFoundry`.
 
 ### Azure (exceto o Claude)
 
