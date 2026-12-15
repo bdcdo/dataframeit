@@ -230,7 +230,8 @@ jobs:
 
   # O Claude pelo Bedrock e pelo Vertex AI: os testes montam o corpo real do
   # langchain-aws e do langchain-google-vertexai, do grupo claude-cloud, que o
-  # uv resolve à parte dos extras google e all.
+  # uv resolve à parte dos extras google e all. Como no job repeat, rodam duas
+  # vezes no mesmo processo.
   claude-cloud:
     runs-on: ubuntu-latest
     steps:
@@ -255,6 +256,7 @@ jobs:
           uv run --python 3.13
           --extra dev --extra search --group claude-cloud
           pytest tests/test_claude_em_outros_providers.py
+          --count=2 --repeat-scope=session
           --cov --cov-branch --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data

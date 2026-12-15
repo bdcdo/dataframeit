@@ -246,7 +246,7 @@ O Claude também chega pela AWS e pelo Google Cloud, e a saída estruturada segu
 
 | `provider` | Integração | Saída nativa | Ferramenta forçada | Cache da parte fixa do prompt |
 |---|---|---|---|---|
-| `anthropic_bedrock` (`bedrock-runtime`) e `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` e `ChatAnthropicMantle`, do `langchain-aws[anthropic]` | Sim, quando o schema cabe | Pelas regras acima | Sim |
+| `anthropic_bedrock` (`bedrock-runtime`) e `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` e `ChatAnthropicMantle`, do `langchain-aws[anthropic]` | Sim, quando o schema cabe e o modelo tem a saída estruturada no perfil do `langchain-aws` | Pelas regras acima | Sim |
 | `bedrock_converse` e `bedrock` | `ChatBedrockConverse` e `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling | Pelas regras acima | Não |
 | `google_anthropic_vertex` | `ChatAnthropicVertex`, do `langchain-google-vertexai` | Não: a resposta vem por tool calling | Pelas regras acima | Sim |
 

@@ -844,3 +844,9 @@ def test_execucao_sem_busca_cria_um_modelo_para_todas_as_linhas(monkeypatch):
 
     assert list(resultado["campo"]) == ["x", "x", "x"]
     assert len(criados) == 1
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-v2", "claude-sonnet-5@prod"])
+def test_deployment_do_foundry_com_cara_de_id_de_plataforma_nao_forca(model):
+    """O sufixo de versão do Bedrock e a data do Vertex não valem no nome do ChatAnthropic."""
+    assert forces_tool_choice(_config(model)) is False

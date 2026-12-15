@@ -418,19 +418,23 @@ def _forces_tool_choice(llm: BaseChatModel) -> bool:
 # modelo é de um Claude: o ChatAnthropic, de que derivam o ChatAnthropicBedrock
 # e o ChatAnthropicMantle do langchain-aws, e o ChatAnthropicVertex.
 _CHAT_ANTHROPIC = ("langchain_anthropic.chat_models", "ChatAnthropic")
-_MESSAGES_API_CLASSES = (
-    _CHAT_ANTHROPIC,
-    ("langchain_google_vertexai.model_garden", "ChatAnthropicVertex"),
+_VERTEX = ("langchain_google_vertexai.model_garden", "ChatAnthropicVertex")
+_MESSAGES_API_CLASSES = (_CHAT_ANTHROPIC, _VERTEX)
+_BEDROCK_ANTHROPIC = (
+    ("langchain_aws.chat_models.anthropic", "ChatAnthropicBedrock"),
+    ("langchain_aws.chat_models.anthropic", "ChatAnthropicMantle"),
 )
-# Classes do Bedrock que chamam modelos de vários fornecedores; o Claude é o ID
-# com "anthropic.claude-".
+# Classes do Bedrock que chamam modelos de vários fornecedores.
 _BEDROCK_CLASSES = (
     ("langchain_aws.chat_models.bedrock_converse", "ChatBedrockConverse"),
     ("langchain_aws.chat_models.bedrock", "ChatBedrock"),
 )
-# Prefixo de região e do fornecedor no ID do Bedrock (``global.anthropic.``),
-# versão no fim dele (``-v1:0``) e data depois de ``@`` no ID do Vertex.
-_PLATFORM_ID = re.compile(r"^(?:[a-z-]+\.)?anthropic\.|-v\d+(?::\d+)?$|@.*$")
+# ID do Claude no Bedrock: prefixo de região opcional, o do fornecedor e a
+# versão opcional no fim (``global.anthropic.claude-sonnet-5``,
+# ``us.anthropic.claude-opus-4-5-20251101-v1:0``).
+_BEDROCK_CLAUDE_ID = re.compile(
+    r"(?:[a-z-]+\.)?anthropic\.(?P<model>claude-.+?)(?:-v\d+(?::\d+)?)?"
+)
 
 
 def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
@@ -449,22 +453,51 @@ def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
 def _claude_model_id(llm: BaseChatModel) -> str | None:
     """O ID do Claude que ``llm`` chama, na forma da API da Anthropic, ou None se não é o Claude.
 
-    Nas classes da Messages API, qualquer nome é de um Claude, inclusive o do
-    deployment do Foundry. No ChatBedrockConverse e no ChatBedrock, vale o
-    ``base_model_id`` do perfil de inferência de aplicação, quando há. O ID
-    perde o prefixo e a versão do Bedrock e a data do Vertex:
-    ``global.anthropic.claude-sonnet-5`` e ``claude-sonnet-5@20260101`` viram
-    ``claude-sonnet-5``.
+    No ChatAnthropic, o nome fica como veio: pode ser o de um deployment do
+    Foundry, que não diz qual é o modelo. No Vertex, o ID perde a data depois
+    de ``@``. No Bedrock, o ID do Claude perde o prefixo e a versão, e vale o
+    ``base_model_id`` do perfil de inferência de aplicação, quando há; o ARN
+    sem ele fica como veio nos derivados do ChatAnthropic, e no Converse e no
+    ChatBedrock não é reconhecido como Claude.
     """
-    if _is_instance(llm, _MESSAGES_API_CLASSES):
-        raw = getattr(llm, "model", None) or getattr(llm, "model_name", None) or ""
-    elif _is_instance(llm, _BEDROCK_CLASSES):
-        raw = getattr(llm, "base_model_id", None) or getattr(llm, "model_id", "")
-        if "anthropic.claude-" not in raw:
-            return None
-    else:
-        return None
-    return _PLATFORM_ID.sub("", raw)
+    if _is_instance(llm, (_VERTEX,)):
+        return str(getattr(llm, "model_name", "")).partition("@")[0]
+    if _is_instance(llm, (*_BEDROCK_ANTHROPIC, *_BEDROCK_CLASSES)):
+        raw = (
+            getattr(llm, "base_model_id", None)
+            or getattr(llm, "model_id", None)
+            or getattr(llm, "model", "")
+        )
+        match = _BEDROCK_CLAUDE_ID.fullmatch(raw)
+        if match is not None:
+            return match["model"]
+        return raw if _is_instance(llm, _BEDROCK_ANTHROPIC) else None
+    if _is_instance(llm, (_CHAT_ANTHROPIC,)):
+        return getattr(llm, "model", "")
+    return None
+
+
+def _native_output_supported(llm: BaseChatModel) -> bool:
+    """Se a integração monta a saída nativa e o modelo a aceita.
+
+    O ChatAnthropic e os derivados dele montam o ``output_config`` pelo
+    langchain-anthropic. Na API da Anthropic e no Foundry, vale para qualquer
+    nome. No Bedrock, que ainda serve modelos sem a saída estruturada, só com
+    ``structured_output`` no perfil que o langchain-aws tem para o ID; o ARN
+    não tem perfil. Se a função do perfil sumir, a resposta vem pela
+    ferramenta, que todo modelo aceita.
+    """
+    if not _is_instance(llm, (_CHAT_ANTHROPIC,)):
+        return False
+    if not _is_instance(llm, _BEDROCK_ANTHROPIC):
+        return True
+    # O módulo da classe está carregado; a função é privada no langchain-aws.
+    profile_of = getattr(
+        sys.modules.get(_BEDROCK_ANTHROPIC[0][0]), "_get_default_model_profile", None
+    )
+    if profile_of is None:
+        return False
+    return bool(profile_of(getattr(llm, "model", "")).get("structured_output"))
 
 
 def _anthropic_profile_known(model: str) -> bool:
@@ -538,8 +571,8 @@ _SCHEMA_KINDS = frozenset({"type", "anyOf", "oneOf", "allOf", "const", "enum"})
 def native_structured_output(pydantic_model: type[BaseModel], llm: BaseChatModel) -> bool:
     """Se a resposta vem pela saída estruturada nativa da Anthropic (``output_config.format``).
 
-    Vale para o ``ChatAnthropic`` e os derivados dele (Bedrock e Mantle), que
-    montam o ``output_config`` pelo langchain-anthropic.
+    Vale para o ``ChatAnthropic`` e os derivados dele (ver
+    ``_native_output_supported``).
 
     A saída nativa restringe a geração ao esquema e dispensa forçar a
     ferramenta, que os modelos atuais da Anthropic recusam com erro 400. Ela
@@ -550,7 +583,7 @@ def native_structured_output(pydantic_model: type[BaseModel], llm: BaseChatModel
     de valor que a API não aceita, como ``ge`` e ``max_length``, saem do
     esquema enviado, e o modelo Pydantic continua a validá-las.
     """
-    if not _is_instance(llm, (_CHAT_ANTHROPIC,)):
+    if not _native_output_supported(llm):
         return False
     schema = pydantic_model.model_json_schema()
     counts = {"optional": 0, "union": 0}

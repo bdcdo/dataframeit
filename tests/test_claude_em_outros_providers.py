@@ -10,9 +10,13 @@ import sys
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel
 
+from dataframeit import dataframeit
 from dataframeit.agent import build_search_agent
+from dataframeit.errors import validate_provider_dependencies
 from dataframeit.llm import (
     LLMConfig,
     SearchConfig,
@@ -21,6 +25,7 @@ from dataframeit.llm import (
     chat_model,
     forces_tool_choice,
     marks_prompt_cache,
+    native_structured_output,
     prompt_content,
 )
 
@@ -174,6 +179,12 @@ CASOS = [pytest.param(*caso, True, id=f"forca-{caso[0]}-{caso[1]}") for caso in 
     for caso in NAO_FORCA
 ]
 DERIVADOS_DO_CHAT_ANTHROPIC = {"anthropic_bedrock", "bedrock_mantle_anthropic"}
+# Nos derivados do ChatAnthropic, a saída nativa depende do perfil do
+# langchain-aws, que não tem o Mythos 5.1 nem o ARN.
+SEM_PERFIL_NO_LANGCHAIN_AWS = {
+    "anthropic.claude-mythos-5-1",
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/xyz",
+}
 
 
 @pytest.mark.parametrize(("provider", "model", "model_kwargs", "forca"), CASOS)
@@ -220,12 +231,13 @@ def test_saida_nativa_so_nos_derivados_do_chat_anthropic(
     config = _config(provider, model, model_kwargs)
     corpo = _corpo(monkeypatch, build_structured_llm(Resposta, config), "oi")
 
-    if provider in DERIVADOS_DO_CHAT_ANTHROPIC:
+    if provider in DERIVADOS_DO_CHAT_ANTHROPIC and model not in SEM_PERFIL_NO_LANGCHAIN_AWS:
         assert corpo["output_config"]["format"]["type"] == "json_schema"
         assert "tools" not in corpo
         assert "tool_choice" not in corpo
     else:
-        # O Converse e o Vertex respondem pela ferramenta, forçada ou não.
+        # O Converse, o Vertex e o modelo do Bedrock sem a saída estruturada
+        # no perfil respondem pela ferramenta, forçada ou não.
         assert _ferramentas(corpo) == ["Resposta"]
         assert (_escolha(corpo) is not None) is forca
 
@@ -249,6 +261,59 @@ def test_sem_o_langchain_anthropic_vale_o_perfil_da_integracao(monkeypatch):
     # Sem perfil no langchain-aws nem o langchain-anthropic para conferir, o
     # Mythos 5.1 fica sem a ferramenta forçada.
     assert not forces_tool_choice(_config("bedrock_converse", "global.anthropic.claude-mythos-5-1"))
+
+
+@pytest.mark.parametrize(
+    "model", ["anthropic.claude-3-5-sonnet-20240620-v1:0", "us.anthropic.claude-sonnet-4-5-v1:0"]
+)
+def test_modelo_do_bedrock_sem_saida_estruturada_responde_pela_ferramenta(monkeypatch, model):
+    """O Bedrock ainda serve modelos que recusariam o output_config.format."""
+    corpo = _corpo(
+        monkeypatch, build_structured_llm(Resposta, _config("anthropic_bedrock", model)), "oi"
+    )
+
+    assert "output_config" not in corpo
+    assert _ferramentas(corpo) == ["Resposta"]
+
+
+def test_sem_o_perfil_do_langchain_aws_a_resposta_vem_pela_ferramenta(monkeypatch):
+    from langchain_aws.chat_models import anthropic as modulo  # noqa: PLC0415
+
+    llm = chat_model(_config("anthropic_bedrock", "global.anthropic.claude-sonnet-5"))
+    monkeypatch.delattr(modulo, "_get_default_model_profile")
+
+    assert native_structured_output(Resposta, llm) is False
+
+
+@pytest.mark.parametrize(
+    "provider", ["anthropic_bedrock", "bedrock_mantle_anthropic", "google_anthropic_vertex"]
+)
+def test_dependencias_do_provider_sao_reconhecidas(provider):
+    validate_provider_dependencies(provider)
+
+
+def test_dataframeit_com_o_claude_no_bedrock(monkeypatch):
+    """A execução inteira, da validação do provider à resposta nativa."""
+    corpos = []
+
+    def generate(self, messages, *args, **kwargs):
+        corpos.append(self._get_request_payload(messages, **kwargs))
+        mensagem = AIMessage(content='{"campo": "x"}')
+        return ChatResult(generations=[ChatGeneration(message=mensagem)])
+
+    monkeypatch.setattr(ChatAnthropic, "_generate", generate)
+    resultado = dataframeit(
+        ["a", "b"],
+        Resposta,
+        TEMPLATE,
+        provider="anthropic_bedrock",
+        model="global.anthropic.claude-sonnet-5",
+        model_kwargs={"region_name": "sa-east-1"},
+    )
+
+    assert list(resultado["campo"]) == ["x", "x"]
+    assert corpos[0]["output_config"]["format"]["type"] == "json_schema"
+    assert corpos[0]["messages"][0]["content"][0]["cache_control"] == MARCA
 
 
 def test_modelo_que_nao_e_o_claude_segue_o_padrao_da_integracao(monkeypatch):

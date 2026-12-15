@@ -81,8 +81,8 @@ O Claude chega também por outros providers, e a regra vale pela classe do model
 
 | `provider` | Classe | Modelo reconhecido | Saída nativa | Cache da parte fixa |
 |---|---|---|---|---|
-| `anthropic` | `ChatAnthropic` | Qualquer nome | Sim | Sim |
-| `anthropic_bedrock`, `bedrock_mantle_anthropic` | `ChatAnthropicBedrock`, `ChatAnthropicMantle` (derivam do `ChatAnthropic`) | Qualquer nome, sem o prefixo do Bedrock | Sim | Sim |
+| `anthropic` | `ChatAnthropic` | Qualquer nome, como veio | Sim | Sim |
+| `anthropic_bedrock`, `bedrock_mantle_anthropic` | `ChatAnthropicBedrock`, `ChatAnthropicMantle` (derivam do `ChatAnthropic`) | Qualquer nome, sem o prefixo e a versão do Bedrock | Com `structured_output` no perfil que o langchain-aws tem para o ID (`_native_output_supported`) | Sim |
 | `google_anthropic_vertex` | `ChatAnthropicVertex` | Qualquer nome, sem a data depois de `@` | Não | Sim |
 | `bedrock_converse`, `bedrock` | `ChatBedrockConverse`, `ChatBedrock` | ID com `anthropic.claude-`, ou o `base_model_id` do perfil de inferência de aplicação | Não | Não |
 
@@ -96,7 +96,7 @@ Estado-alvo:
 
 | Schema | Modelo | `thinking` ou esforço em `model_kwargs` | Chamada direta | Agente de busca |
 |---|---|---|---|---|
-| Cabe na saída nativa, em classe que deriva do `ChatAnthropic` | Qualquer | Qualquer | Saída nativa | Saída nativa (`ProviderStrategy`) |
+| Cabe na saída nativa, em classe que deriva do `ChatAnthropic` e com o modelo que a aceita (ver a tabela de providers) | Qualquer | Qualquer | Saída nativa | Saída nativa (`ProviderStrategy`) |
 | Fora da saída nativa | Nome sem perfil na integração nem no langchain-anthropic (deployment do Foundry com nome próprio, ARN do Bedrock, modelo novo) | Qualquer | Ferramenta sem forçar | Chamada final |
 | Fora da saída nativa | Fable 5.1 e 5.2, Mythos 5.1 e 5.2, Opus 5.5, Sonnet 5.5 | Qualquer | Ferramenta sem forçar | Chamada final |
 | Fora da saída nativa | Os demais | `thinking` `enabled` ou `adaptive` (no `thinking` do `ChatAnthropic`, em `additional_model_request_fields` no Converse ou em `model_kwargs` no Vertex e no `bedrock`) | Ferramenta sem forçar | Chamada final |
@@ -125,7 +125,7 @@ Limites conhecidos:
 - O Haiku 5.5 e o Mythos 5 não têm níveis de esforço (`reasoning_effort_levels`) no perfil do langchain-anthropic 1.9.1, e com esforço a integração não liga o thinking: a ferramenta continua forçada.
 - O Claude pelo Bedrock e pelo Vertex AI foi conferido só sem rede, com o corpo que o langchain-aws 1.10.3 e o langchain-google-vertexai 3.3.0 montam. Que a saída nativa e o cache por marcador valem no `bedrock-runtime` e no Mantle vem da documentação da Anthropic (páginas do Claude no Amazon Bedrock e de structured outputs), sem chamada real.
 - O `bedrock_converse` e o `google_anthropic_vertex` respondem por tool calling também quando o schema cabe na saída nativa. O Converse tem saída nativa (`outputConfig`, `method="json_schema"`), mas manda o schema sem tirar as restrições de valor que a API não aceita, como `ge` e `max_length`; o `ChatAnthropicVertex` não tem o método. O Converse também não leva o cache da parte fixa: ele descarta o `cache_control`, e o dataframeit não manda o `cachePoint` do Converse.
-- O ARN de um perfil de inferência no `anthropic_bedrock` e no `bedrock_mantle_anthropic` não diz qual é o modelo, e a ferramenta não é forçada. No `bedrock_converse` e no `bedrock`, o `base_model_id` informa o modelo; sem ele, o ARN não é reconhecido como Claude e vale o padrão da integração.
+- O ARN de um perfil de inferência no `anthropic_bedrock` e no `bedrock_mantle_anthropic` não diz qual é o modelo: a resposta vem pela ferramenta, sem forçar. O modelo que o perfil do langchain-aws não lista, como o Mythos 5.1 no Mantle, também fica sem a saída nativa. No `bedrock_converse` e no `bedrock`, o `base_model_id` informa o modelo; sem ele, o ARN não é reconhecido como Claude e vale o padrão da integração.
 - O provider `azure_ai` do `init_chat_model` (langchain-azure-ai) vai pela API compatível com a da OpenAI do Foundry, e não pela Messages API; a classe do langchain-azure-ai para o Claude (`AzureAIAnthropicChatModel`) não tem provider no `init_chat_model`.
 
 ## Exemplos

@@ -246,7 +246,7 @@ Claude is also served through AWS and Google Cloud, and structured output follow
 
 | `provider` | Integration | Native output | Forced tool | Cache of the prompt's fixed part |
 |---|---|---|---|---|
-| `anthropic_bedrock` (`bedrock-runtime`) and `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` and `ChatAnthropicMantle`, from `langchain-aws[anthropic]` | Yes, when the schema fits | By the rules above | Yes |
+| `anthropic_bedrock` (`bedrock-runtime`) and `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` and `ChatAnthropicMantle`, from `langchain-aws[anthropic]` | Yes, when the schema fits and the model has structured output in the `langchain-aws` profile | By the rules above | Yes |
 | `bedrock_converse` and `bedrock` | `ChatBedrockConverse` and `ChatBedrock`, from `langchain-aws` | No: the answer comes through tool calling | By the rules above | No |
 | `google_anthropic_vertex` | `ChatAnthropicVertex`, from `langchain-google-vertexai` | No: the answer comes through tool calling | By the rules above | Yes |
 

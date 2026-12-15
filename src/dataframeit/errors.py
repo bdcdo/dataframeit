@@ -550,6 +550,16 @@ _BEDROCK_BASE = {
     ),
 }
 
+_VERTEX_BASE = {
+    "package": "langchain_google_vertexai",
+    "install": "langchain-google-vertexai",
+    "env_var": None,
+    "auth_hint": (
+        "gcloud auth application-default login\n"
+        "OU exporte GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json"
+    ),
+}
+
 # Providers cuja heurística simples (langchain_{provider} + {PROVIDER}_API_KEY) não bate com a realidade.
 # env_var=None indica auth por SDK (ADC, AWS creds), não por API key.
 _PROVIDER_OVERRIDES = {
@@ -579,18 +589,25 @@ _PROVIDER_OVERRIDES = {
         "auth_hint": "agy login",
         "uses_langchain": False,
     },
-    "google_vertexai": {
-        "package": "langchain_google_vertexai",
-        "install": "langchain-google-vertexai",
-        "env_var": None,
-        "name": "Google Vertex AI",
-        "auth_hint": (
-            "gcloud auth application-default login\n"
-            "OU exporte GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json"
-        ),
+    "google_vertexai": {**_VERTEX_BASE, "name": "Google Vertex AI"},
+    "google_anthropic_vertex": {
+        **_VERTEX_BASE,
+        "install": "langchain-google-vertexai[anthropic]",
+        "name": "Claude no Google Vertex AI",
     },
     "bedrock": {**_BEDROCK_BASE, "name": "AWS Bedrock"},
     "bedrock_converse": {**_BEDROCK_BASE, "name": "AWS Bedrock (Converse)"},
+    # Os derivados do ChatAnthropic, no extra anthropic do langchain-aws.
+    "anthropic_bedrock": {
+        **_BEDROCK_BASE,
+        "install": "langchain-aws[anthropic]",
+        "name": "Claude no AWS Bedrock",
+    },
+    "bedrock_mantle_anthropic": {
+        **_BEDROCK_BASE,
+        "install": "langchain-aws[anthropic]",
+        "name": "Claude no AWS Bedrock (Mantle)",
+    },
     "mistralai": {
         "package": "langchain_mistralai",
         "install": "langchain-mistralai",
