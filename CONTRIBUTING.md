@@ -67,6 +67,8 @@ As regras de versionamento, de `CHANGELOG.md` e de escrita de documentação est
 
 Os workflows de `.github/workflows/` fixam cada action pelo SHA do commit, com a versão em comentário (`uses: dono/action@<sha> # v1.2.3`), e o `actions/checkout` leva `persist-credentials: false`. O passo `zizmor` do job `quality`, em `tests.yml`, reprova a action referida por tag ou branch no lugar do SHA, o `actions/checkout` sem a chave `persist-credentials` e a permissão de escrita no nível do workflow. O `zizmor --offline` não confere o comentário de versão e aceita `persist-credentials: true`, e essas duas partes da convenção ficam a cargo da revisão do PR. O mesmo comando do passo roda na máquina local.
 
+Código, teste ou guia que depende de um campo ou função de uma integração (por exemplo, o `client` do `ChatAnthropic`) é conferido também no piso do `pyproject.toml` antes do push, porque o job `lowest-direct` instala o piso: `uv run --no-sync --with "langchain-anthropic==<piso>" pytest <arquivo de teste>` roda em segundos sobre o ambiente do projeto, sem mexer no `.venv`. Se o piso não tem o recurso, o PR sobe o piso e roda `uv lock`.
+
 A documentação tem duas árvores com o mesmo conteúdo: `docs/` em português, que é o idioma padrão do site, e `docs/en/` em inglês. Uma mudança numa página vale para as duas.
 
 ## Áreas
