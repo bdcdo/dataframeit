@@ -369,6 +369,10 @@ def forces_tool_choice(config: LLMConfig) -> bool:
 
     - no modelo que recusa a ferramenta forçada com erro 400, da lista
       ``_ANTHROPIC_NO_FORCED_TOOL`` ou da que o langchain-anthropic mantém;
+    - no nome de modelo que o langchain-anthropic não reconhece, sem perfil na
+      integração: o nome de um deployment do Microsoft Foundry, que não precisa
+      ser o ID do modelo, ou um modelo lançado depois da versão instalada. Sem
+      saber o modelo, não forçar é o que todo modelo aceita;
     - quando a chamada pede raciocínio: ``thinking`` ligado, ou
       ``reasoning_effort`` (``effort``) sem ``thinking``, com que o
       langchain-anthropic liga o thinking adaptive no corpo da chamada dos
@@ -387,6 +391,8 @@ def _forces_tool_choice(llm: BaseChatModel, provider: str) -> bool:
     if provider != "anthropic":
         return True
     model = getattr(llm, "model", "")
+    if not getattr(llm, "profile", None):
+        return False
     if model.startswith(_ANTHROPIC_NO_FORCED_TOOL) or _integration_refuses_forced_tool(model):
         return False
     return not _requests_thinking(llm)

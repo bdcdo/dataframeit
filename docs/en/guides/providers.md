@@ -205,7 +205,40 @@ In direct calls and in the search agent, the answer comes through Anthropic's na
 
 With native output, an answer the Pydantic model rejects goes back to the model with the correction request. In the search agent, the correction happens within the same run, without repeating the searches, and after `max_retries` rejected answers the row ends with `ProviderOutputError`, without another attempt.
 
-With tool calling, the answer tool is forced only when the model accepts it and the call does not ask for reasoning. Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.1 and 5.2 do not accept forcing the tool. With `thinking` set to `enabled` in `model_kwargs`, the API rejects the forced tool; with adaptive thinking, set explicitly or turned on by `reasoning_effort` (or `effort`) without `thinking` on the models that have the `xhigh` effort (Opus 4.7 onward, Sonnet 5, Fable 5), the forced answer would come without reasoning. In these cases the answer tool is offered without being forced, and an answer that comes without it goes back to the model with the correction request. In the search agent, the agent only searches, and the answer comes from a final call that carries the searches in its context; the correction repeats only that call, without redoing the searches. The row's attempts, of the agent and of the final call, count toward the `max_retries` limit, and the row's usage, trace, and `search_count` add up the calls.
+With tool calling, the answer tool is forced only when the model accepts it and the call does not ask for reasoning. Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.1 and 5.2 do not accept forcing the tool, and a model name that langchain-anthropic does not recognize, such as a custom-named Foundry deployment, does not force it either. With `thinking` set to `enabled` in `model_kwargs`, the API rejects the forced tool; with adaptive thinking, set explicitly or turned on by `reasoning_effort` (or `effort`) without `thinking` on the models that have the `xhigh` effort (Opus 4.7 onward, Sonnet 5, Fable 5), the forced answer would come without reasoning. In these cases the answer tool is offered without being forced, and an answer that comes without it goes back to the model with the correction request. In the search agent, the agent only searches, and the answer comes from a final call that carries the searches in its context; the correction repeats only that call, without redoing the searches. The row's attempts, of the agent and of the final call, count toward the `max_retries` limit, and the row's usage, trace, and `search_count` add up the calls.
+
+### Claude on Microsoft Foundry (Azure)
+
+Microsoft Foundry serves Claude through Anthropic's Messages API. Use `provider='anthropic'` with the `AnthropicFoundry` client, from the Anthropic SDK that the `anthropic` extra installs, in `model_kwargs`. The `model` is the deployment name.
+
+```python
+from anthropic import AnthropicFoundry
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider  # pip install azure-identity
+
+token = get_bearer_token_provider(DefaultAzureCredential(), 'https://ai.azure.com/.default')
+
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='anthropic',
+    model='claude-opus-5-5',  # deployment name
+    model_kwargs={
+        'client': AnthropicFoundry(
+            resource='<your-resource>',
+            azure_ad_token_provider=token,
+            timeout=600,
+        ),
+    },
+)
+```
+
+With an API key, replace `azure_ad_token_provider` with `api_key` (or export `ANTHROPIC_FOUNDRY_API_KEY`). Mythos models accept only the Entra ID token.
+
+- `resource` builds the endpoint `https://<your-resource>.services.ai.azure.com/anthropic/`; for another endpoint, pass `base_url` instead.
+- Pass `timeout` to the client. Without it, the SDK refuses a non-streaming call when the model's `max_tokens` is high, with the error "Streaming is required for operations that may take longer than 10 minutes".
+- Use the client, not `base_url` with `api_key` directly in `model_kwargs`: only `AnthropicFoundry` sends the key in the `x-api-key` header that Foundry authenticates it with; `ChatAnthropic` would send it as `Authorization: Bearer`.
+- Name the deployment after the model ID, which is the name the portal suggests. With another name, langchain-anthropic does not recognize the model: the default `max_tokens` drops to 4096 (pass `max_tokens` in `model_kwargs`), `reasoning_effort` does not turn thinking on, and, when the schema does not fit native output, the answer tool is offered without being forced, because dataframeit does not know whether the model accepts it.
+
+Structured output follows the rules in the section above: Foundry accepts Claude's native output (`output_config.format`).
 
 ## Groq
 
@@ -278,7 +311,7 @@ result = dataframeit(
 
 ## Brazilian region (São Paulo)
 
-The providers above use global public endpoints. To serve from Brazil, for latency, data residency or regulatory reasons, use one of the three options below. In all of them, `dataframeit` forwards `model_kwargs` straight to LangChain.
+The providers above use global public endpoints. To serve from Brazil, for latency, data residency or regulatory reasons, use one of the three options below. In all of them, `dataframeit` forwards `model_kwargs` straight to LangChain. Claude on Azure is in [Claude on Microsoft Foundry](#claude-on-microsoft-foundry-azure).
 
 ### Vertex AI (Gemini in `southamerica-east1`)
 
