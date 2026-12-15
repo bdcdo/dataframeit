@@ -134,7 +134,7 @@ Limites conhecidos:
 
 ### Azure (exceto o Claude)
 
-O Azure serve os modelos da OpenAI e os outros modelos do Microsoft Foundry por três caminhos, todos pelas integrações da OpenAI do LangChain: `provider="azure_openai"` (o `AzureChatOpenAI` do langchain-openai), `provider="openai"` com a `base_url` do endpoint v1 do recurso e `provider="azure_ai"` (o `AzureAIOpenAIApiChatModel` do langchain-azure-ai, um `ChatOpenAI` no mesmo endpoint v1). O `dataframeit` repassa o `model_kwargs` ao `init_chat_model`, e o código próprio da Azure é só `_with_azure_deployment_as_model`, em `llm.py`, e, em `errors.py`, as entradas `azure_openai` e `azure_ai` de `_PROVIDER_OVERRIDES` e as caixas do Azure (`_azure_path`, que reconhece o endpoint v1 pelo host do pedido). O Claude no Foundry vai pela Messages API e está na seção acima.
+O Azure serve os modelos da OpenAI e os outros modelos do Microsoft Foundry por três caminhos, todos pelas integrações da OpenAI do LangChain: `provider="azure_openai"` (o `AzureChatOpenAI` do langchain-openai), `provider="openai"` com a `base_url` do endpoint v1 do recurso e `provider="azure_ai"` (o `AzureAIOpenAIApiChatModel` do langchain-azure-ai, um `ChatOpenAI` no mesmo endpoint v1). O `dataframeit` repassa o `model_kwargs` ao `init_chat_model`, e o código próprio da Azure é só `_with_azure_deployment_as_model`, em `llm.py`, e, em `errors.py`, as entradas `azure_openai` e `azure_ai` de `_PROVIDER_OVERRIDES` e as caixas do Azure (`_azure_path`, que reconhece o endpoint v1 pelo host do pedido, e `_AZURE_PERMISSION`). O Claude no Foundry vai pela Messages API e está na seção acima.
 
 Estado-alvo:
 
@@ -174,6 +174,28 @@ Limites conhecidos:
 - O langchain-azure-ai não está nos extras, e o teste do `azure_ai` é pulado no CI. O caminho com credencial do Entra ID, com `project_endpoint` (que precisa do `azure-ai-projects`) ou com `api_version`, em que a integração monta os próprios clientes, ignora o `http_client` e liga a Responses API por padrão, não tem teste.
 - O `azure_ai` é um `ChatOpenAI`: sem `credential` nem `api_key`, lê a `OPENAI_API_KEY` e a manda ao endpoint do Azure, que responde 401. A mensagem de autenticação avisa.
 - As causas que as caixas do 401, do 403 e do 404 do Azure apontam vêm da [solução de problemas do Entra ID no Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/managed-identity) e da mensagem que o Azure devolve no bloqueio pelas regras de rede ("Access denied due to Virtual Network/Firewall rules"). O papel nomeado é o do Azure OpenAI (Cognitive Services OpenAI User); o recurso do Foundry pode pedir outro para os modelos de fora da OpenAI. O endpoint v1 é reconhecido pelo host do pedido (`*.openai.azure.com`, `*.services.ai.azure.com`, `*.cognitiveservices.azure.com`, `*.cognitive.microsoft.com`), só na nuvem comercial: o erro que não traz o pedido, como o da chave ausente ou o da credencial do Entra ID que não obteve o token, e o das nuvens soberanas saem nas caixas da OpenAI.
+
+### Mensagens de erro
+
+As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado; o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete.
+
+Estado-alvo:
+
+- Toda caixa sai de `_framed_box(title, rows)`, que limpa cada linha (`_box_text`) e quebra a que não cabe, com o recuo dela. O código não tem borda desenhada à mão nem largura fixa em f-string.
+- O que muda de um provider para outro fica nos dados de `_PROVIDER_OVERRIDES`: o nome, o pacote, a variável da chave, a dica de autenticação por SDK (`auth_hint`) e a caixa do 403 (`permission`, um `_Permission` com o título, as causas e os passos). Os providers que decidem o acesso pela IAM da nuvem (os do Bedrock e os do Vertex AI) apontam a permissão da identidade e a liberação do modelo, e não o plano. O Azure tem o 403 em `_AZURE_PERMISSION` e as caixas do 401 e do 404 em funções, porque o endpoint v1 não é um provider de `_PROVIDER_OVERRIDES`: ele vai pelo `openai` e é reconhecido pelo host do pedido.
+- O `export` e o comando do PowerShell da chave saem de `_key_env_rows`, e o `dataframeit(..., api_key=...)` de `_API_KEY_ARGUMENT`.
+
+Definição de pronto:
+
+- [x] Nenhuma caixa monta a moldura fora de `_framed_box`.
+- [x] O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` aponta a permissão IAM, com a mensagem do erro, que nomeia a identidade e a ação negadas.
+- [x] O `tests/test_caixas_de_erro.py` percorre todos os providers de `_PROVIDER_OVERRIDES`, um nome desconhecido comprido e um com quebra de linha, cada categoria (401, 403, 404, 429, 504, conexão, genérica, cota, busca) e mensagens com CJK, acento decomposto e 500 caracteres, e confere 80 colunas exibidas em toda linha. Caixa nova entra nessa varredura.
+- [x] O `api_key` repetido nos parâmetros de um `ValidationError` não escolhe a caixa de chave.
+
+Limites conhecidos:
+
+- As causas do 403 vêm da documentação da AWS ([acesso aos modelos do Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html) e [erro do InvokeModel](https://repost.aws/knowledge-center/bedrock-invokemodel-api-error)) e do Google ([erros da API](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/model-reference/api-errors) e [modelos de parceiros](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/partner-models/use-partner-models)), sem chamada real. O Google documenta o modelo de parceiro não ativado só como pré-requisito, sem dizer com que status a chamada falha.
+- O `claude_code`, o `codex` e o `antigravity` não têm caixa de 403 própria e usam a da chave.
 
 ## Exemplos
 
