@@ -162,15 +162,25 @@ def test_403_do_bedrock_aponta_a_iam_e_a_liberacao_do_modelo(provider):
     _assert_moldura_de_80(caixa)
 
 
-class ClientError(Exception):
-    """O nome e o texto do erro do botocore, que não tem status estruturado."""
+@pytest.mark.parametrize(
+    "texto",
+    [
+        (
+            "An error occurred (ExpiredTokenException) when calling the Converse operation: "
+            "The security token included in the request is expired"
+        ),
+        "The request signature we calculated does not match the signature you provided.",
+    ],
+)
+@pytest.mark.parametrize("provider", ["bedrock_converse", "anthropic_bedrock"])
+def test_403_de_credencial_da_aws_aponta_as_credenciais(provider, texto):
+    """O token vencido e a chave secreta errada vêm como 403, mas não são da IAM."""
+    caixa = get_friendly_error_message(_ErroHttp(403, texto), provider)
 
-
-@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
-def test_access_denied_do_boto_sem_status_usa_a_caixa_da_aws(provider):
-    caixa = get_friendly_error_message(ClientError(_NEGADO_NA_AWS), provider)
-
-    assert "A AWS recusou o acesso ao modelo" in caixa
+    assert "Credenciais não configuradas" in caixa
+    assert "aws configure" in caixa
+    assert "política IAM" not in caixa
+    _assert_moldura_de_80(caixa)
 
 
 @pytest.mark.parametrize("provider", ["google_vertexai", "google_anthropic_vertex"])
