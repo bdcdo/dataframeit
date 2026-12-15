@@ -25,6 +25,7 @@ from .errors import (
     dump_response,
     get_friendly_error_message,
     retry_with_backoff,
+    shown_error_text,
     validation_error_summary,
 )
 
@@ -88,7 +89,8 @@ def building(what: str, provider: str) -> Generator[None, None, None]:
     except Exception as error:
         msg = (
             f"A montagem {what} falhou, e a mesma configuração falharia em toda linha. "
-            f"{type(error).__name__}: {error}\n{get_friendly_error_message(error, provider)}"
+            f"{type(error).__name__}: {shown_error_text(error)}\n"
+            f"{get_friendly_error_message(error, provider)}"
         )
         raise ProviderBuildError(msg) from error
 

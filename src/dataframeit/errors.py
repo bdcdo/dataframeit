@@ -509,17 +509,18 @@ def _unhashable_dump_message(response: BaseModel, error: Exception) -> str:
 MAX_REJECTED_RULES = 20
 
 
-def validation_error_summary(error: ValidationError) -> str:
+def validation_error_summary(error: ValidationError, whole: str = "(resposta inteira)") -> str:
     """Caminho e regra de cada erro de validação, sem o valor recusado (`input`).
 
     A mensagem vai para `_error_details`, e o valor recusado levaria dado da
     linha para a coluna. O caminho e a regra ainda trazem texto da resposta
     quando o Pydantic o põe ali: chave de dict, tag de união discriminada,
     mensagem de validador próprio. Por isso a classificação das exceções que
-    carregam este resumo decide pela classe, e não pelo texto.
+    carregam este resumo decide pela classe, e não pelo texto. `whole` nomeia
+    o erro sem caminho, do validador do modelo inteiro.
     """
     rules = [
-        f"{'.'.join(str(part) for part in item['loc']) or '(resposta inteira)'}: {item['msg']}"
+        f"{'.'.join(str(part) for part in item['loc']) or whole}: {item['msg']}"
         for item in error.errors()[:MAX_REJECTED_RULES]
     ]
     return f"{error.error_count()} erro(s): {'; '.join(rules)}"
@@ -963,6 +964,18 @@ def _error_text(error: Exception) -> str:
     return str(error)
 
 
+def shown_error_text(error: Exception) -> str:
+    """Texto da exceção que o usuário vê, sem os valores recebidos pelo ``ValidationError``.
+
+    O ``ValidationError`` repete em ``input_value`` os parâmetros recebidos, e
+    no que vem ao criar o modelo LangChain eles incluem o ``api_key``. O erro do
+    validador do modelo inteiro sai com o nome do modelo validado.
+    """
+    if isinstance(error, ValidationError):
+        return validation_error_summary(error, whole=error.title)
+    return str(error)
+
+
 # Padrões do texto que decidem a caixa de autenticação do Tavily e do Exa.
 _SEARCH_AUTH_PATTERNS = {
     "tavily": ("apikey", "api_key", "missing", "invalid"),
@@ -1292,7 +1305,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
         [
             f"Tipo: {type(error).__name__}",
             "",
-            *_detail_rows(str(error)),
+            *_detail_rows(shown_error_text(error)),
             "",
             "Se este erro persistir, você pode:",
             "1. Verificar se suas credenciais estão corretas",
@@ -1396,7 +1409,7 @@ def _env_rows(assignment: str) -> list[str]:
 def _provider_box(title: str, provider_name: str, error: Exception, rows: Iterable[str]) -> str:
     """Caixa com o provider e a mensagem do erro antes das linhas."""
     return _framed_box(
-        title, [f"Provider: {provider_name}", "", *_detail_rows(str(error)), "", *rows]
+        title, [f"Provider: {provider_name}", "", *_detail_rows(shown_error_text(error)), "", *rows]
     )
 
 

@@ -351,9 +351,12 @@ def test_azure_sem_endpoint_para_na_primeira_linha_e_diz_o_que_configurar(
     [aviso] = [str(a.message) for a in avisos]
     assert aviso.startswith(
         "Execução interrompida: ProviderBuildError: A montagem do modelo falhou, e a mesma "
-        "configuração falharia em toda linha. ValidationError: 1 validation error for "
-        "AzureChatOpenAI"
+        "configuração falharia em toda linha. ValidationError: 1 erro(s): AzureChatOpenAI: "
+        "Value error, Must provide one of the `base_url` or `azure_endpoint` arguments"
     )
+    # O input_value do ValidationError repetiria o api_key passado ao modelo.
+    assert "input_value" not in aviso
+    assert "'k'" not in aviso
     assert "CONFIGURAÇÃO DO AZURE OPENAI INCOMPLETA" in aviso
     assert "'azure_endpoint': 'https://<recurso>.openai.azure.com/'" in aviso
     assert aviso.endswith(
