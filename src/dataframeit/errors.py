@@ -590,9 +590,12 @@ _PROVIDER_OVERRIDES = {
         "uses_langchain": False,
     },
     "google_vertexai": {**_VERTEX_BASE, "name": "Google Vertex AI"},
+    # O Claude no Vertex AI e no Bedrock: `requires` lista os módulos que o
+    # extra anthropic da integração traz além do pacote.
     "google_anthropic_vertex": {
         **_VERTEX_BASE,
         "install": "langchain-google-vertexai[anthropic]",
+        "requires": ("anthropic",),
         "name": "Claude no Google Vertex AI",
     },
     "bedrock": {**_BEDROCK_BASE, "name": "AWS Bedrock"},
@@ -601,11 +604,13 @@ _PROVIDER_OVERRIDES = {
     "anthropic_bedrock": {
         **_BEDROCK_BASE,
         "install": "langchain-aws[anthropic]",
+        "requires": ("langchain_anthropic",),
         "name": "Claude no AWS Bedrock",
     },
     "bedrock_mantle_anthropic": {
         **_BEDROCK_BASE,
         "install": "langchain-aws[anthropic]",
+        "requires": ("langchain_anthropic",),
         "name": "Claude no AWS Bedrock (Mantle)",
     },
     "mistralai": {
@@ -805,22 +810,22 @@ def validate_provider_dependencies(provider: str | None) -> None:
 
     # Validar provider específico (inferir dinamicamente)
     if bool(provider):
-        package = provider_data["package"]
         install = provider_data["install"]
         name = provider_data["name"]
-        try:
-            importlib.import_module(package)
-        except ImportError as err:
-            # O extra all só traz os providers que têm extra próprio; para os
-            # demais, como mistralai e cohere, sugeri-lo não resolveria.
-            alternative = (
-                "dataframeit[all]"
-                if _normalize_distribution_name(install) in _all_extra_packages()
-                else None
-            )
-            raise ImportError(
-                _get_missing_package_message(package, install, name, alternative)
-            ) from err
+        for package in (provider_data["package"], *provider_data.get("requires", ())):
+            try:
+                importlib.import_module(package)
+            except ImportError as err:
+                # O extra all só traz os providers que têm extra próprio; para os
+                # demais, como mistralai e cohere, sugeri-lo não resolveria.
+                alternative = (
+                    "dataframeit[all]"
+                    if _normalize_distribution_name(install) in _all_extra_packages()
+                    else None
+                )
+                raise ImportError(
+                    _get_missing_package_message(package, install, name, alternative)
+                ) from err
 
 
 def validate_search_dependencies(search_provider: str = "tavily") -> None:

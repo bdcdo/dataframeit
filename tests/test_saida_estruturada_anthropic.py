@@ -27,6 +27,7 @@ from dataframeit.llm import (
     call_langchain,
     chat_model,
     forces_tool_choice,
+    marks_prompt_cache,
     native_structured_output,
     prompt_content,
 )
@@ -621,6 +622,20 @@ def test_agente_nunca_forca_a_ferramenta(monkeypatch, busca, model, model_kwargs
     assert built.final_answer is not None
     # Sem a ferramenta da resposta, o esquema vai no system prompt, para guiar as buscas.
     assert '"contagem"' in payload["system"]
+
+
+@pytest.mark.parametrize(("schema", "nativa"), [(Resposta, True), (ComDict, False)])
+def test_modelo_com_campos_configuraveis_segue_a_regra_do_claude(monkeypatch, schema, nativa):
+    """Com ``configurable_fields``, o init_chat_model devolve um invólucro do ChatAnthropic."""
+    config = _config(model_kwargs={"configurable_fields": ("max_tokens",)})
+    llm = chat_model(config)
+    payload = _corpo_enviado(monkeypatch, build_structured_llm(schema, config), "oi")
+
+    assert type(llm).__name__ == "_ConfigurableModel"
+    assert forces_tool_choice(llm) is False
+    assert marks_prompt_cache(llm) is True
+    assert ("format" in payload.get("output_config", {})) is nativa
+    assert "tool_choice" not in payload
 
 
 def test_regra_da_ferramenta_pela_classe_do_modelo():

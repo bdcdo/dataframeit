@@ -246,9 +246,9 @@ O Claude também chega pela AWS e pelo Google Cloud, e a saída estruturada segu
 
 | `provider` | Integração | Saída nativa | Cache da parte fixa do prompt |
 |---|---|---|---|
-| `anthropic_bedrock` (`bedrock-runtime`) e `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` e `ChatAnthropicMantle`, do `langchain-aws[anthropic]` | Sim, quando o schema cabe e o modelo tem a saída estruturada no perfil do `langchain-aws` Sim |
-| `bedrock_converse` e `bedrock` | `ChatBedrockConverse` e `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling Não |
-| `google_anthropic_vertex` | `ChatAnthropicVertex`, do `langchain-google-vertexai` | Não: a resposta vem por tool calling Sim |
+| `anthropic_bedrock` (`bedrock-runtime`) e `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` e `ChatAnthropicMantle`, do `langchain-aws[anthropic]` | Sim, quando o schema cabe e o modelo tem a saída estruturada no perfil do `langchain-aws` | Sim |
+| `bedrock_converse` e `bedrock` | `ChatBedrockConverse` e `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling | Não |
+| `google_anthropic_vertex` | `ChatAnthropicVertex`, do `langchain-google-vertexai` | Não: a resposta vem por tool calling | Sim |
 
 Fora da saída nativa, a ferramenta da resposta não é forçada, como acima. No `bedrock_converse` e no `bedrock`, o Claude é reconhecido pelo fornecedor do ID (`global.anthropic.claude-opus-5-5`); com um perfil de inferência de aplicação (ARN), passe `provider='anthropic'` em `model_kwargs`, que o `langchain-aws` exige. No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o ARN não tem perfil no `langchain-aws`, e a resposta vem pela ferramenta. O `provider='google_vertexai'` serve só o Gemini.
 

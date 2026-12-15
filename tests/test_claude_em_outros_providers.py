@@ -6,6 +6,7 @@ envio. As integrações vêm do grupo de dependências ``claude-cloud``.
 """
 
 import json
+import sys
 from typing import Any
 
 import pytest
@@ -256,6 +257,24 @@ def test_modelo_do_bedrock_sem_saida_estruturada_responde_pela_ferramenta(monkey
 )
 def test_dependencias_do_provider_sao_reconhecidas(provider):
     validate_provider_dependencies(provider)
+
+
+@pytest.mark.parametrize(
+    ("provider", "modulo"),
+    [
+        ("anthropic_bedrock", "langchain_anthropic"),
+        ("bedrock_mantle_anthropic", "langchain_anthropic"),
+        ("google_anthropic_vertex", "anthropic"),
+    ],
+)
+def test_provider_sem_o_extra_anthropic_e_recusado_antes_da_primeira_linha(
+    monkeypatch, provider, modulo
+):
+    """Com a integração instalada sem o extra anthropic, toda linha falharia."""
+    monkeypatch.setitem(sys.modules, modulo, None)
+
+    with pytest.raises(ImportError, match=r"\[anthropic\]"):
+        validate_provider_dependencies(provider)
 
 
 def test_dataframeit_com_o_claude_no_bedrock(monkeypatch):

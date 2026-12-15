@@ -405,7 +405,7 @@ def forces_tool_choice(llm: BaseChatModel) -> bool:
     que pensam por padrão. A resposta que vem sem a ferramenta volta ao modelo
     com o pedido de correção.
     """
-    return not _is_claude(llm)
+    return not _is_claude(_default_model(llm))
 
 
 # Classes LangChain que chamam a Messages API da Anthropic, em que todo modelo
@@ -423,6 +423,8 @@ _BEDROCK_ANTHROPIC = (
 # Classes do Bedrock que chamam modelos de vários fornecedores.
 _BEDROCK_CONVERSE = ("langchain_aws.chat_models.bedrock_converse", "ChatBedrockConverse")
 _BEDROCK = ("langchain_aws.chat_models.bedrock", "ChatBedrock")
+# Invólucro que o init_chat_model devolve com `configurable_fields`.
+_CONFIGURABLE = ("langchain.chat_models.base", "_ConfigurableModel")
 
 
 def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
@@ -436,6 +438,18 @@ def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
         if isinstance(cls, type) and isinstance(llm, cls):
             return True
     return False
+
+
+def _default_model(llm: BaseChatModel) -> BaseChatModel:
+    """O modelo que ``llm`` chama com a configuração padrão.
+
+    Com ``configurable_fields`` em ``model_kwargs``, o ``init_chat_model``
+    devolve um invólucro que cria o modelo a cada chamada; as decisões olham o
+    da configuração padrão.
+    """
+    if _is_instance(llm, (_CONFIGURABLE,)):
+        return cast("Any", llm)._model()  # noqa: SLF001 (o modelo da configuração padrão)
+    return llm
 
 
 def _is_claude(llm: BaseChatModel) -> bool:
@@ -464,6 +478,7 @@ def _native_output_supported(llm: BaseChatModel) -> bool:
     ``structured_output`` no perfil que o langchain-aws dá ao ID; o ARN não tem
     perfil.
     """
+    llm = _default_model(llm)
     if not _is_instance(llm, (_CHAT_ANTHROPIC,)):
         return False
     if not _is_instance(llm, _BEDROCK_ANTHROPIC):
@@ -478,7 +493,7 @@ def marks_prompt_cache(llm: BaseChatModel) -> bool:
     ChatAnthropic, os derivados dele e o ChatAnthropicVertex mandam no corpo. O
     ChatBedrockConverse o descarta (o Converse marca o cache com ``cachePoint``).
     """
-    return _is_instance(llm, _MESSAGES_API_CLASSES)
+    return _is_instance(_default_model(llm), _MESSAGES_API_CLASSES)
 
 
 # Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:
