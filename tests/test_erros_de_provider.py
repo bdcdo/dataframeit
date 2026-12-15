@@ -672,15 +672,20 @@ def test_sem_metadados_do_pacote_a_dica_do_extra_all_some(monkeypatch):
     assert "dataframeit[all]" not in str(exc_info.value)
 
 
+def _linha_da_caixa(texto):
+    """A linha da moldura de 80 colunas com o texto, depois da margem de dois espaços."""
+    return f"║  {texto:<76}║"
+
+
 def _linha_do_pip(instalar):
     """A linha do comando; o nome com extra vai entre aspas, que o zsh exige."""
     if "[" in instalar:
         instalar = f'"{instalar}"'
-    return f"║      pip install {instalar:<62} ║"
+    return _linha_da_caixa(f"    pip install {instalar}")
 
 
 def _linha_da_biblioteca(pacote, nome):
-    return f"║  A biblioteca '{pacote}' é necessária para usar {nome}.            ║"
+    return _linha_da_caixa(f"A biblioteca '{pacote}' é necessária para usar {nome}.")
 
 
 @pytest.mark.parametrize(
