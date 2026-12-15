@@ -110,7 +110,7 @@ Limites conhecidos:
 
 ### Azure (exceto o Claude)
 
-O Azure serve os modelos da OpenAI e os outros modelos do Microsoft Foundry por três caminhos, todos pelas integrações da OpenAI do LangChain: `provider="azure_openai"` (o `AzureChatOpenAI` do langchain-openai), `provider="openai"` com a `base_url` do endpoint v1 do recurso e `provider="azure_ai"` (o `AzureAIOpenAIApiChatModel` do langchain-azure-ai, um `ChatOpenAI` no mesmo endpoint v1). O `dataframeit` repassa o `model_kwargs` ao `init_chat_model`, e o código próprio da Azure é só `_with_azure_deployment_as_model`, em `llm.py`, e as entradas `azure_openai` e `azure_ai` de `_PROVIDER_OVERRIDES`, em `errors.py`. O Claude no Foundry vai pela Messages API e está na seção acima.
+O Azure serve os modelos da OpenAI e os outros modelos do Microsoft Foundry por três caminhos, todos pelas integrações da OpenAI do LangChain: `provider="azure_openai"` (o `AzureChatOpenAI` do langchain-openai), `provider="openai"` com a `base_url` do endpoint v1 do recurso e `provider="azure_ai"` (o `AzureAIOpenAIApiChatModel` do langchain-azure-ai, um `ChatOpenAI` no mesmo endpoint v1). O `dataframeit` repassa o `model_kwargs` ao `init_chat_model`, e o código próprio da Azure é só `_with_azure_deployment_as_model`, em `llm.py`, e, em `errors.py`, as entradas `azure_openai` e `azure_ai` de `_PROVIDER_OVERRIDES` e as caixas do Azure (`_azure_path`, que reconhece o endpoint v1 pelo host do pedido). O Claude no Foundry vai pela Messages API e está na seção acima.
 
 Estado-alvo:
 
@@ -136,6 +136,7 @@ Definição de pronto:
 - [x] O `azure_ai` com `endpoint` e chave funciona na chamada direta e no agente (teste com `pytest.importorskip`, que roda onde o langchain-azure-ai está instalado: `uv run --no-sync --with langchain-azure-ai pytest tests/test_azure.py`).
 - [x] Nenhum pedido ao Azure leva `prompt_cache_key`.
 - [x] A mensagem do `azure_ai` sem credencial pede o `endpoint` e a `credential`, e a de pacote ausente nomeia o `langchain-azure-ai`.
+- [x] A mensagem de autenticação do `azure_openai` e do endpoint v1 cobre a chave e o token do Entra ID; a de permissão aponta o papel da identidade e as regras de rede; o endpoint e a `api_version` ausentes e o deployment não encontrado têm mensagem própria, que diz o que passar.
 - [x] A assinatura da retomada é a mesma em dois processos com o token do Entra ID em `model_kwargs`, no `azure_openai` e no endpoint v1.
 - [x] Os testes de `tests/test_azure.py` montam os pedidos do SDK da OpenAI sem rede, com o transporte do `http_client` interceptado, e passam no piso do langchain-openai (1.5).
 
@@ -148,7 +149,7 @@ Limites conhecidos:
 - Não há confirmação de que cada modelo do Foundry fora da OpenAI aceita o `response_format` `json_schema` da chamada direta e a ferramenta forçada (`tool_choice` `required`) do agente. O modelo que os recusa falha com erro 400 em toda linha.
 - O langchain-azure-ai não está nos extras, e o teste do `azure_ai` é pulado no CI. O caminho com credencial do Entra ID, com `project_endpoint` (que precisa do `azure-ai-projects`) ou com `api_version`, em que a integração monta os próprios clientes, ignora o `http_client` e liga a Responses API por padrão, não tem teste.
 - O `azure_ai` é um `ChatOpenAI`: sem `credential` nem `api_key`, lê a `OPENAI_API_KEY` e a manda ao endpoint do Azure, que responde 401. A mensagem de autenticação avisa.
-- A mensagem de autenticação do `azure_openai` é a de chave de API (`AZURE_OPENAI_API_KEY`), também para quem usa o Entra ID. O endpoint ausente sai como erro genérico, com o texto do langchain-openai ("Must provide one of the `base_url` or `azure_endpoint` arguments").
+- As causas que as caixas do 401, do 403 e do 404 do Azure apontam vêm da [solução de problemas do Entra ID no Azure OpenAI](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/managed-identity) e da mensagem que o Azure devolve no bloqueio pelas regras de rede ("Access denied due to Virtual Network/Firewall rules"). O papel nomeado é o do Azure OpenAI (Cognitive Services OpenAI User); o recurso do Foundry pode pedir outro para os modelos de fora da OpenAI. O endpoint v1 é reconhecido pelo host do pedido (`*.openai.azure.com`, `*.services.ai.azure.com`, `*.cognitiveservices.azure.com`, `*.cognitive.microsoft.com`), só na nuvem comercial: o erro que não traz o pedido, como o da chave ausente ou o da credencial do Entra ID que não obteve o token, e o das nuvens soberanas saem nas caixas da OpenAI.
 
 ## Exemplos
 
