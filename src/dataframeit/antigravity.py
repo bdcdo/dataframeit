@@ -263,7 +263,6 @@ def antigravity_backend(
             return _attempt(command, stdin, timeout, pydantic_model, usage_total)
 
         def _on_failure(error: Exception, attempts: int) -> None:
-            error.row_usage = usage_total  # ty: ignore[unresolved-attribute]
             _set_failed_usage(error, usage_total, attempts=attempts)
 
         return retry_with_backoff(

@@ -78,6 +78,8 @@ from .llm import (
     SearchConfig,
     SearchGroupConfig,
     _BuildOnce,
+    _clear_failed_usage,
+    _set_failed_usage,
     _take_failed_usage,
     build_structured_llm,
     call_langchain,
@@ -466,8 +468,13 @@ def _invoke_row(  # noqa: PLR0913 (a linha e o que a validação da retomada sab
     O campo `Iterable` ou `Generator` volta do model_dump como iterador, e a
     célula o guardaria no lugar dos itens. A falha vem do modelo e se repete
     a cada resposta com esse campo preenchido, e por isso interrompe a
-    execução, com o uso da resposta já paga na exceção.
+    execução, com o uso da resposta já paga no registro da falha.
+
+    O registro da falha (`_set_failed_usage`) começa vazio em cada linha: o
+    uso que ele guarda é só o da linha atual, mesmo que o SDK reutilize o
+    objeto da exceção numa linha seguinte.
     """
+    _clear_failed_usage()
     if bool(reprocess_on_row) and backend.invoke_partial is not None:
         known = {
             col: None if _is_absent(row[col], nan_is_value=col in nan_columns) else row[col]
@@ -487,7 +494,7 @@ def _invoke_row(  # noqa: PLR0913 (a linha e o que a validação da retomada sab
             "campo de dentro dele que tem a anotação"
         )
         error = ProviderAbortError(msg)
-        error.row_usage = result.get("usage")  # ty: ignore[unresolved-attribute]
+        _set_failed_usage(error, result.get("usage") or {})
         raise error
     return result
 
@@ -4208,20 +4215,18 @@ def _add_usage_stats(token_stats: TokenStats, usage: Usage) -> None:
 def _add_failed_usage(token_stats: TokenStats, error: BaseException) -> int | None:
     """Soma ao resumo o que a linha que falhou já gastou e devolve as tentativas dela.
 
-    O custo vem em `cost_usd` (claude_code), e o uso das chamadas já feitas,
-    em `row_usage` (LangChain sem busca e modo por campo), atributos que o
-    backend põe na exceção. As tentativas são as do laço de
-    retry_with_backoff; a falha levantada fora dele, como a da construção do
-    modelo, devolve None.
+    O uso das chamadas já feitas, o custo (claude_code) e as tentativas chegam
+    no registro da falha, que o backend grava com `_set_failed_usage` para
+    esta exceção. As tentativas são as do laço de retry_with_backoff; a falha
+    levantada fora dele, como a da construção do modelo, devolve None, e a
+    que não tem registro não soma nada.
     """
     failed = _take_failed_usage(error)
-    if failed is not None:
-        _add_usage_stats(token_stats, failed.usage)
-        token_stats["cost_usd"] += failed.cost_usd
-        return failed.attempts
-    _add_usage_stats(token_stats, getattr(error, "row_usage", None) or {})
-    token_stats["cost_usd"] += getattr(error, "cost_usd", None) or 0
-    return None
+    if failed is None:
+        return None
+    _add_usage_stats(token_stats, failed.usage)
+    token_stats["cost_usd"] += failed.cost_usd
+    return failed.attempts
 
 
 def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução inteira)
@@ -4239,8 +4244,8 @@ def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução intei
 
     Quem chama emite o aviso depois de contar a linha: tratado como erro, ele
     sai com a linha já registrada. O custo informado pelo provider e o uso das
-    chamadas que a linha já fez (`row_usage`, do LangChain sem busca e do modo
-    por campo) entram no resumo mesmo com a linha falhando.
+    chamadas que a linha já fez (o registro da falha, `_add_failed_usage`)
+    entram no resumo mesmo com a linha falhando.
     """
     # Antes da mensagem: se o texto da exceção levantar, o registro de reserva
     # assume a linha, e o uso já está no resumo.

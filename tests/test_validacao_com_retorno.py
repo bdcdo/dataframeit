@@ -13,6 +13,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 from pydantic import BaseModel, ValidationError, model_validator
+from typing_extensions import override
 
 from dataframeit import dataframeit
 from dataframeit.errors import (
@@ -90,6 +91,18 @@ def _sucesso(modelo=None, tokens=(20, 7)):
         "raw": _raw("{}", tokens=tokens),
         "parsing_error": None,
     }
+
+
+def _cobra_e_levanta(erro, tokens=(6, 4)):
+    """O structured output que recebe a resposta, cobrada pelo callback, e levanta `erro`."""
+
+    def invoke(_messages, *, config):
+        config["callbacks"][0].on_llm_end(
+            SimpleNamespace(generations=[[SimpleNamespace(message=_raw("texto", tokens))]])
+        )
+        raise erro
+
+    return invoke
 
 
 def _llm_falso(respostas):
@@ -515,9 +528,9 @@ class TestDiagnostico:
 
 
 class TestUsoDaLinhaQueFalha:
-    """As tentativas recusadas são cobradas: o uso delas vai na exceção e entra no resumo."""
+    """As tentativas recusadas são cobradas: o uso delas vai no registro da falha e entra no resumo."""
 
-    def test_excecao_leva_o_uso_das_tentativas_recusadas(self):
+    def test_registro_da_falha_leva_o_uso_das_tentativas_recusadas(self, registro_da_falha):
         with (
             pytest.warns(UserWarning, match="Tentativa"),
             pytest.raises(ProviderRejectedOutputError) as erro,
@@ -526,7 +539,7 @@ class TestUsoDaLinhaQueFalha:
                 [_falha(INVALIDO, tokens=(10, 5)), _falha(INVALIDO, tokens=(11, 6))],
                 max_retries=2,
             )
-        assert erro.value.row_usage == {  # ty: ignore[unresolved-attribute]
+        assert registro_da_falha(erro.value).usage == {
             "input_tokens": 21,
             "cached_input_tokens": 0,
             "output_tokens": 11,
@@ -535,7 +548,9 @@ class TestUsoDaLinhaQueFalha:
         }
 
     @pytest.mark.parametrize("tokens", [(8, 3), None])
-    def test_parser_que_levanta_antes_de_devolver_a_resposta_preserva_uso(self, tokens):
+    def test_parser_que_levanta_antes_de_devolver_a_resposta_preserva_uso(
+        self, tokens, registro_da_falha
+    ):
         llm, structured = _llm_falso([])
 
         def recusar(_messages, *, config):
@@ -549,11 +564,11 @@ class TestUsoDaLinhaQueFalha:
         with llm, pytest.raises(ProviderRejectedOutputError) as erro:
             call_langchain("TEXTO", ComEvidencia, "Leia: {texto}", _config(max_retries=1))
 
-        usage = erro.value.row_usage  # ty: ignore[unresolved-attribute]
+        usage = registro_da_falha(erro.value).usage
         assert usage.get("input_tokens", 0) == (tokens[0] if tokens is not None else 0)
         assert usage.get("total_tokens", 0) == (sum(tokens) if tokens is not None else 0)
 
-    def test_validation_error_sem_resposta_http_usa_callback(self):
+    def test_validation_error_sem_resposta_http_usa_callback(self, registro_da_falha):
         llm, structured = _llm_falso([])
 
         def recusar(_messages, *, config):
@@ -566,9 +581,9 @@ class TestUsoDaLinhaQueFalha:
         with llm, pytest.raises(ProviderRejectedOutputError) as erro:
             call_langchain("TEXTO", ComEvidencia, "Leia: {texto}", _config(max_retries=1))
 
-        assert erro.value.row_usage["total_tokens"] == 8  # ty: ignore[unresolved-attribute]
+        assert registro_da_falha(erro.value).usage["total_tokens"] == 8
 
-    def test_runnable_que_levanta_depois_da_resposta_preserva_uso(self):
+    def test_runnable_que_levanta_depois_da_resposta_preserva_uso(self, registro_da_falha):
         model = FakeMessagesListChatModel(
             responses=[
                 AIMessage(
@@ -591,7 +606,7 @@ class TestUsoDaLinhaQueFalha:
         ):
             call_langchain("TEXTO", ComEvidencia, "Leia: {texto}", _config(max_retries=1))
 
-        assert erro.value.row_usage["total_tokens"] == 11  # ty: ignore[unresolved-attribute]
+        assert registro_da_falha(erro.value).usage["total_tokens"] == 11
 
     @pytest.mark.parametrize("paralelo", [1, 2])
     @pytest.mark.parametrize(
@@ -627,3 +642,68 @@ class TestUsoDaLinhaQueFalha:
 
         assert resultado["_dataframeit_status"].tolist() == [status]
         assert f"Total de tokens: {tokens}\n" in caplog.text
+
+    @pytest.mark.parametrize("paralelo", [1, 2])
+    def test_excecao_reutilizada_fora_do_laco_nao_soma_o_uso_de_novo(self, paralelo, caplog):
+        """O SDK reutiliza o objeto da exceção e o levanta de novo antes da chamada da linha seguinte."""
+        erro = ConnectionError("conexão recusada")
+        llm, structured = _llm_falso([])
+        structured.invoke.side_effect = _cobra_e_levanta(erro)
+
+        def chamar(texto, *args, **kwargs):
+            if texto == "b":
+                raise erro
+            return call_langchain(texto, *args, **kwargs)
+
+        with (
+            llm,
+            patch("dataframeit.core.call_langchain", side_effect=chamar),
+            patch("dataframeit.core.validate_provider_dependencies"),
+            caplog.at_level(logging.INFO, logger="dataframeit.stats"),
+            pytest.warns(UserWarning, match="Falha ao processar linha"),
+        ):
+            resultado = dataframeit(
+                pd.DataFrame({"texto": ["a", "b"]}),
+                questions=ComEvidencia,
+                prompt="Leia: {texto}",
+                provider="google_genai",
+                model="m",
+                max_retries=1,
+                parallel_requests=paralelo,
+            )
+
+        assert resultado["_error_details"].tolist() == [
+            "[Falhou após 1 tentativa(s)] ConnectionError: conexão recusada",
+            "[Falhou sem nova tentativa] ConnectionError: conexão recusada",
+        ]
+        assert "Total de tokens: 10\n" in caplog.text
+
+    def test_excecao_que_recusa_atributo_chega_ao_registro_da_linha(self, caplog):
+        class ErroSemAtributo(Exception):
+            @override
+            def __setattr__(self, nome, valor):
+                msg = f"atributo {nome} recusado"
+                raise AttributeError(msg)
+
+        llm, structured = _llm_falso([])
+        structured.invoke.side_effect = _cobra_e_levanta(ErroSemAtributo("provider caiu"))
+
+        with (
+            llm,
+            patch("dataframeit.core.validate_provider_dependencies"),
+            caplog.at_level(logging.INFO, logger="dataframeit.stats"),
+            pytest.warns(UserWarning, match="Falha ao processar linha"),
+        ):
+            resultado = dataframeit(
+                pd.DataFrame({"texto": ["a"]}),
+                questions=ComEvidencia,
+                prompt="Leia: {texto}",
+                provider="google_genai",
+                model="m",
+                max_retries=1,
+            )
+
+        assert resultado["_error_details"].tolist() == [
+            "[Falhou após 1 tentativa(s)] ErroSemAtributo: provider caiu"
+        ]
+        assert "Total de tokens: 10\n" in caplog.text

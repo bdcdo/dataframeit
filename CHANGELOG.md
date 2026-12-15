@@ -10,6 +10,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 ### Corrigido
 
 - O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia o `max_retries` da execução, com uma tentativa só. (#438)
+- O uso, o custo e as tentativas da linha que falhou chegam ao resumo da execução só pelo registro da falha, e saem os atributos `row_usage` e `cost_usd` que os backends punham na exceção. A exceção que o SDK reutiliza e levanta de novo numa linha seguinte não soma outra vez o uso da linha anterior, e a exceção que recusa atributo novo chega ao `_error_details` no lugar do `AttributeError` do registro. (#PR)
 
 ## [0.14.0] - 2026-12-15
 

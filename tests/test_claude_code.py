@@ -31,7 +31,7 @@ from dataframeit.errors import (
     is_recoverable_error,
     validate_provider_dependencies,
 )
-from dataframeit.llm import LLMConfig
+from dataframeit.llm import LLMConfig, _set_failed_usage
 from dataframeit.utils import parse_json
 
 
@@ -594,7 +594,7 @@ def test_custo_soma_as_tentativas_re_tentadas(sdk_falso):
     assert resultado["usage"]["total_tokens"] == 20
 
 
-def test_linha_que_falha_leva_o_custo_na_excecao(sdk_falso):
+def test_linha_que_falha_leva_o_custo_no_registro_da_falha(sdk_falso, registro_da_falha):
     sdk_falso["mensagens_do_sdk"] = [
         _resultado(
             is_error=True,
@@ -608,9 +608,8 @@ def test_linha_que_falha_leva_o_custo_na_excecao(sdk_falso):
         pytest.raises(ProviderError) as erro,
     ):
         _chamar()
-    # cost_usd é anexado à exceção pelo provider, fora da classe.
-    assert erro.value.cost_usd == pytest.approx(0.5)  # ty: ignore[unresolved-attribute]
-    assert erro.value.row_usage["total_tokens"] == 5  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(erro.value).cost_usd == pytest.approx(0.5)
+    assert registro_da_falha(erro.value).usage["total_tokens"] == 5
 
 
 @pytest.mark.parametrize("parallel_requests", [1, 2])
@@ -619,8 +618,7 @@ def test_resumo_soma_o_custo_das_linhas_e_das_falhas(caplog, parallel_requests):
     def call_claude_code(text, *args, **kwargs):
         if text.endswith("falha"):
             erro = ProviderError("orçamento estourado")
-            # cost_usd é anexado à exceção pelo provider, fora da classe.
-            erro.cost_usd = 0.5  # ty: ignore[unresolved-attribute]
+            _set_failed_usage(erro, {}, 0.5)
             raise erro
         return {
             "data": {"sentimento": "positivo", "confianca": 0.9},
@@ -886,7 +884,7 @@ def test_custo_de_cada_tentativa_recusada_entra_no_total(sdk_falso):
     assert resultado["usage"]["cost_usd"] == pytest.approx(0.6)
 
 
-def test_linha_recusada_pela_api_leva_o_custo_na_excecao(sdk_falso):
+def test_linha_recusada_pela_api_leva_o_custo_no_registro_da_falha(sdk_falso, registro_da_falha):
     sdk_falso["mensagens_do_sdk"] = _erro_da_api(401, "Invalid API key", custo=0.05)
 
     with warnings.catch_warnings():
@@ -894,8 +892,7 @@ def test_linha_recusada_pela_api_leva_o_custo_na_excecao(sdk_falso):
         with pytest.raises(ProviderError) as erro:
             _chamar(_config_com_tentativas(3))
 
-    # cost_usd é anexado à exceção pelo provider, fora da classe.
-    assert erro.value.cost_usd == pytest.approx(0.05)  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(erro.value).cost_usd == pytest.approx(0.05)
 
 
 def test_rate_limit_da_api_reduz_os_workers(sdk_falso, monkeypatch):
@@ -1027,11 +1024,11 @@ def _chamar_pelo_sdk_real(monkeypatch):
     return erro.value, len(transportes)
 
 
-def test_sdk_real_classifica_pelo_resultado_de_erro_e_soma_o_custo(monkeypatch):
+def test_sdk_real_classifica_pelo_resultado_de_erro_e_soma_o_custo(monkeypatch, registro_da_falha):
     """Laço de leitura do SDK instalado sobre um transporte falso, sem processo nem rede."""
     erro, chamadas = _chamar_pelo_sdk_real(monkeypatch)
 
-    assert erro.cost_usd == pytest.approx(0.05 * chamadas)
+    assert registro_da_falha(erro).cost_usd == pytest.approx(0.05 * chamadas)
 
 
 def test_sdk_real_nao_repete_o_401(monkeypatch):
