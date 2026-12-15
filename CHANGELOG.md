@@ -13,8 +13,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` sai numa caixa que aponta a permissão IAM da identidade e a liberação do modelo (as permissões do AWS Marketplace e o formulário de primeiro uso no Bedrock; o papel `roles/aiplatform.user`, a Vertex AI API e o Model Garden no Google Cloud), com a mensagem do erro. A caixa culpava a conta gratuita e o plano. (#436)
-- O `ValidationError` ao criar o modelo, como o do `AzureChatOpenAI` sem endpoint, não sai na caixa de chave inválida por repetir um `api_key` entre os parâmetros recebidos. (#436)
+- O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` sai numa caixa que aponta a permissão IAM da identidade e a liberação do modelo (as permissões do AWS Marketplace e, fora do Mantle, o formulário de primeiro uso no Bedrock; o papel `roles/aiplatform.user`, a Vertex AI API e o Model Garden no Google Cloud), com a mensagem do erro. A caixa culpava a conta gratuita e o plano, e o `AccessDeniedException` do botocore, que o `bedrock` e o `bedrock_converse` repassam sem status, saía na caixa genérica. (#436)
+- O `ValidationError` ao criar o modelo escolhe a caixa pelo caminho e pela regra de cada erro: os parâmetros recebidos que ele repete, como um `api_key`, não levam mais à caixa de chave inválida. (#436)
 - As caixas de pacote ausente e de chave de busca ausente ficam dentro das 80 colunas: a linha do `pip install` e as que levam o nome do pacote ou do serviço saíam desalinhadas. (#436)
 
 ## [0.13.0] - 2026-12-15

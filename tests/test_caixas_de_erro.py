@@ -155,10 +155,22 @@ def test_403_do_bedrock_aponta_a_iam_e_a_liberacao_do_modelo(provider):
     assert "AccessDeniedException" in caixa
     assert "política IAM" in caixa
     assert "aws-marketplace:Subscribe" in caixa
-    assert "First Time Use" in caixa
+    # O endpoint bedrock-mantle dispensa o formulário de primeiro uso.
+    assert ("First Time Use" in caixa) is (provider != "bedrock_mantle_anthropic")
     assert "plano pago" not in caixa
     assert "conta gratuita" not in caixa
     _assert_moldura_de_80(caixa)
+
+
+class ClientError(Exception):
+    """O nome e o texto do erro do botocore, que não tem status estruturado."""
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_access_denied_do_boto_sem_status_usa_a_caixa_da_aws(provider):
+    caixa = get_friendly_error_message(ClientError(_NEGADO_NA_AWS), provider)
+
+    assert "A AWS recusou o acesso ao modelo" in caixa
 
 
 @pytest.mark.parametrize("provider", ["google_vertexai", "google_anthropic_vertex"])
@@ -238,3 +250,17 @@ def test_regra_do_validation_error_que_pede_a_chave_vira_erro_de_chave():
 
     assert "Chave de API inválida ou não configurada" in caixa
     assert 'export GOOGLE_API_KEY="sua-chave-aqui"' in caixa
+
+
+def test_linhas_fixas_do_403_cabem_sem_quebra():
+    """A linha fixa que passasse de 76 colunas seria quebrada e, na quarta linha, cortada."""
+    permissoes = [errors._AZURE_PERMISSION]
+    for dados in errors._PROVIDER_OVERRIDES.values():
+        permissao = dados.get("permission")
+        if isinstance(permissao, errors._Permission):
+            permissoes.append(permissao)
+
+    assert len(permissoes) == 7
+    for permissao in permissoes:
+        for linha in (permissao.title, *permissao.causes, *permissao.fixes):
+            assert _largura_exibida(linha) <= 76, linha

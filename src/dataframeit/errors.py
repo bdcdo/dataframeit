@@ -25,7 +25,7 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Any, NamedTuple, cast, get_args, get_origin
 
 from langchain_core.exceptions import ModelError, ModelRateLimitError
 from pydantic import BaseModel, ValidationError
@@ -536,43 +536,59 @@ NON_RECOVERABLE_ERRORS = (
 _NON_RECOVERABLE_PATTERNS = tuple(pattern.lower() for pattern in NON_RECOVERABLE_ERRORS)
 
 
-# A caixa do 403 dos providers que decidem o acesso pela IAM da nuvem: o título
-# e as linhas que vêm depois do provider e da mensagem do erro. As causas vêm
-# da documentação da AWS ("Access Amazon Bedrock foundation models" e "Resolve
-# InvokeModel API error") e do Google ("API errors" e "Enable partner models").
-_BEDROCK_PERMISSION = (
+class _Permission(NamedTuple):
+    """A caixa do 403 de um provider: o título, as causas e os passos."""
+
+    title: str
+    causes: tuple[str, ...]
+    fixes: tuple[str, ...]
+
+
+# A caixa do 403 dos providers que decidem o acesso pela IAM da nuvem. As causas
+# vêm da documentação da AWS ("Access Amazon Bedrock foundation models" e
+# "Resolve InvokeModel API error") e do Google ("API errors" e "Enable partner
+# models").
+_BEDROCK_PERMISSION = _Permission(
     "ERRO DE PERMISSÃO - A AWS recusou o acesso ao modelo",
     (
-        "POSSÍVEIS CAUSAS:",
         "• A política IAM da identidade não dá a ação que a mensagem nomeia,",
         "  como bedrock:InvokeModel, no modelo ou no perfil de inferência, ou",
         "  uma SCP da organização nega a ação ou a região",
-        "• O modelo não está liberado na conta: a primeira chamada assina o",
-        "  modelo e pede as permissões do AWS Marketplace",
-        "  (aws-marketplace:Subscribe e ViewSubscriptions), e alguns modelos da",
-        "  Anthropic pedem antes o formulário de primeiro uso (First Time Use)",
-        "",
-        "COMO RESOLVER:",
+        "• O modelo não está liberado na conta: a primeira chamada o assina e",
+        "  pede as permissões aws-marketplace:Subscribe, Unsubscribe e",
+        "  ViewSubscriptions, e a conta precisa de um meio de pagamento válido",
+    ),
+    (
         "1. Dê à identidade, na política IAM, a ação e o recurso que a mensagem",
         "   nomeia",
-        "2. Libere o modelo no console do Bedrock com uma identidade que tenha",
-        "   as permissões do AWS Marketplace; a liberação leva alguns minutos",
+        "2. Chame o modelo com uma identidade que tenha as permissões do AWS",
+        "   Marketplace; a assinatura leva alguns minutos para valer",
     ),
 )
 
-_VERTEX_PERMISSION_CAUSES = (
-    "POSSÍVEIS CAUSAS:",
-    "• A identidade (a conta do gcloud ou a service account) não tem no",
-    "  projeto a permissão aiplatform.endpoints.predict, que o papel",
-    "  Vertex AI User (roles/aiplatform.user) dá",
-    "• A Vertex AI API (aiplatform.googleapis.com) não está ativada no projeto",
+# O formulário de primeiro uso dos modelos da Anthropic, que o endpoint
+# bedrock-mantle dispensa.
+_BEDROCK_FIRST_USE_PERMISSION = _BEDROCK_PERMISSION._replace(
+    causes=(
+        *_BEDROCK_PERMISSION.causes,
+        "• Nos modelos da Anthropic anteriores ao Claude Opus 4.7, falta o",
+        "  formulário de primeiro uso (First Time Use)",
+    )
 )
-_VERTEX_PERMISSION_FIXES = (
-    "COMO RESOLVER:",
-    "1. Dê o papel roles/aiplatform.user à identidade em IAM, no projeto",
-    "2. Ative a Vertex AI API no projeto",
+
+_VERTEX_PERMISSION = _Permission(
+    "ERRO DE PERMISSÃO - O Google Cloud recusou o acesso ao modelo",
+    (
+        "• A identidade (a conta do gcloud ou a service account) não tem no",
+        "  projeto a permissão aiplatform.endpoints.predict, que o papel",
+        "  Vertex AI User (roles/aiplatform.user) dá",
+        "• A Vertex AI API (aiplatform.googleapis.com) não está ativada no projeto",
+    ),
+    (
+        "1. Dê o papel roles/aiplatform.user à identidade em IAM, no projeto",
+        "2. Ative a Vertex AI API no projeto",
+    ),
 )
-_VERTEX_PERMISSION_TITLE = "ERRO DE PERMISSÃO - O Google Cloud recusou o acesso ao modelo"
 
 # Auth via credenciais de SDK (sem env var de API key) compartilhada por
 # todos os providers Bedrock.
@@ -585,7 +601,7 @@ _BEDROCK_BASE = {
         "OU exporte AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY\n"
         "(opcional: AWS_SESSION_TOKEN, AWS_REGION)"
     ),
-    "permission": _BEDROCK_PERMISSION,
+    "permission": _BEDROCK_FIRST_USE_PERMISSION,
 }
 
 # Os derivados do ChatAnthropic, no extra anthropic do langchain-aws.
@@ -603,10 +619,7 @@ _VERTEX_BASE = {
         "gcloud auth application-default login\n"
         "OU exporte GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json"
     ),
-    "permission": (
-        _VERTEX_PERMISSION_TITLE,
-        (*_VERTEX_PERMISSION_CAUSES, "", *_VERTEX_PERMISSION_FIXES),
-    ),
+    "permission": _VERTEX_PERMISSION,
 }
 
 # Providers cuja heurística simples (langchain_{provider} + {PROVIDER}_API_KEY) não bate com a realidade.
@@ -647,13 +660,13 @@ _PROVIDER_OVERRIDES = {
         "requires": ("anthropic",),
         "name": "Claude no Google Vertex AI",
         # O modelo de parceiro também precisa estar ativado no projeto.
-        "permission": (
-            _VERTEX_PERMISSION_TITLE,
-            (
-                *_VERTEX_PERMISSION_CAUSES,
+        "permission": _VERTEX_PERMISSION._replace(
+            causes=(
+                *_VERTEX_PERMISSION.causes,
                 "• O Claude não está ativado no Model Garden do projeto",
-                "",
-                *_VERTEX_PERMISSION_FIXES,
+            ),
+            fixes=(
+                *_VERTEX_PERMISSION.fixes,
                 "3. Ative o modelo no card dele no Model Garden e aceite os termos",
             ),
         ),
@@ -664,6 +677,7 @@ _PROVIDER_OVERRIDES = {
     "bedrock_mantle_anthropic": {
         **_BEDROCK_ANTHROPIC_BASE,
         "name": "Claude no AWS Bedrock (Mantle)",
+        "permission": _BEDROCK_PERMISSION,
     },
     "mistralai": {
         "package": "langchain_mistralai",
@@ -1180,12 +1194,19 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
 
     # === ERROS DE PERMISSÃO ===
     # No Azure e nos providers que decidem o acesso pela IAM da nuvem, a caixa
-    # vem dos dados do provider; nos demais, é a da chave de API.
-    if is_category(["permissiondenied", "forbidden"], (403,)):
+    # vem dos dados do provider; nos demais, é a da chave de API. O ClientError
+    # do botocore, que o langchain-aws repassa no bedrock e no bedrock_converse,
+    # não tem status estruturado, e o 403 dele se reconhece pelo código
+    # AccessDeniedException no texto.
+    if is_category(["permissiondenied", "forbidden", "accessdenied"], (403,)):
         permission = _AZURE_PERMISSION if azure is not None else provider_data.get("permission")
         if permission is not None:
-            title, rows = permission
-            return _provider_box(title, provider_name, error, rows)
+            return _provider_box(
+                permission.title,
+                provider_name,
+                error,
+                ["POSSÍVEIS CAUSAS:", *permission.causes, "", "COMO RESOLVER:", *permission.fixes],
+            )
         return _framed_box(
             "ERRO DE PERMISSÃO - Sua chave não tem acesso a este recurso",
             [
@@ -1273,11 +1294,10 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     )
 
 
-# Largura do texto na linha 'Detalhes' da caixa genérica, que cabe entre o
-# rótulo e a borda direita da moldura, e o teto de linhas que a mensagem ocupa.
-_GENERIC_BOX_DETAIL_WIDTH = 65
-_GENERIC_BOX_DETAIL_MAX_LINES = 3
-_GENERIC_BOX_DETAIL_LABEL = "Detalhes: "
+# Largura do texto na linha 'Detalhes', que cabe entre o rótulo e a borda
+# direita da moldura.
+_DETAIL_WIDTH = 65
+_DETAIL_LABEL = "Detalhes: "
 
 
 def _detail_rows(message: str) -> list[str]:
@@ -1291,11 +1311,9 @@ def _detail_rows(message: str) -> list[str]:
     marca combinante não desalinhem a moldura; a mensagem cortada no teto
     termina em reticências.
     """
-    lines = _wrap_display(
-        _box_text(message), _GENERIC_BOX_DETAIL_WIDTH, _GENERIC_BOX_DETAIL_MAX_LINES
-    ) or [""]
-    indent = " " * len(_GENERIC_BOX_DETAIL_LABEL)
-    labels = [_GENERIC_BOX_DETAIL_LABEL] + [indent] * (len(lines) - 1)
+    lines = _wrap_display(_box_text(message), _DETAIL_WIDTH, _BOX_ROW_MAX_LINES) or [""]
+    indent = " " * len(_DETAIL_LABEL)
+    labels = [_DETAIL_LABEL] + [indent] * (len(lines) - 1)
     # Rótulos e linhas têm o mesmo tamanho, e o strict do zip não muda o resultado.
     return [
         label + line
@@ -1307,7 +1325,7 @@ def _detail_rows(message: str) -> list[str]:
 # o texto e a borda.
 _BOX_TEXT_WIDTH = 76
 # Teto de linhas da linha que não cabe na largura, como a que leva o nome do
-# provider, que pode ser longo.
+# provider, que pode ser longo, e da mensagem nas linhas 'Detalhes'.
 _BOX_ROW_MAX_LINES = 3
 
 
@@ -1511,10 +1529,9 @@ def _azure_auth_box(path: str, provider_name: str, env_var: str, error: Exceptio
 
 # O 403 do Azure, nos três caminhos: a chave desligada, o papel da identidade
 # e as regras de rede.
-_AZURE_PERMISSION = (
+_AZURE_PERMISSION = _Permission(
     "ERRO DE PERMISSÃO - O Azure recusou o acesso ao recurso",
     (
-        "POSSÍVEIS CAUSAS:",
         "• Com chave de API, o recurso desliga a autenticação por chave",
         "  (AuthenticationTypeDisabled): use o Microsoft Entra ID",
         "• Com o Microsoft Entra ID, a identidade não tem papel de inferência no",
@@ -1523,8 +1540,8 @@ _AZURE_PERMISSION = (
         "• As regras de rede do recurso (firewall, rede virtual, endpoint",
         "  privado) recusam a origem do pedido: o Azure responde",
         '  "Access denied due to Virtual Network/Firewall rules"',
-        "",
-        "COMO RESOLVER:",
+    ),
+    (
         "1. Atribua o papel à identidade em Controle de acesso (IAM), no",
         "   recurso, e tente de novo depois de cinco minutos",
         "2. Libere nas regras de rede do recurso a rede de onde o código roda",

@@ -172,7 +172,7 @@ As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`)
 Estado-alvo:
 
 - Toda caixa sai de `_framed_box(title, rows)`, que limpa cada linha (`_box_text`) e quebra a que não cabe, com o recuo dela. O código não tem borda desenhada à mão nem largura fixa em f-string.
-- O que muda de um provider para outro fica nos dados de `_PROVIDER_OVERRIDES`: o nome, o pacote, a variável da chave, a dica de autenticação por SDK (`auth_hint`) e a caixa do 403 (`permission`, título e linhas). Os providers que decidem o acesso pela IAM da nuvem (os do Bedrock e os do Vertex AI) apontam a permissão da identidade e a liberação do modelo, e não o plano. O Azure tem o 403 em `_AZURE_PERMISSION` e as caixas do 401 e do 404 em funções, porque o endpoint v1 não é um provider de `_PROVIDER_OVERRIDES`: ele vai pelo `openai` e é reconhecido pelo host do pedido.
+- O que muda de um provider para outro fica nos dados de `_PROVIDER_OVERRIDES`: o nome, o pacote, a variável da chave, a dica de autenticação por SDK (`auth_hint`) e a caixa do 403 (`permission`, um `_Permission` com o título, as causas e os passos). Os providers que decidem o acesso pela IAM da nuvem (os do Bedrock e os do Vertex AI) apontam a permissão da identidade e a liberação do modelo, e não o plano. O Azure tem o 403 em `_AZURE_PERMISSION` e as caixas do 401 e do 404 em funções, porque o endpoint v1 não é um provider de `_PROVIDER_OVERRIDES`: ele vai pelo `openai` e é reconhecido pelo host do pedido.
 - O `export` e o comando do PowerShell da chave saem de `_key_env_rows`, e o `dataframeit(..., api_key=...)` de `_API_KEY_ARGUMENT`.
 
 Definição de pronto:
