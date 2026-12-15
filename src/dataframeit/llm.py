@@ -336,16 +336,21 @@ def build_structured_llm(pydantic_model: type[BaseModel], config: LLMConfig) -> 
 
     Na Anthropic, o método é a saída estruturada nativa (json_schema) quando o
     esquema cabe nela (ver ``native_structured_output``); fora dela, a resposta
-    vem pela ferramenta do esquema, forçada só quando ``forces_tool_choice``
-    permite. Nos demais providers, o padrão de cada integração LangChain.
+    vem pela ferramenta do esquema, sem forçá-la (ver ``forces_tool_choice``).
+    Nos demais providers, o padrão de cada integração LangChain.
     ``include_raw=True`` mantém a mensagem crua, de onde sai o ``usage_metadata``.
     """
     llm = chat_model(config)
     if native_structured_output(pydantic_model, config):
         return llm.with_structured_output(pydantic_model, include_raw=True, method="json_schema")
-    if not _forces_tool_choice(llm, config.provider):
+    if not forces_tool_choice(config):
         return _unforced_tool_output(llm, pydantic_model)
     return llm.with_structured_output(pydantic_model, include_raw=True)
+
+
+# Mensagem de sistema da resposta por ferramenta sem tool_choice. A Anthropic
+# recomenda nomear a ferramenta quando ela não é forçada.
+_TOOL_INSTRUCTION = "Registre a resposta chamando a ferramenta `{tool}`. Não responda em texto."
 
 
 def _unforced_tool_output(
@@ -353,99 +358,45 @@ def _unforced_tool_output(
 ) -> Runnable[Any, Any]:
     """A ferramenta do esquema sem ``tool_choice``, com a saída do ``include_raw=True``.
 
-    O ``with_structured_output`` do langchain-anthropic decide sozinho se força
-    a ferramenta, e a força em casos que ``forces_tool_choice`` recusa. A
-    resposta que vem sem a ferramenta sai com ``parsed`` None, e
+    O ``with_structured_output`` do langchain-anthropic força a ferramenta nos
+    modelos que a aceitam. Aqui o modelo decide se a chama, e uma mensagem de
+    sistema a nomeia. A resposta que vem sem ela sai com ``parsed`` None, e
     ``structured_attempt`` pede a correção levando o texto dela.
     """
+    from langchain_core.messages import SystemMessage, convert_to_messages  # noqa: PLC0415
     from langchain_core.output_parsers.openai_tools import PydanticToolsParser  # noqa: PLC0415
-    from langchain_core.runnables import RunnableMap, RunnablePassthrough  # noqa: PLC0415
+    from langchain_core.runnables import (  # noqa: PLC0415
+        RunnableLambda,
+        RunnableMap,
+        RunnablePassthrough,
+    )
+
+    instruction = SystemMessage(_TOOL_INSTRUCTION.format(tool=_model_title(pydantic_model)))
+
+    def with_instruction(messages: str | Sequence[Any]) -> list[BaseMessage]:
+        turns = [("human", messages)] if isinstance(messages, str) else messages
+        return [instruction, *convert_to_messages(turns)]
 
     parser = PydanticToolsParser(tools=[pydantic_model], first_tool_only=True)
     parse = RunnablePassthrough.assign(parsed=itemgetter("raw") | parser).with_fallbacks(
         [RunnablePassthrough.assign(parsed=lambda _: None)], exception_key="parsing_error"
     )
-    return RunnableMap(raw=llm.bind_tools([pydantic_model])) | parse
-
-
-# Modelos da Anthropic que recusam tool_choice "any" ou "tool" com erro 400,
-# qualquer que seja o thinking, segundo a documentação da API.
-_ANTHROPIC_NO_FORCED_TOOL = (
-    "claude-fable-5-1",
-    "claude-fable-5-2",
-    "claude-mythos-5-1",
-    "claude-mythos-5-2",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-)
+    return (
+        RunnableLambda(with_instruction) | RunnableMap(raw=llm.bind_tools([pydantic_model])) | parse
+    )
 
 
 def forces_tool_choice(config: LLMConfig) -> bool:
-    """Se a resposta por ferramenta pode forçá-la (``tool_choice`` "any" ou "tool").
+    """Se a resposta por ferramenta segue o padrão da integração, que a força.
 
     É a regra da chamada direta (``build_structured_llm``) e do agente de busca
-    (``build_search_agent``). Na Anthropic, a ferramenta não é forçada:
-
-    - no modelo que recusa a ferramenta forçada com erro 400, da lista
-      ``_ANTHROPIC_NO_FORCED_TOOL`` ou da que o langchain-anthropic mantém;
-    - no nome de modelo que o langchain-anthropic não reconhece, sem perfil na
-      integração: o nome de um deployment do Microsoft Foundry, que não precisa
-      ser o ID do modelo, ou um modelo lançado depois da versão instalada. Vale o
-      perfil que a integração tem para o nome, e não o passado em
-      ``model_kwargs``, que não diz qual é o modelo. Sem saber o modelo, não
-      forçar é o que todo modelo aceita;
-    - quando a chamada pede raciocínio: ``thinking`` ligado, ou
-      ``reasoning_effort`` (``effort``) sem ``thinking``, com que o
-      langchain-anthropic liga o thinking adaptive no corpo da chamada dos
-      modelos que aceitam o esforço ``xhigh``. Com o thinking manual
-      (``enabled``), a API recusa a ferramenta forçada; com o adaptive, ela a
-      aceita, mas a resposta forçada sai sem raciocínio.
-
-    O modelo que pensa por padrão, como o Claude Opus 5 e o Haiku 5.5, sem
-    ``thinking`` nem esforço na configuração, segue com a ferramenta forçada,
-    que a API aceita, e responde sem raciocinar.
+    (``build_search_agent``). Com ``provider="anthropic"``, a ferramenta da
+    resposta não é forçada em nenhum modelo: vários recusam ``tool_choice``
+    "any" e "tool" com erro 400, e nos que o aceitam a resposta forçada sai sem
+    raciocínio, inclusive nos que pensam por padrão. A resposta que vem sem a
+    ferramenta volta ao modelo com o pedido de correção.
     """
-    return _forces_tool_choice(chat_model(config), config.provider)
-
-
-def _forces_tool_choice(llm: BaseChatModel, provider: str) -> bool:
-    if provider != "anthropic":
-        return True
-    model = getattr(llm, "model", "")
-    known = bool(llm._resolve_model_profile())  # noqa: SLF001 (gancho do langchain-core para o perfil do nome)
-    if (
-        not known
-        or model.startswith(_ANTHROPIC_NO_FORCED_TOOL)
-        or _integration_refuses_forced_tool(model)
-    ):
-        return False
-    return not _requests_thinking(llm)
-
-
-def _integration_refuses_forced_tool(model: str) -> bool:
-    """Se o langchain-anthropic marca o modelo como sem ferramenta forçada.
-
-    A lista é privada na integração, que a atualiza a cada lançamento. Se ela
-    sumir, vale só ``_ANTHROPIC_NO_FORCED_TOOL``.
-    """
-    try:
-        from langchain_anthropic.chat_models import _supports_forced_tool_choice  # noqa: PLC0415
-    except ImportError:
-        return False
-    return not _supports_forced_tool_choice(model)
-
-
-def _requests_thinking(llm: BaseChatModel) -> bool:
-    """Se o corpo da chamada que o langchain-anthropic monta leva thinking ligado.
-
-    Sem ``thinking`` explícito, a integração o liga (adaptive) quando há
-    ``reasoning_effort`` e o perfil do modelo lista o esforço ``xhigh``.
-    """
-    thinking = getattr(llm, "thinking", None)
-    if thinking is not None:
-        return thinking.get("type") in {"enabled", "adaptive"}
-    levels = (getattr(llm, "profile", None) or {}).get("reasoning_effort_levels") or ()
-    return bool(getattr(llm, "reasoning_effort", None)) and "xhigh" in levels
+    return config.provider != "anthropic"
 
 
 # Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:
@@ -460,11 +411,11 @@ _SCHEMA_KINDS = frozenset({"type", "anyOf", "oneOf", "allOf", "const", "enum"})
 def native_structured_output(pydantic_model: type[BaseModel], config: LLMConfig) -> bool:
     """Se a resposta vem pela saída estruturada nativa da Anthropic (``output_config.format``).
 
-    A saída nativa restringe a geração ao esquema e dispensa forçar a
-    ferramenta, que os modelos atuais da Anthropic recusam com erro 400. Ela
-    aceita só parte do JSON Schema: objeto de chaves livres (``dict``,
-    ``extra="allow"``) só pode sair vazio, ``Any`` e esquema recursivo são
-    recusados, e há teto de campos opcionais e de uniões. Com esse esquema, a
+    A saída nativa restringe a geração ao esquema, sem a ferramenta da
+    resposta, e garante o formato. Ela aceita só parte do JSON Schema: objeto
+    de chaves livres (``dict``, ``extra="allow"``) só pode sair vazio, ``Any``
+    e esquema recursivo são recusados, e há teto de campos opcionais e de
+    uniões. Com esse esquema, a
     resposta vem por tool calling, que aceita o esquema inteiro. As restrições
     de valor que a API não aceita, como ``ge`` e ``max_length``, saem do
     esquema enviado, e o modelo Pydantic continua a validá-las.
