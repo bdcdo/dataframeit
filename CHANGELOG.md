@@ -7,6 +7,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-15
+
 ### Alterado
 
 - O Claude pelo `bedrock_converse` usa a saída estruturada nativa (`outputConfig`) na chamada direta e no agente de busca, quando o schema cabe nela, o perfil do langchain-aws marca o modelo com ela e o SDK da Anthropic está instalado (`langchain-aws[anthropic]`). O schema vai saneado como no `provider="anthropic"`, sem as restrições de valor que a API recusa, e o Pydantic continua a validá-las.
@@ -642,7 +644,8 @@ Primeira versão publicada no PyPI depois da 0.6.0; a 0.7.0 e a 0.7.1 não foram
 
 ---
 
-[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/bdcdo/dataframeit/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/bdcdo/dataframeit/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/bdcdo/dataframeit/compare/v0.11.0...v0.11.1
