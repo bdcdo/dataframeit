@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from dataframeit import dataframeit
 from dataframeit.agent import build_search_agent
-from dataframeit.errors import validate_provider_dependencies
+from dataframeit.errors import get_friendly_error_message, validate_provider_dependencies
 from dataframeit.llm import (
     LLMConfig,
     SearchConfig,
@@ -583,3 +583,26 @@ def test_converse_tira_o_raciocinio_do_historico_da_chamada_final(monkeypatch):
     assert corpo["messages"][1]["content"] == [
         {"toolUse": {"toolUseId": "t1", "name": "tavily_search", "input": {"query": "x"}}}
     ]
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_403_do_boto_sai_na_caixa_da_iam_da_aws(provider):
+    """O langchain-aws repassa o ClientError do botocore, que guarda o status num dict."""
+    ClientError = pytest.importorskip("botocore.exceptions").ClientError  # noqa: N806
+
+    erro = ClientError(
+        {
+            "Error": {
+                "Code": "AccessDeniedException",
+                "Message": "User: arn:aws:iam::1:user/x is not authorized to perform: "
+                "bedrock:InvokeModel",
+            },
+            "ResponseMetadata": {"HTTPStatusCode": 403},
+        },
+        "Converse",
+    )
+
+    caixa = get_friendly_error_message(erro, provider)
+
+    assert "A AWS recusou o acesso ao modelo" in caixa
+    assert "bedrock:InvokeModel" in caixa
