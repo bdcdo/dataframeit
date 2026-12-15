@@ -240,6 +240,28 @@ With an API key, replace `azure_ad_token_provider` with `api_key` (or export `AN
 
 Structured output follows the rules in the section above: Foundry accepts Claude's native output (`output_config.format`). The OpenAI models and the other Foundry models are in [Microsoft Azure](#microsoft-azure).
 
+### Claude on Bedrock and Vertex AI
+
+Claude is also served through AWS and Google Cloud, and structured output follows the rules above according to the provider's LangChain integration:
+
+| `provider` | Integration | Native output | Cache of the prompt's fixed part |
+|---|---|---|---|
+| `anthropic_bedrock` (`bedrock-runtime`) and `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` and `ChatAnthropicMantle`, from `langchain-aws[anthropic]` | Yes, when the schema fits and the model has structured output in the `langchain-aws` profile | Yes |
+| `bedrock_converse` and `bedrock` | `ChatBedrockConverse` and `ChatBedrock`, from `langchain-aws` | No: the answer comes through tool calling | No |
+| `google_anthropic_vertex` | `ChatAnthropicVertex`, from `langchain-google-vertexai` | No: the answer comes through tool calling | Yes |
+
+Outside native output, the answer tool is not forced, as above. On `bedrock_converse` and `bedrock`, Claude is recognized by the provider in the ID (`global.anthropic.claude-opus-5-5`); with an application inference profile (ARN), pass `provider='anthropic'` in `model_kwargs`, which `langchain-aws` requires. On `anthropic_bedrock` and `bedrock_mantle_anthropic`, the ARN has no profile in `langchain-aws`, and the answer comes through the tool. `provider='google_vertexai'` serves only Gemini.
+
+```python
+# pip install "langchain-aws[anthropic]"
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='anthropic_bedrock',
+    model='global.anthropic.claude-sonnet-5',
+    model_kwargs={'region_name': 'sa-east-1'},
+)
+```
+
 ## Groq
 
 ```bash
@@ -489,6 +511,8 @@ result = dataframeit(
 On Bedrock, the Converse API only accepts Claude Sonnet 5 through an inference profile, and in `sa-east-1` the only profile offered is the global one (`global.`), which may process the request outside Brazil. If data residency is a requirement, check in the Bedrock console which models the region offers with a regional profile.
 
 For the legacy Bedrock API (non-converse), switch to `provider='bedrock'` keeping the same `model_kwargs`. The newer API (`bedrock_converse`) is recommended for new projects.
+
+With Claude, `provider='anthropic_bedrock'` uses native structured output and prompt caching, which `bedrock_converse` does not; see [Claude on Bedrock and Vertex AI](#claude-on-bedrock-and-vertex-ai).
 
 ### Azure (Brazil South)
 

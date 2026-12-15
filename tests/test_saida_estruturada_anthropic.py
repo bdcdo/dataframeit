@@ -11,7 +11,7 @@ import json
 from enum import StrEnum
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -25,7 +25,9 @@ from dataframeit.llm import (
     SearchConfig,
     build_structured_llm,
     call_langchain,
+    chat_model,
     forces_tool_choice,
+    marks_prompt_cache,
     native_structured_output,
     prompt_content,
 )
@@ -94,7 +96,7 @@ def _config_de_busca(model="claude-opus-5-5", max_retries=1):
 
 @pytest.mark.parametrize("model", MODELOS)
 def test_chamada_direta_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, model):
-    blocos = prompt_content(TEMPLATE, "o texto", "anthropic")
+    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=True)
     payload = _corpo_enviado(
         monkeypatch, build_structured_llm(Resposta, _config(model)), [("human", blocos)]
     )
@@ -121,7 +123,7 @@ def test_agente_de_busca_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, b
 
 def test_ferramenta_sem_forcar_mantem_o_cache_do_prompt(monkeypatch):
     """Com a mensagem de sistema na frente, o bloco fixo do prompt continua com o marcador."""
-    blocos = prompt_content(TEMPLATE, "o texto", "anthropic")
+    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=True)
     payload = _corpo_enviado(
         monkeypatch,
         build_structured_llm(ComDict, _config("claude-sonnet-5")),
@@ -137,7 +139,7 @@ def test_outros_providers_seguem_o_metodo_padrao(monkeypatch, provider):
     monkeypatch.setattr("dataframeit.llm._create_langchain_llm", lambda *a, **k: base_llm)
     build_structured_llm(Resposta, _config("m", provider))
 
-    assert native_structured_output(Resposta, _config("m", provider)) is False
+    assert native_structured_output(Resposta, base_llm) is False
     base_llm.with_structured_output.assert_called_once_with(Resposta, include_raw=True)
 
 
@@ -371,7 +373,7 @@ Sub13 = _opcionais(13)
     ],
 )
 def test_esquema_cabe_na_saida_nativa(pydantic_model, cabe):
-    assert native_structured_output(pydantic_model, _config()) is cabe
+    assert native_structured_output(pydantic_model, chat_model(_config())) is cabe
 
 
 def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
@@ -552,7 +554,9 @@ def test_duracao_do_trace_e_a_da_tentativa_que_respondeu(monkeypatch):
     provedor = MagicMock()
     provedor.name = "tavily"
     provedor.calculate_credits.return_value = 0
-    built = SimpleNamespace(agent=Agente(), provider=provedor, tool_name="busca", final_answer=None)
+    built = SimpleNamespace(
+        agent=Agente(), provider=provedor, tool_name="busca", final_answer=None, marks_cache=False
+    )
     monkeypatch.setattr("dataframeit.agent.build_search_agent", lambda *a, **k: built)
     with pytest.warns(UserWarning, match="Tentativa 1/2"):
         resultado = call_agent(
@@ -620,12 +624,25 @@ def test_agente_nunca_forca_a_ferramenta(monkeypatch, busca, model, model_kwargs
     assert '"contagem"' in payload["system"]
 
 
-@pytest.mark.parametrize(
-    ("provider", "forca"),
-    [("anthropic", False), ("openai", True), ("google_genai", True), ("groq", True)],
-)
-def test_regra_da_ferramenta_por_provider(provider, forca):
-    assert forces_tool_choice(_config("m", provider)) is forca
+@pytest.mark.parametrize(("schema", "nativa"), [(Resposta, True), (ComDict, False)])
+def test_modelo_com_campos_configuraveis_segue_a_regra_do_claude(monkeypatch, schema, nativa):
+    """Com ``configurable_fields``, o init_chat_model devolve um invólucro do ChatAnthropic."""
+    config = _config(model_kwargs={"configurable_fields": ("max_tokens",)})
+    llm = chat_model(config)
+    payload = _corpo_enviado(monkeypatch, build_structured_llm(schema, config), "oi")
+
+    # O modelo da configuração padrão, sem o invólucro, que o dataframeit não configura.
+    assert type(llm) is ChatAnthropic
+    assert forces_tool_choice(llm) is False
+    assert marks_prompt_cache(llm) is True
+    assert ("format" in payload.get("output_config", {})) is nativa
+    assert "tool_choice" not in payload
+
+
+def test_regra_da_ferramenta_pela_classe_do_modelo():
+    """O Claude nunca força a ferramenta; os demais modelos seguem a integração."""
+    assert forces_tool_choice(chat_model(_config("m"))) is False
+    assert forces_tool_choice(MagicMock()) is True
 
 
 def test_chamada_direta_sem_ferramenta_forcada_corrige_a_resposta(monkeypatch):
@@ -718,3 +735,20 @@ def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, m
     assert corpo["model"] == model
     assert "tool_choice" not in corpo
     assert ("output_config" in corpo) is (pydantic_model is Resposta)
+
+
+# =============================================================================
+# Um modelo por execução
+# =============================================================================
+
+
+@pytest.mark.parametrize("pydantic_model", [Resposta, ComDict], ids=["nativa", "chamada_final"])
+def test_agente_cria_um_modelo_so(monkeypatch, busca, pydantic_model):
+    """A regra, o agente e a chamada final usam o mesmo modelo, sem o compartilhado."""
+    from dataframeit import llm as modulo  # noqa: PLC0415
+
+    with patch.object(modulo, "_create_langchain_llm", wraps=modulo._create_langchain_llm) as criar:
+        built = build_search_agent(pydantic_model, _config_de_busca("claude-opus-5-5"))
+
+    assert criar.call_count == 1
+    assert (built.final_answer is None) is (pydantic_model is Resposta)

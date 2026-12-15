@@ -102,6 +102,12 @@ Os testes não chamam provider de verdade e não precisam de chave de API. Os qu
 uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest
 ```
 
+Os testes do Claude pelo Bedrock e pelo Vertex AI (`tests/test_claude_em_outros_providers.py`) precisam do grupo de dependências `claude-cloud`, que o uv resolve à parte dos extras `google` e `all`, e rodam no job `claude-cloud`:
+
+```bash
+uv run --extra dev --extra search --group claude-cloud pytest tests/test_claude_em_outros_providers.py
+```
+
 ## Lint e typecheck
 
 O job `quality` do `tests.yml` roda estes comandos. O pre-commit roda os mesmos, menos o `zizmor`, quando o commit toca `src/`, `tests/` ou `example/`, e roda também a suíte sem os testes lentos (hook `pytest-rapido`, menos de um minuto), que dispara ainda com `docs/`, os READMEs, `pyproject.toml` e `.github/workflows/docs.yml`, lidos pelos testes:

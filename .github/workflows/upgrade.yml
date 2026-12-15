@@ -53,3 +53,10 @@ jobs:
 
       - name: Run tests
         run: uv run --python "${{ matrix.python-version }}" $EXTRAS pytest
+
+      # O grupo claude-cloud é resolvido à parte dos extras google e all.
+      - name: Run Bedrock and Vertex AI tests
+        run: >-
+          uv run --python "${{ matrix.python-version }}"
+          --extra dev --extra search --group claude-cloud
+          pytest tests/test_claude_em_outros_providers.py

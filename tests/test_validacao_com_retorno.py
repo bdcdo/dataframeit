@@ -583,6 +583,7 @@ class TestUsoDaLinhaQueFalha:
             raise TypeError(msg)
 
         with (
+            patch("dataframeit.llm.chat_model", return_value=model),
             patch(
                 "dataframeit.llm.build_structured_llm", return_value=model | RunnableLambda(recusar)
             ),

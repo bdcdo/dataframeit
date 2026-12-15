@@ -55,6 +55,7 @@ from .llm import (
     build_structured_llm,
     chat_model,
     forces_tool_choice,
+    marks_prompt_cache,
     native_structured_output,
     prompt_content,
     structured_attempt,
@@ -476,12 +477,15 @@ class SearchAgent:
 
     Com ``final_answer``, o agente só busca, e a resposta estruturada sai de
     uma chamada final a esse modelo (ver ``build_search_agent``).
+    ``marks_cache`` diz se o prompt vai com a parte fixa marcada para o cache
+    (``marks_prompt_cache``).
     """
 
     agent: Runnable[Any, Any]
     provider: SearchProvider
     tool_name: str
     final_answer: Runnable[Any, Any] | None = None
+    marks_cache: bool = False
 
 
 def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> SearchAgent:
@@ -519,19 +523,21 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # O ProviderStrategy usa a saída estruturada nativa, e a busca segue com
     # tool_choice livre. O ToolStrategy força a ferramenta da resposta
     # (tool_choice "any"), só quando forces_tool_choice permite, a mesma regra
-    # da chamada direta, o que exclui a Anthropic. Sem nenhum dos dois, o
-    # agente só busca, e a resposta sai da chamada final, com a ferramenta do
-    # esquema sem forçar e o pedido de correção de call_langchain.
+    # da chamada direta, o que exclui o Claude. Sem nenhum dos dois, o agente
+    # só busca, e a resposta sai da chamada final, com a ferramenta do esquema
+    # sem forçar e o pedido de correção de call_langchain. O agente e a chamada
+    # final usam o mesmo modelo.
+    llm = chat_model(config)
     final_answer = None
     system_prompt = None
-    if native_structured_output(pydantic_model, config):
+    if native_structured_output(pydantic_model, llm):
         response_format: Any = ProviderStrategy(pydantic_model)
         middleware.append(_native_output_correction(pydantic_model, config.max_retries))
-    elif forces_tool_choice(config):
+    elif forces_tool_choice(llm):
         response_format = ToolStrategy(pydantic_model)
     else:
         response_format = None
-        final_answer = build_structured_llm(pydantic_model, config)
+        final_answer = build_structured_llm(pydantic_model, config, llm)
         # Sem o esquema na chamada, o agente não saberia o que buscar.
         system_prompt = _SEARCH_SCHEMA_PROMPT.format(
             schema=json.dumps(
@@ -539,14 +545,18 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
             )
         )
     agent = create_agent(
-        model=chat_model(config),
+        model=llm,
         tools=[search_tool],
         system_prompt=system_prompt,
         response_format=response_format,
         middleware=middleware,
     )
     return SearchAgent(
-        agent=agent, provider=provider, tool_name=search_tool.name, final_answer=final_answer
+        agent=agent,
+        provider=provider,
+        tool_name=search_tool.name,
+        final_answer=final_answer,
+        marks_cache=marks_prompt_cache(llm),
     )
 
 
@@ -642,7 +652,7 @@ def _run_agent(
     """Uma execução do agente com o prompt da linha; o uso dela entra em ``usage_total``."""
     search_config = _search_config(config)
     provider, tool_name = built.provider, built.tool_name
-    prompt = prompt_content(user_prompt, text, config.provider)
+    prompt = prompt_content(user_prompt, text, marks_cache=built.marks_cache)
     capture = _AgentUsageCapture(tool_name)
     try:
         result = built.agent.invoke(
@@ -675,8 +685,10 @@ def _run_agent(
 _FINAL_ANSWER_REQUEST = (
     "Com base no pedido original e nos resultados das buscas acima, registre a resposta completa."
 )
-# Blocos de raciocínio da Anthropic numa mensagem do modelo.
-_THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
+# Blocos de raciocínio do Claude numa mensagem do modelo: os da Messages API e
+# o `reasoning_content` do ChatBedrockConverse, além do `reasoning` do formato
+# padrão do langchain-core.
+_THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking", "reasoning_content", "reasoning"})
 # Resposta do modelo que fecha as buscas quando a do agente sai vazia.
 _SEARCHES_DONE = "Buscas concluídas."
 

@@ -228,12 +228,53 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  # Cobertura de ramos de src/dataframeit somada dos jobs unit e codex-provider,
-  # em todas as versões da matriz, com o fail_under = 100 do pyproject.toml.
-  # Cada versão sozinha também chega a 100%: utils.py trata typing.Union e
-  # types.UnionType, que a partir do 3.14 são o mesmo objeto, num ramo só.
+  # O Claude pelo Bedrock e pelo Vertex AI: os testes montam o corpo real do
+  # langchain-aws e do langchain-google-vertexai, do grupo claude-cloud, que o
+  # uv resolve à parte dos extras google e all. Como no job repeat, rodam duas
+  # vezes no mesmo processo.
+  claude-cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Run tests with the Bedrock and Vertex AI integrations
+        env:
+          COVERAGE_FILE: .coverage.claude-cloud
+        run: >-
+          uv run --python 3.13
+          --extra dev --extra search --group claude-cloud
+          pytest tests/test_claude_em_outros_providers.py
+          --count=2 --repeat-scope=session
+          --cov --cov-branch --cov-report= --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-claude-cloud
+          path: .coverage.claude-cloud
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # Cobertura de ramos de src/dataframeit somada dos jobs unit, codex-provider e
+  # claude-cloud, em todas as versões da matriz, com o fail_under = 100 do
+  # pyproject.toml.
+  # Cada versão, somada ao claude-cloud, também chega a 100%: utils.py trata
+  # typing.Union e types.UnionType, que a partir do 3.14 são o mesmo objeto,
+  # num ramo só.
   coverage:
-    needs: [unit, codex-provider]
+    needs: [unit, codex-provider, claude-cloud]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

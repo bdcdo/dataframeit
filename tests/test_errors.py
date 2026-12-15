@@ -207,6 +207,7 @@ def test_aviso_do_retry_aponta_a_chamada_do_usuario(erro, aviso):
     with (
         patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core.build_structured_llm", return_value=modelo),
+        patch("dataframeit.llm.chat_model"),
         pytest.warns(UserWarning, match="Falha ao processar linha 0"),
         pytest.warns(UserWarning, match=aviso) as avisos,
     ):
@@ -225,6 +226,7 @@ def test_defaults_publicos_de_backoff_controlam_esperas():
     with (
         patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core.build_structured_llm", return_value=modelo),
+        patch("dataframeit.llm.chat_model"),
         patch("dataframeit.errors.time.sleep", side_effect=esperas.append),
         patch("dataframeit.errors.random.uniform", return_value=0),
         warnings.catch_warnings(),
