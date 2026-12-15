@@ -23,7 +23,7 @@ except ProviderConfigurationError as erro:
 
 ## Erros durante o processamento
 
-Uma falha numa linha não interrompe a execução, exceto as que impedem qualquer linha seguinte, descritas em [Falhas que interrompem a execução](#falhas-que-interrompem-a-execucao). A linha recebe status `'error'`, o motivo vai para `_error_details` e o processamento segue para a próxima. O texto em `_error_details` tem a forma `[Falhou após N tentativa(s)] Classe: mensagem` (ou `[Erro não-recuperável] Classe: mensagem`), o que permite filtrar por tipo:
+Uma falha numa linha não interrompe a execução, exceto as que impedem qualquer linha seguinte, descritas em [Falhas que interrompem a execução](#falhas-que-interrompem-a-execucao). A linha recebe status `'error'`, o motivo vai para `_error_details` e o processamento segue para a próxima. O texto em `_error_details` tem a forma `[Falhou após N tentativa(s)] Classe: mensagem`, com o número de tentativas feitas; no modo por campo, as da chamada que falhou. A falha levantada fora do laço de tentativas, antes da chamada ao modelo ou depois dela, como a da criação do modelo e a da gravação do resultado, grava `[Falhou sem nova tentativa] Classe: mensagem`, e o erro que não ganha nova tentativa, `[Erro não-recuperável] Classe: mensagem`. O texto permite filtrar por tipo:
 
 ```python
 if '_dataframeit_status' in resultado.columns:

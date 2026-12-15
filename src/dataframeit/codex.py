@@ -825,9 +825,9 @@ class CodexBackend:
         # o prazo ou tiveram a resposta recusada, porque todas são cobradas.
         usage_total: Usage = {}
 
-        def _on_failure(error: Exception) -> None:
+        def _on_failure(error: Exception, attempts: int) -> None:
             error.row_usage = usage_total  # ty: ignore[unresolved-attribute]
-            _set_failed_usage(error, usage_total)
+            _set_failed_usage(error, usage_total, attempts=attempts)
 
         return retry_with_backoff(
             lambda: self._invoke_once(prompt, usage_total),

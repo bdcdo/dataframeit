@@ -88,7 +88,7 @@ def test_uma_chamada_por_linha_em_sucesso_em_erro_e_em_texto_ausente(paralelo):
     assert [linha.error for linha in linhas] == [
         None if pd.isna(detalhe) else detalhe for detalhe in saida["_error_details"]
     ]
-    assert linhas[1].error == "[Falhou após 3 tentativa(s)] ValueError: falhou"
+    assert linhas[1].error == "[Falhou sem nova tentativa] ValueError: falhou"
     assert linhas[2].error == "Texto ausente"
     assert all(linha.elapsed_seconds >= 0 for linha in linhas)
     principal = threading.main_thread()

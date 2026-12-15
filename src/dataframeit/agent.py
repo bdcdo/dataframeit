@@ -637,9 +637,9 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
 
         return response
 
-    def _on_failure(error: Exception) -> None:
+    def _on_failure(error: Exception, attempts: int) -> None:
         error.row_usage = usage_total  # ty: ignore[unresolved-attribute]
-        _set_failed_usage(error, usage_total)
+        _set_failed_usage(error, usage_total, attempts=attempts)
 
     return retry_with_backoff(
         _call,
@@ -976,7 +976,12 @@ class _FieldExtractor:
             failed = _take_failed_usage(error)
             if failed is not None:
                 _add_usage(row.usage, failed.usage)
-            _set_failed_usage(error, row.usage, failed.cost_usd if failed is not None else 0)
+            _set_failed_usage(
+                error,
+                row.usage,
+                failed.cost_usd if failed is not None else 0,
+                failed.attempts if failed is not None else None,
+            )
             error.row_usage = row.usage  # ty: ignore[unresolved-attribute]
             raise
         response = {

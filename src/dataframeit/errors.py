@@ -1866,7 +1866,7 @@ def retry_with_backoff(
     base_delay: float = 1.0,
     max_delay: float = 30.0,
     *,
-    on_failure: Callable[[Exception], None] | None = None,
+    on_failure: Callable[[Exception, int], None] | None = None,
 ) -> dict[str, Any]:
     """Executa função com retry e backoff exponencial.
 
@@ -1875,7 +1875,8 @@ def retry_with_backoff(
         max_retries: Número máximo de tentativas; o core já recusou valor < 1.
         base_delay: Delay base em segundos.
         max_delay: Delay máximo em segundos.
-        on_failure: Anexa contexto à exceção terminal, depois da última tentativa.
+        on_failure: Recebe a exceção terminal e o número de tentativas feitas,
+            depois da última tentativa.
 
     Returns:
         O dicionário devolvido por func, com as novas tentativas em '_retry_info'.
@@ -1935,5 +1936,5 @@ def retry_with_backoff(
             attempt += 1
     except Exception as error:
         if on_failure is not None:
-            on_failure(error)
+            on_failure(error, attempt + 1)
         raise

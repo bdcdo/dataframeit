@@ -23,7 +23,7 @@ except ProviderConfigurationError as error:
 
 ## Errors during processing
 
-A failure on a row does not stop the run, except the failures that prevent any further row, described in [Failures that stop the run](#failures-that-stop-the-run). The row gets status `'error'`, the reason goes to `_error_details` and processing moves on to the next row. The text in `_error_details` has the form `[Falhou após N tentativa(s)] Class: message` (or `[Erro não-recuperável] Class: message`), which lets you filter by type:
+A failure on a row does not stop the run, except the failures that prevent any further row, described in [Failures that stop the run](#failures-that-stop-the-run). The row gets status `'error'`, the reason goes to `_error_details` and processing moves on to the next row. The text in `_error_details` has the form `[Falhou após N tentativa(s)] Class: message`, with the number of attempts made; in per-field mode, those of the call that failed. A failure raised outside the retry loop, before the model call or after it, such as one while creating the model or recording the result, writes `[Falhou sem nova tentativa] Class: message`, and an error that gets no new attempt writes `[Erro não-recuperável] Class: message`. The text lets you filter by type:
 
 ```python
 if '_dataframeit_status' in result.columns:
