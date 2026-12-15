@@ -1,5 +1,6 @@
 """Testes para dataframeit.llm."""
 
+import copy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +14,7 @@ from dataframeit.llm import (
     _create_langchain_llm,
     build_prompt,
     call_langchain,
+    chat_model,
 )
 
 
@@ -85,6 +87,69 @@ class TestCreateLangchainLLM:
     def test_repassa_api_key(self):
         chamada = self._kwargs_repassados(api_key="chave")
         assert chamada.kwargs == {"model_provider": "anthropic", "api_key": "chave"}
+
+    def test_copia_dicts_e_listas_e_compartilha_objetos(self):
+        """A integração recebe cópia dos contêineres, e os objetos são os mesmos."""
+        limitador = object()
+        extra = {
+            "model_kwargs": {"thinking": {"type": "enabled"}},
+            "stop": ["fim"],
+            "rate_limiter": limitador,
+        }
+        chamada = self._kwargs_repassados(extra_kwargs=extra)
+        assert chamada.kwargs["model_kwargs"] == extra["model_kwargs"]
+        assert chamada.kwargs["model_kwargs"] is not extra["model_kwargs"]
+        assert chamada.kwargs["model_kwargs"]["thinking"] is not extra["model_kwargs"]["thinking"]
+        assert chamada.kwargs["stop"] == ["fim"]
+        assert chamada.kwargs["stop"] is not extra["stop"]
+        assert chamada.kwargs["rate_limiter"] is limitador
+
+
+@pytest.mark.parametrize(
+    ("modulo", "provider", "modelo", "aninhado", "campo"),
+    [
+        (
+            "langchain_anthropic",
+            "anthropic",
+            "claude-sonnet-4-6",
+            {"thinking": {"type": "enabled", "budget_tokens": 2000}},
+            "thinking",
+        ),
+        ("langchain_openai", "openai", "gpt-5", {"reasoning": {"effort": "low"}}, "reasoning"),
+        (
+            "langchain_google_genai",
+            "google_genai",
+            "gemini-2.5-flash",
+            {"thinking_budget": 10},
+            "thinking_budget",
+        ),
+    ],
+)
+def test_criar_modelo_nao_altera_model_kwargs_do_usuario(modulo, provider, modelo, aninhado, campo):
+    """A integração tira o parâmetro de model_kwargs aninhado, e o dict do usuário fica intacto.
+
+    Sem a cópia, o segundo modelo da mesma config (outra chamada ao
+    dataframeit, o agente de busca, os modos por campo) sairia sem o parâmetro.
+    """
+    pytest.importorskip(modulo)
+
+    model_kwargs = {"model_kwargs": aninhado}
+    esperado = copy.deepcopy(model_kwargs)
+    config = LLMConfig(
+        model=modelo,
+        provider=provider,
+        api_key="chave",
+        max_retries=1,
+        base_delay=0.0,
+        max_delay=0.0,
+        rate_limit_delay=0.0,
+        model_kwargs=model_kwargs,
+    )
+    for _ in range(2):
+        with pytest.warns(UserWarning, match="should be specified explicitly"):
+            llm = chat_model(config)
+        assert getattr(llm, campo) == esperado["model_kwargs"][campo]
+    assert model_kwargs == esperado
 
 
 class TestLLMConfigDefaults:

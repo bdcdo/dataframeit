@@ -861,8 +861,25 @@ def _create_langchain_llm(
 
     # Adicionar parâmetros extras do usuário
     if bool(extra_kwargs):
-        kwargs.update(extra_kwargs)
+        kwargs.update({key: _copy_containers(item) for key, item in extra_kwargs.items()})
 
     # Com model=None o LangChain devolve um modelo configurável; aqui model só é
     # None com codex, claude_code e antigravity, que não criam modelo LangChain.
     return init_chat_model(model, **kwargs)  # ty: ignore[invalid-return-type]
+
+
+def _copy_containers(value: object) -> object:
+    """Cópia dos dicts e listas de ``value``, com os demais objetos compartilhados.
+
+    As integrações do LangChain alteram os dicts que recebem: a da Anthropic,
+    por exemplo, tira ``thinking`` de ``model_kwargs`` para o campo próprio, e
+    esvaziaria o dict do usuário e o da ``LLMConfig``, de onde saem os modelos
+    seguintes. O ``deepcopy`` não serve, porque copiaria (ou recusaria, pelo
+    lock) objetos que devem ser os mesmos em todos os modelos, como o
+    ``rate_limiter`` e o ``http_client``.
+    """
+    if isinstance(value, dict):
+        return {key: _copy_containers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_containers(item) for item in value]
+    return value
