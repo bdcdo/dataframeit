@@ -2252,3 +2252,66 @@ def test_array_arrow_chamavel_assina_pelos_dados_e_nao_pelos_blocos_nem_pelo_cac
     assert assinatura(usado) == antes == assinatura(em_blocos(["a", "b"], ["c"]))
     assert antes != assinatura(com_limite)
     assert assinatura(em_blocos([*meio, "x", *meio])) != assinatura(em_blocos([*meio, "y", *meio]))
+
+
+# O provedor de token do Entra ID, na forma do get_bearer_token_provider do
+# azure-identity: uma função que fecha sobre a credencial e o escopo. A
+# credencial guarda um lock e o cache dos tokens, que mudam a cada processo.
+_TOKEN_DO_ENTRA = textwrap.dedent(
+    """
+    import json
+    import threading
+
+    from pydantic import BaseModel
+
+    from dataframeit.core import _run_signature
+
+
+    class Credencial:
+        def __init__(self):
+            self._lock = threading.Lock()
+            self._cache = {}
+
+        def get_token(self, *scopes):
+            return "token"
+
+
+    def get_bearer_token_provider(credencial, *scopes):
+        def wrapper():
+            return credencial.get_token(*scopes)
+
+        return wrapper
+
+
+    class Resposta(BaseModel):
+        campo: str
+
+
+    token = get_bearer_token_provider(Credencial(), "https://ai.azure.com/.default")
+    caminhos = {
+        "azure_openai": {
+            "azure_endpoint": "https://recurso.openai.azure.com/",
+            "azure_deployment": "deployment",
+            "api_version": "2025-03-01-preview",
+            "azure_ad_token_provider": token,
+        },
+        "openai": {"base_url": "https://recurso.openai.azure.com/openai/v1/", "api_key": token},
+    }
+    print(json.dumps({
+        provider: _run_signature(
+            Resposta, "{texto}", provider=provider, model="gpt-6-luna",
+            model_kwargs=model_kwargs, search_config=None, text_column="texto",
+            status_col="_dataframeit_status",
+        )
+        for provider, model_kwargs in caminhos.items()
+    }))
+    """
+)
+
+
+def test_token_do_entra_id_em_model_kwargs_assina_igual_entre_processos():
+    """A execução do Azure com o token do Entra ID retoma em outro processo."""
+    por_semente = [_roda_python(_TOKEN_DO_ENTRA, semente=semente) for semente in ("0", "1")]
+
+    assert por_semente[0] == por_semente[1]
+    assert len(set(por_semente[0].values())) == 2

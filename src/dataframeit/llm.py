@@ -285,9 +285,28 @@ def chat_model(config: LLMConfig) -> BaseChatModel:
 
 def _chat_model_for(config: LLMConfig) -> BaseChatModel:
     llm = _create_langchain_llm(config.model, config.provider, config.api_key, config.model_kwargs)
+    if config.provider == "azure_openai":
+        return _with_azure_deployment_as_model(llm)
     if config.provider == "openai" and config.prompt_cache_key is not None:
         return _with_openai_cache_key(llm, config.prompt_cache_key)
     return llm
+
+
+def _with_azure_deployment_as_model(llm: BaseChatModel) -> BaseChatModel:
+    """O modelo do Azure OpenAI com o nome do deployment no ``model`` do corpo.
+
+    Na Responses API do Azure, o ``model`` do corpo escolhe o deployment, e o
+    langchain-openai manda nele o ID do modelo. O deployment vai em
+    ``extra_body``, que o SDK da OpenAI aplica sobre o corpo já montado: o
+    langchain-openai continua decidindo pelo ID (a API, os parâmetros que tira
+    de cada modelo). O ``model`` que o usuário passa em ``extra_body`` prevalece.
+    """
+    deployment = getattr(llm, "deployment_name", None)
+    if not deployment:
+        return llm
+    extra_body = getattr(llm, "extra_body", None) or {}
+    # model_copy mantém os clientes HTTP já criados.
+    return llm.model_copy(update={"extra_body": {"model": deployment, **extra_body}})
 
 
 def _with_openai_cache_key(llm: BaseChatModel, key: str) -> BaseChatModel:
