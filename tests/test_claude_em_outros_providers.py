@@ -273,7 +273,7 @@ def test_provider_sem_o_extra_anthropic_e_recusado_antes_da_primeira_linha(
     """Com a integração instalada sem o extra anthropic, toda linha falharia."""
     monkeypatch.setitem(sys.modules, modulo, None)
 
-    with pytest.raises(ImportError, match=r"\[anthropic\]"):
+    with pytest.raises(ImportError, match=r'pip install "[a-z-]+\[anthropic\]"'):
         validate_provider_dependencies(provider)
 
 
@@ -388,3 +388,31 @@ def test_converse_sem_a_ferramenta_volta_ao_modelo_com_o_pedido_de_correcao(monk
     textos = [bloco.get("text", "") for bloco in corpos[1]["messages"][-1]["content"]]
     assert "não passou na validação do esquema" in "".join(textos)
     assert corpos[1]["messages"][1]["content"] == [{"text": "Não sei."}]
+
+
+def test_converse_tira_o_raciocinio_do_historico_da_chamada_final(monkeypatch):
+    """O Converse guarda o raciocínio do Claude em blocos ``reasoning_content``, com assinatura."""
+    from langchain_core.messages import HumanMessage, ToolMessage  # noqa: PLC0415
+
+    from dataframeit.agent import _without_thinking  # noqa: PLC0415
+
+    config = _config("bedrock_converse", "us.anthropic.claude-opus-5-5")
+    _interceptar(
+        monkeypatch,
+        _resposta_do_converse(
+            [
+                {"reasoningContent": {"reasoningText": {"text": "penso", "signature": "sig"}}},
+                {"toolUse": {"toolUseId": "t1", "name": "tavily_search", "input": {"query": "x"}}},
+            ]
+        ),
+    )
+    busca = chat_model(config).invoke("oi")
+    historico = _without_thinking(
+        [HumanMessage("oi"), busca, ToolMessage("resultado", tool_call_id="t1")]
+    )
+    corpo = _corpo(monkeypatch, build_structured_llm(ComDict, config), historico)
+
+    assert "reasoningContent" not in json.dumps(corpo["messages"])
+    assert corpo["messages"][1]["content"] == [
+        {"toolUse": {"toolUseId": "t1", "name": "tavily_search", "input": {"query": "x"}}}
+    ]

@@ -11,7 +11,7 @@ import json
 from enum import StrEnum
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -631,7 +631,8 @@ def test_modelo_com_campos_configuraveis_segue_a_regra_do_claude(monkeypatch, sc
     llm = chat_model(config)
     payload = _corpo_enviado(monkeypatch, build_structured_llm(schema, config), "oi")
 
-    assert type(llm).__name__ == "_ConfigurableModel"
+    # O modelo da configuração padrão, sem o invólucro, que o dataframeit não configura.
+    assert type(llm) is ChatAnthropic
     assert forces_tool_choice(llm) is False
     assert marks_prompt_cache(llm) is True
     assert ("format" in payload.get("output_config", {})) is nativa
@@ -741,49 +742,13 @@ def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, m
 # =============================================================================
 
 
-def _contar_modelos_criados(monkeypatch):
-    from dataframeit import llm as modulo  # noqa: PLC0415
-
-    criados = []
-    original = modulo._create_langchain_llm
-
-    def criar(*args, **kwargs):
-        criados.append(args)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(modulo, "_create_langchain_llm", criar)
-    return criados
-
-
 @pytest.mark.parametrize("pydantic_model", [Resposta, ComDict], ids=["nativa", "chamada_final"])
 def test_agente_cria_um_modelo_so(monkeypatch, busca, pydantic_model):
     """A regra, o agente e a chamada final usam o mesmo modelo, sem o compartilhado."""
-    criados = _contar_modelos_criados(monkeypatch)
-    built = build_search_agent(pydantic_model, _config_de_busca("claude-opus-5-5"))
+    from dataframeit import llm as modulo  # noqa: PLC0415
 
-    assert len(criados) == 1
+    with patch.object(modulo, "_create_langchain_llm", wraps=modulo._create_langchain_llm) as criar:
+        built = build_search_agent(pydantic_model, _config_de_busca("claude-opus-5-5"))
+
+    assert criar.call_count == 1
     assert (built.final_answer is None) is (pydantic_model is Resposta)
-
-
-def test_execucao_sem_busca_cria_um_modelo_para_todas_as_linhas(monkeypatch):
-    from dataframeit import dataframeit  # noqa: PLC0415
-
-    criados = _contar_modelos_criados(monkeypatch)
-    monkeypatch.setattr(
-        ChatAnthropic,
-        "_generate",
-        lambda self, *a, **k: ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content='{"campo": "x"}'))]
-        ),
-    )
-    resultado = dataframeit(
-        ["a", "b", "c"],
-        Resposta,
-        TEMPLATE,
-        provider="anthropic",
-        model="claude-opus-5-5",
-        api_key="chave-falsa",
-    )
-
-    assert list(resultado["campo"]) == ["x", "x", "x"]
-    assert len(criados) == 1

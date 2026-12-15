@@ -284,7 +284,9 @@ def chat_model(config: LLMConfig) -> BaseChatModel:
 
 
 def _chat_model_for(config: LLMConfig) -> BaseChatModel:
-    llm = _create_langchain_llm(config.model, config.provider, config.api_key, config.model_kwargs)
+    llm = _default_model(
+        _create_langchain_llm(config.model, config.provider, config.api_key, config.model_kwargs)
+    )
     if config.provider == "azure_openai":
         return _with_azure_deployment_as_model(llm)
     if config.provider == "openai" and config.prompt_cache_key is not None:
@@ -405,7 +407,7 @@ def forces_tool_choice(llm: BaseChatModel) -> bool:
     que pensam por padrão. A resposta que vem sem a ferramenta volta ao modelo
     com o pedido de correção.
     """
-    return not _is_claude(_default_model(llm))
+    return not _is_claude(llm)
 
 
 # Classes LangChain que chamam a Messages API da Anthropic, em que todo modelo
@@ -427,7 +429,7 @@ _BEDROCK = ("langchain_aws.chat_models.bedrock", "ChatBedrock")
 _CONFIGURABLE = ("langchain.chat_models.base", "_ConfigurableModel")
 
 
-def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
+def _is_instance(llm: object, *classes: tuple[str, str]) -> bool:
     """Se ``llm`` é instância de uma das classes, sem importar a integração.
 
     O módulo da classe de um objeto já criado está carregado; a integração que
@@ -441,13 +443,15 @@ def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
 
 
 def _default_model(llm: BaseChatModel) -> BaseChatModel:
-    """O modelo que ``llm`` chama com a configuração padrão.
+    """O modelo que ``llm`` chama, sem o invólucro dos campos configuráveis.
 
     Com ``configurable_fields`` em ``model_kwargs``, o ``init_chat_model``
-    devolve um invólucro que cria o modelo a cada chamada; as decisões olham o
-    da configuração padrão.
+    devolve um invólucro que cria o modelo a cada chamada, com a configuração
+    que ela leva. O dataframeit não passa configuração nas chamadas, e o modelo
+    é sempre o da configuração padrão: criado uma vez, ele é o que as decisões
+    sobre o Claude olham.
     """
-    if _is_instance(llm, (_CONFIGURABLE,)):
+    if _is_instance(llm, _CONFIGURABLE):
         return cast("Any", llm)._model()  # noqa: SLF001 (o modelo da configuração padrão)
     return llm
 
@@ -460,11 +464,11 @@ def _is_claude(llm: BaseChatModel) -> bool:
     ou recebe em ``provider``, obrigatório com o ARN de um perfil de
     inferência.
     """
-    if _is_instance(llm, _MESSAGES_API_CLASSES):
+    if _is_instance(llm, *_MESSAGES_API_CLASSES):
         return True
-    if _is_instance(llm, (_BEDROCK_CONVERSE,)):
+    if _is_instance(llm, _BEDROCK_CONVERSE):
         return getattr(llm, "provider", None) == "anthropic"
-    if _is_instance(llm, (_BEDROCK,)):
+    if _is_instance(llm, _BEDROCK):
         return cast("Any", llm)._get_provider() == "anthropic"  # noqa: SLF001 (o fornecedor que o langchain-aws tira do ID)
     return False
 
@@ -478,10 +482,9 @@ def _native_output_supported(llm: BaseChatModel) -> bool:
     ``structured_output`` no perfil que o langchain-aws dá ao ID; o ARN não tem
     perfil.
     """
-    llm = _default_model(llm)
-    if not _is_instance(llm, (_CHAT_ANTHROPIC,)):
+    if not _is_instance(llm, _CHAT_ANTHROPIC):
         return False
-    if not _is_instance(llm, _BEDROCK_ANTHROPIC):
+    if not _is_instance(llm, *_BEDROCK_ANTHROPIC):
         return True
     return bool((llm.profile or {}).get("structured_output"))
 
@@ -493,7 +496,7 @@ def marks_prompt_cache(llm: BaseChatModel) -> bool:
     ChatAnthropic, os derivados dele e o ChatAnthropicVertex mandam no corpo. O
     ChatBedrockConverse o descarta (o Converse marca o cache com ``cachePoint``).
     """
-    return _is_instance(_default_model(llm), _MESSAGES_API_CLASSES)
+    return _is_instance(llm, *_MESSAGES_API_CLASSES)
 
 
 # Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:

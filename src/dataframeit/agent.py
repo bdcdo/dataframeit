@@ -685,8 +685,10 @@ def _run_agent(
 _FINAL_ANSWER_REQUEST = (
     "Com base no pedido original e nos resultados das buscas acima, registre a resposta completa."
 )
-# Blocos de raciocínio da Anthropic numa mensagem do modelo.
-_THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
+# Blocos de raciocínio do Claude numa mensagem do modelo: os da Messages API e
+# o `reasoning_content` do ChatBedrockConverse, além do `reasoning` do formato
+# padrão do langchain-core.
+_THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking", "reasoning_content", "reasoning"})
 # Resposta do modelo que fecha as buscas quando a do agente sai vazia.
 _SEARCHES_DONE = "Buscas concluídas."
 
