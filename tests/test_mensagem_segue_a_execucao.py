@@ -36,6 +36,7 @@ from dataframeit.errors import (
     ProviderUsageLimitError,
     get_friendly_error_message,
 )
+from dataframeit.llm import _set_failed_usage
 
 CAIXA_RATE_LIMIT = "LIMITE DE REQUISIÇÕES ATINGIDO"
 CAIXA_TIMEOUT = "TEMPO ESGOTADO"
@@ -73,12 +74,17 @@ def _executar(fabrica, monkeypatch, parallel_requests=2, erro_da_linha=None, tex
     monkeypatch.setattr(core.time, "sleep", lambda _segundos: None)
     monkeypatch.setattr(core.threading, "Timer", _TimerFalso)
 
-    # O retry roda como no call_langchain: os avisos dele entram na leitura.
+    # O retry roda como no call_langchain: os avisos dele entram na leitura, e
+    # as tentativas feitas chegam ao registro da linha.
     def llm(texto, *_args, **_kwargs):
         def tentativa():
             raise erro_da_linha(texto) if erro_da_linha else fabrica()
 
-        return errors.retry_with_backoff(tentativa, max_retries=1)
+        return errors.retry_with_backoff(
+            tentativa,
+            max_retries=1,
+            on_failure=lambda erro, feitas: _set_failed_usage(erro, {}, attempts=feitas),
+        )
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),

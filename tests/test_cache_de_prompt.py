@@ -62,11 +62,11 @@ def _corpo(config, mensagens):
 
 def test_sem_marcador_o_prompt_vai_em_texto():
     """OpenAI e Google guardam o prefixo sozinhos; o prompt segue como antes."""
-    assert prompt_content(TEMPLATE, "o texto", marks_cache=False) == PREFIXO + "o texto"
+    assert prompt_content(TEMPLATE, "o texto", cache=None) == PREFIXO + "o texto"
 
 
 def test_anthropic_marca_o_fim_da_parte_fixa():
-    assert prompt_content(TEMPLATE, "o texto", marks_cache=True) == [
+    assert prompt_content(TEMPLATE, "o texto", cache="cache_control") == [
         {"type": "text", "text": PREFIXO, "cache_control": MARCA},
         {"type": "text", "text": "o texto"},
     ]
@@ -74,7 +74,7 @@ def test_anthropic_marca_o_fim_da_parte_fixa():
 
 def test_anthropic_leva_o_sufixo_no_bloco_do_texto():
     """Só o que vem antes do primeiro {texto} é fixo; o resto muda com a linha."""
-    assert prompt_content("Antes {texto} depois {texto}.", "X", marks_cache=True) == [
+    assert prompt_content("Antes {texto} depois {texto}.", "X", cache="cache_control") == [
         {"type": "text", "text": "Antes ", "cache_control": MARCA},
         {"type": "text", "text": "X depois X."},
     ]
@@ -82,15 +82,24 @@ def test_anthropic_leva_o_sufixo_no_bloco_do_texto():
 
 @pytest.mark.parametrize("template", ["{texto}\n\nInstruções depois.", "  \n{texto}", "sem marca"])
 def test_anthropic_sem_parte_fixa_antes_do_texto_nao_marca(template):
-    assert prompt_content(template, "o texto", marks_cache=True) == template.replace(
+    assert prompt_content(template, "o texto", cache="cache_control") == template.replace(
         "{texto}", "o texto"
     )
 
 
 def test_anthropic_sem_texto_nem_sufixo_manda_so_a_parte_fixa():
     """A Anthropic recusa bloco de texto vazio."""
-    assert prompt_content(TEMPLATE, "", marks_cache=True) == [
+    assert prompt_content(TEMPLATE, "", cache="cache_control") == [
         {"type": "text", "text": PREFIXO, "cache_control": MARCA},
+    ]
+
+
+def test_converse_fecha_a_parte_fixa_com_o_cache_point():
+    """O Converse do Bedrock marca o cache com um bloco próprio, depois do texto fixo."""
+    assert prompt_content(TEMPLATE, "o texto", cache="cachePoint") == [
+        {"type": "text", "text": PREFIXO},
+        {"cachePoint": {"type": "default"}},
+        {"type": "text", "text": "o texto"},
     ]
 
 
@@ -100,7 +109,7 @@ def test_anthropic_sem_texto_nem_sufixo_manda_so_a_parte_fixa():
 
 
 def test_blocos_vao_numa_mensagem_do_usuario():
-    blocos = prompt_content(TEMPLATE, "t", marks_cache=True)
+    blocos = prompt_content(TEMPLATE, "t", cache="cache_control")
     assert _messages(blocos, SEM_CORRECAO) == [("human", blocos)]
 
 
@@ -108,9 +117,9 @@ def test_texto_sem_correcao_segue_como_texto():
     assert _messages("prompt", SEM_CORRECAO) == "prompt"
 
 
-@pytest.mark.parametrize("marks_cache", [True, False])
-def test_correcao_com_resposta_bruta_mantem_o_prompt_na_primeira_mensagem(marks_cache):
-    prompt = prompt_content(TEMPLATE, "t", marks_cache=marks_cache)
+@pytest.mark.parametrize("cache", ["cache_control", "cachePoint", None])
+def test_correcao_com_resposta_bruta_mantem_o_prompt_na_primeira_mensagem(cache):
+    prompt = prompt_content(TEMPLATE, "t", cache=cache)
     mensagens = _messages(prompt, {"ai": '{"x": 1}', "human": "corrija"})
     assert mensagens == [("human", prompt), ("ai", '{"x": 1}'), ("human", "corrija")]
 
@@ -120,7 +129,7 @@ def test_correcao_sem_resposta_bruta_junta_o_pedido_ao_texto():
 
 
 def test_correcao_sem_resposta_bruta_vem_depois_do_bloco_marcado():
-    blocos = prompt_content(TEMPLATE, "t", marks_cache=True)
+    blocos = prompt_content(TEMPLATE, "t", cache="cache_control")
     assert _messages(blocos, {"ai": None, "human": "corrija"}) == [
         ("human", [*blocos, {"type": "text", "text": "\n\ncorrija"}])
     ]
@@ -134,13 +143,14 @@ def test_call_langchain_manda_os_blocos_para_a_anthropic():
         "parsing_error": None,
     }
     base_llm = MagicMock(spec=pytest.importorskip("langchain_anthropic").ChatAnthropic)
+    base_llm.model = "claude-opus-5-5"
     base_llm.with_structured_output.return_value = structured_llm
 
     with patch("dataframeit.llm._create_langchain_llm", return_value=base_llm):
         call_langchain("o texto", Resposta, TEMPLATE, _config("anthropic"))
 
     assert structured_llm.invoke.call_args[0][0] == [
-        ("human", prompt_content(TEMPLATE, "o texto", marks_cache=True))
+        ("human", prompt_content(TEMPLATE, "o texto", cache="cache_control"))
     ]
 
 
@@ -157,9 +167,9 @@ def test_agente_de_busca_manda_os_blocos_para_a_anthropic(monkeypatch):
     provider.create_tool = lambda **kwargs: SimpleNamespace(name="busca_web")
     provider.calculate_credits.return_value = 0
     chat_anthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
-    monkeypatch.setattr(
-        "dataframeit.llm._create_langchain_llm", lambda *a, **k: MagicMock(spec=chat_anthropic)
-    )
+    llm = MagicMock(spec=chat_anthropic)
+    llm.model = "claude-opus-5-5"
+    monkeypatch.setattr("dataframeit.llm._create_langchain_llm", lambda *a, **k: llm)
     monkeypatch.setattr("langchain.agents.create_agent", lambda **kwargs: AgenteFalso())
     monkeypatch.setattr("dataframeit.agent.get_provider", lambda name: provider)
 
@@ -167,14 +177,14 @@ def test_agente_de_busca_manda_os_blocos_para_a_anthropic(monkeypatch):
     call_agent("o texto", Resposta, TEMPLATE, config)
 
     assert enviado["messages"] == [
-        {"role": "user", "content": prompt_content(TEMPLATE, "o texto", marks_cache=True)}
+        {"role": "user", "content": prompt_content(TEMPLATE, "o texto", cache="cache_control")}
     ]
 
 
 @pytest.mark.parametrize("mode", ["full", "minimal"])
 def test_trace_guarda_o_prompt_em_texto(mode):
     """O trace mostra o prompt que o modelo leu, sem os blocos do cache."""
-    blocos = [*prompt_content(TEMPLATE, "o texto", marks_cache=True), "!"]
+    blocos = [*prompt_content(TEMPLATE, "o texto", cache="cache_control"), "!"]
     mensagens = [HumanMessage(content=blocos), AIMessage(content="ok")]
     trace = _extract_trace({"messages": mensagens}, "m", 0.1, mode)
     assert trace["messages"][0] == {"type": "human", "content": PREFIXO + "o texto!"}
@@ -186,7 +196,7 @@ def test_corpo_da_anthropic_leva_o_marcador_no_bloco_fixo():
     pytest.importorskip("langchain_anthropic")
     payload = _corpo(
         _config("anthropic"),
-        _messages(prompt_content(TEMPLATE, "o texto", marks_cache=True), SEM_CORRECAO),
+        _messages(prompt_content(TEMPLATE, "o texto", cache="cache_control"), SEM_CORRECAO),
     )
     assert payload["messages"] == [
         {
@@ -201,7 +211,7 @@ def test_corpo_da_anthropic_leva_o_marcador_no_bloco_fixo():
 
 def test_corpo_da_anthropic_na_correcao_mantem_o_marcador():
     pytest.importorskip("langchain_anthropic")
-    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=True)
+    blocos = prompt_content(TEMPLATE, "o texto", cache="cache_control")
     payload = _corpo(_config("anthropic"), _messages(blocos, {"ai": "{}", "human": "corrija"}))
     assert payload["messages"] == [
         {"role": "user", "content": blocos},

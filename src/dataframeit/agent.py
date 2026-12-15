@@ -40,6 +40,7 @@ from .errors import (
 )
 from .llm import (
     _USAGE_COUNTERS,
+    CacheMarker,
     LLMConfig,
     SearchConfig,
     SearchGroupConfig,
@@ -55,8 +56,9 @@ from .llm import (
     build_structured_llm,
     chat_model,
     forces_tool_choice,
-    marks_prompt_cache,
+    native_output_settings,
     native_structured_output,
+    prompt_cache_marker,
     prompt_content,
     structured_attempt,
 )
@@ -477,15 +479,15 @@ class SearchAgent:
 
     Com ``final_answer``, o agente só busca, e a resposta estruturada sai de
     uma chamada final a esse modelo (ver ``build_search_agent``).
-    ``marks_cache`` diz se o prompt vai com a parte fixa marcada para o cache
-    (``marks_prompt_cache``).
+    ``cache_marker`` diz como o prompt marca a parte fixa para o cache
+    (``prompt_cache_marker``).
     """
 
     agent: Runnable[Any, Any]
     provider: SearchProvider
     tool_name: str
     final_answer: Runnable[Any, Any] | None = None
-    marks_cache: bool = False
+    cache_marker: CacheMarker | None = None
 
 
 def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> SearchAgent:
@@ -533,6 +535,8 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     if native_structured_output(pydantic_model, llm):
         response_format: Any = ProviderStrategy(pydantic_model)
         middleware.append(_native_output_correction(pydantic_model, config.max_retries))
+        if settings := native_output_settings(pydantic_model, llm):
+            middleware.append(_with_model_settings(settings))
     elif forces_tool_choice(llm):
         response_format = ToolStrategy(pydantic_model)
     else:
@@ -556,7 +560,7 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
         provider=provider,
         tool_name=search_tool.name,
         final_answer=final_answer,
-        marks_cache=marks_prompt_cache(llm),
+        cache_marker=prompt_cache_marker(llm),
     )
 
 
@@ -652,7 +656,7 @@ def _run_agent(
     """Uma execução do agente com o prompt da linha; o uso dela entra em ``usage_total``."""
     search_config = _search_config(config)
     provider, tool_name = built.provider, built.tool_name
-    prompt = prompt_content(user_prompt, text, marks_cache=built.marks_cache)
+    prompt = prompt_content(user_prompt, text, cache=built.cache_marker)
     capture = _AgentUsageCapture(tool_name)
     try:
         result = built.agent.invoke(
@@ -747,6 +751,25 @@ def _without_thinking(messages: list[BaseMessage]) -> list[BaseMessage]:
 
 # Prefixo do id dos pedidos de correção da saída nativa no estado do agente.
 _CORRECTION_ID = "dataframeit-correcao-"
+
+
+def _with_model_settings(settings: dict[str, Any]) -> AgentMiddleware[Any, Any]:
+    """Middleware que manda ``settings`` em toda chamada ao modelo.
+
+    O agente liga ao modelo os ``model_settings`` da chamada depois do
+    ``response_format`` do ProviderStrategy, e eles vencem: assim o
+    ChatBedrockConverse recebe o ``outputConfig`` de ``native_output_settings``
+    no lugar do que ele montaria do ``response_format``.
+    """
+    from langchain.agents.middleware import ModelResponse, wrap_model_call  # noqa: PLC0415
+
+    @wrap_model_call
+    def configurar(
+        request: ModelRequest[Any], handler: Callable[[ModelRequest[Any]], ModelResponse[Any]]
+    ) -> ModelResponse[Any]:
+        return handler(request.override(model_settings={**request.model_settings, **settings}))
+
+    return configurar
 
 
 def _native_output_correction(

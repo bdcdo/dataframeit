@@ -206,7 +206,7 @@ def test_busca_por_campo_com_field_serializer_chega_a_saida():
             provider=provider,
             tool_name="busca",
             final_answer=None,
-            marks_cache=False,
+            cache_marker=None,
         )
 
     with (
