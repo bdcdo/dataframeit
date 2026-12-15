@@ -758,5 +758,6 @@ def test_malformed_backend_result_is_recorded_as_row_error(monkeypatch, parallel
         )
 
     assert result["_dataframeit_status"].tolist() == ["error"]
-    assert "KeyError: 'data'" in result["_error_details"].iloc[0]
+    # A falha ao gravar o resultado acontece depois do laço de tentativas.
+    assert result["_error_details"].iloc[0] == "[Falhou sem nova tentativa] KeyError: 'data'"
     assert result["value"].isna().all()

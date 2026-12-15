@@ -17,6 +17,7 @@ import json
 import os
 import random
 import re
+import threading
 import time
 import unicodedata
 import warnings
@@ -1816,6 +1817,23 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
     return None
 
 
+# Tentativas que retry_with_backoff fez antes de levantar, guardadas no worker
+# junto da exceção: um SDK pode reutilizar o objeto da exceção, e um atributo
+# nele valeria também para uma falha posterior, fora do laço.
+_terminal_attempts = threading.local()
+
+
+def _take_attempts(error: BaseException) -> int | None:
+    """Lê e limpa as tentativas da falha atual neste worker.
+
+    None quando o erro não saiu de retry_with_backoff, como o da construção do
+    modelo, que acontece antes do laço de tentativas.
+    """
+    value = getattr(_terminal_attempts, "value", None)
+    _terminal_attempts.value = None
+    return value[1] if value is not None and value[0] is error else None
+
+
 # Maior expoente do backoff. Com base_delay float, base_delay * 2**1024
 # levanta OverflowError ao converter o int para float; com o expoente
 # limitado, o produto chega no máximo a inf, e o min o corta em max_delay.
@@ -1896,6 +1914,7 @@ def retry_with_backoff(
 
             attempt += 1
     except Exception as error:
+        _terminal_attempts.value = (error, attempt + 1)
         if on_failure is not None:
             on_failure(error)
         raise

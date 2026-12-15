@@ -65,6 +65,7 @@ from .conditional import (
 from .errors import (
     ProviderAbortError,
     ProviderUsageLimitError,
+    _take_attempts,
     dump_response,
     get_friendly_error_message,
     is_rate_limit_error,
@@ -4242,14 +4243,17 @@ def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução intei
     # Antes da mensagem: se o texto da exceção levantar, o registro de reserva
     # assume a linha, e o uso já está no resumo.
     _add_failed_usage(token_stats, error)
+    # O número vem do laço de tentativas; o erro levantado fora dele, como o da
+    # construção do modelo, não teve nova tentativa.
+    attempts = _take_attempts(error)
     error_msg = f"{type(error).__name__}: {error}"
 
-    # Erro recuperável chegou aqui depois de esgotar as tentativas; o não
-    # recuperável, sem retry.
-    if is_recoverable_error(error):
-        error_details = f"[Falhou após {config.max_retries} tentativa(s)] {error_msg}"
-    else:
+    if not is_recoverable_error(error):
         error_details = f"[Erro não-recuperável] {error_msg}"
+    elif attempts is None:
+        error_details = f"[Falhou sem nova tentativa] {error_msg}"
+    else:
+        error_details = f"[Falhou após {attempts} tentativa(s)] {error_msg}"
     if row_already_processed and bool(reprocess_columns):
         error_details += _KEPT_VALUES_NOTE
 

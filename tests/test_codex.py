@@ -2043,7 +2043,10 @@ class TestClassificacaoDoTurnoQueFalhou:
         )
         assert len(pedidos) == 8
         assert saida["_dataframeit_status"].tolist() == ["error"] * 4
-        assert all("ProviderOverloadedError" in detalhe for detalhe in saida["_error_details"])
+        assert all(
+            detalhe.startswith("[Falhou após 2 tentativa(s)] ProviderOverloadedError")
+            for detalhe in saida["_error_details"]
+        )
 
     def test_stream_sem_conclusao_e_transitorio(self, codex_sdk, tmp_path):
         backend, client, _, turn = initialized_backend(tmp_path, codex_sdk)

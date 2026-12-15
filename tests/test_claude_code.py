@@ -847,6 +847,31 @@ def test_sobrecarga_da_api_e_repetida_como_rate_limit(sdk_falso):
     assert is_rate_limit_error(erro.value) is True
 
 
+def test_dataframeit_grava_as_tentativas_feitas_pelo_claude_code(sdk_falso):
+    sdk_falso["mensagens_do_sdk"] = _erro_da_api(529, "API Error: Overloaded")
+
+    with (
+        patch("dataframeit.core.validate_provider_dependencies"),
+        warnings.catch_warnings(),
+    ):
+        warnings.simplefilter("ignore")
+        saida = dataframeit(
+            pd.DataFrame({"texto": ["a"]}),
+            questions=SampleModel,
+            prompt="{texto}",
+            provider="claude_code",
+            max_retries=2,
+            base_delay=0.0,
+        )
+
+    assert len(sdk_falso["opcoes"]) == 2
+    assert (
+        saida["_error_details"]
+        .iloc[0]
+        .startswith("[Falhou após 2 tentativa(s)] ProviderOverloadedError: ")
+    )
+
+
 def test_custo_de_cada_tentativa_recusada_entra_no_total(sdk_falso):
     sdk_falso["por_chamada"] = [
         _erro_da_api(529, "API Error: Overloaded", custo=0.1),

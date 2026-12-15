@@ -426,6 +426,25 @@ def test_dataframeit_com_antigravity_processa_as_linhas(cli):
     assert len(falso.chamadas) == 2
 
 
+def test_dataframeit_grava_as_tentativas_feitas_pelo_antigravity(cli):
+    falha = (_saida({"status": "ERROR"}), _agy_error(short_error="internal", error_code=500), 1)
+    falso = cli(falha, falha)
+    df = pd.DataFrame({"texto": ["bom"]})
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        saida = dataframeit(
+            df, Sentimento, "{texto}", provider="antigravity", max_retries=2, base_delay=0.0
+        )
+
+    assert len(falso.chamadas) == 2
+    assert (
+        saida["_error_details"]
+        .iloc[0]
+        .startswith("[Falhou após 2 tentativa(s)] ProviderTransientError: ")
+    )
+
+
 def test_dataframeit_recusa_busca_com_antigravity(cli):
     df = pd.DataFrame({"texto": ["bom"]})
 

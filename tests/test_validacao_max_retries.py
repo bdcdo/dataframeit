@@ -56,3 +56,6 @@ def test_max_retries_define_o_total_de_tentativas(max_retries):
 
     assert llm_falso.with_structured_output.return_value.invoke.call_count == int(max_retries)
     assert resultado["_dataframeit_status"].tolist() == ["error"]
+    assert resultado["_error_details"].tolist() == [
+        f"[Falhou após {int(max_retries)} tentativa(s)] ConnectionError: rede"
+    ]
