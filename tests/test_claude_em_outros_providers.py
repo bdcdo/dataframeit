@@ -331,6 +331,14 @@ def test_converse_sem_o_sdk_da_anthropic_responde_pela_ferramenta(monkeypatch):
     assert native_structured_output(Resposta, llm) is False
 
 
+def test_converse_com_o_sdk_sem_transform_schema_responde_pela_ferramenta(monkeypatch):
+    """Um SDK da Anthropic antigo, instalado por outro pacote, não tem a função."""
+    monkeypatch.setitem(sys.modules, "anthropic", type(sys)("anthropic"))
+    llm = chat_model(_config("bedrock_converse", "us.anthropic.claude-opus-5-5"))
+
+    assert native_structured_output(Resposta, llm) is False
+
+
 def test_converse_fora_do_claude_nao_usa_a_saida_nativa_do_claude():
     """O Nova segue o padrão da integração, com a ferramenta forçada."""
     llm = chat_model(_config("bedrock_converse", "us.amazon.nova-pro-v1:0"))
@@ -454,6 +462,13 @@ def test_converse_forca_a_ferramenta_fora_do_claude(monkeypatch):
         ("google_anthropic_vertex", "claude-sonnet-5", VERTEX, "cache_control"),
         # O ChatBedrock manda o corpo do InvokeModel, que é o da Messages API.
         ("bedrock", "global.anthropic.claude-sonnet-5", {}, "cache_control"),
+        # Com beta_use_converse_api, o ChatBedrock delega ao Converse.
+        (
+            "bedrock",
+            "global.anthropic.claude-sonnet-5",
+            {"beta_use_converse_api": True},
+            "cachePoint",
+        ),
         # O Converse descarta o cache_control e repassa o bloco cachePoint.
         ("bedrock_converse", "global.anthropic.claude-sonnet-5", {}, "cachePoint"),
         (

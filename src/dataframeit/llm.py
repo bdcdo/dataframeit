@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import re
 import sys
@@ -510,17 +509,17 @@ def _is_claude(llm: BaseChatModel) -> bool:
 
 
 # Modelos do Claude sem a saída estruturada nativa, pelo nome na Messages API:
-# Claude 1, Instant, 2 e 3.x, Sonnet 4, Opus 4 e 4.1 e Sonnet 4.5. Todos estão
-# aposentados na API da Anthropic e no Foundry, onde respondem 404; um gateway
-# compatível com a Messages API que ainda os sirva recusaria o
-# `output_config.format` com 400. A lista é fechada: os modelos servidos aceitam
-# a saída estruturada (páginas de structured outputs e de deprecações da
-# Anthropic), e o nome que ela não conhece, como o de um deployment do Foundry,
-# segue com a saída nativa.
+# Claude 1, Instant, 2 e 3.x, Sonnet 4 e Opus 4 (a saída estruturada estreou no
+# Sonnet 4.5 e no Opus 4.1). Todos estão aposentados na API da Anthropic e no
+# Foundry, onde respondem 404; um gateway compatível com a Messages API que
+# ainda os sirva recusaria o `output_config.format` com 400. A lista é fechada:
+# os modelos servidos aceitam a saída estruturada (páginas de structured outputs
+# e de deprecações da Anthropic), e o nome que ela não conhece, como o de um
+# deployment do Foundry, segue com a saída nativa. O nome casa do começo ou
+# depois do prefixo do gateway (`anthropic/claude-3.5-sonnet`).
 _WITHOUT_NATIVE_OUTPUT = re.compile(
-    r"claude-(?:instant|[123])(?:[-.]|$)"
-    r"|claude-(?:sonnet|opus)-4(?:[-.][01])?(?:-\d{8})?$"
-    r"|claude-sonnet-4[-.]5(?:-\d{8})?$",
+    r"(?:^|/)claude-(?:instant-1|[12]\.\d|3[-.])"
+    r"|(?:^|/)claude-(?:sonnet|opus)-4(?:[-.]0)?(?:-\d{8})?$",
     re.IGNORECASE,
 )
 
@@ -539,13 +538,22 @@ def _native_output_supported(llm: BaseChatModel) -> bool:
     integração.
     """
     if _is_instance(llm, _BEDROCK_CONVERSE):
-        if not _is_claude(llm) or importlib.util.find_spec("anthropic") is None:
+        if not _is_claude(llm) or not _has_transform_schema():
             return False
     elif not _is_instance(llm, _CHAT_ANTHROPIC):
         return False
     elif not _is_instance(llm, *_BEDROCK_ANTHROPIC):
         return not _WITHOUT_NATIVE_OUTPUT.search(cast("Any", llm).model)
     return bool((llm.profile or {}).get("structured_output"))
+
+
+def _has_transform_schema() -> bool:
+    """Se o SDK da Anthropic instalado tem o ``transform_schema`` de ``native_output_settings``."""
+    try:
+        from anthropic import transform_schema  # noqa: F401, PLC0415
+    except ImportError:
+        return False
+    return True
 
 
 CacheMarker = Literal["cache_control", "cachePoint"]
@@ -556,15 +564,18 @@ def prompt_cache_marker(llm: BaseChatModel) -> CacheMarker | None:
 
     O ``cache_control`` é da Messages API da Anthropic, que o ChatAnthropic, os
     derivados dele, o ChatAnthropicVertex e o ChatBedrock com o Claude (o corpo
-    do InvokeModel) mandam como recebem. O ChatBedrockConverse descarta o
-    ``cache_control`` e repassa o bloco ``cachePoint`` do Converse. Nos outros
+    do InvokeModel) mandam como recebem. O ChatBedrockConverse, e o ChatBedrock
+    com ``beta_use_converse_api``, que delega a ele, descartam o
+    ``cache_control`` e repassam o bloco ``cachePoint`` do Converse. Nos outros
     modelos do Bedrock, vale o padrão de cada integração.
     """
     if _is_instance(llm, *_MESSAGES_API_CLASSES):
         return "cache_control"
     if not _is_claude(llm):
         return None
-    return "cachePoint" if _is_instance(llm, _BEDROCK_CONVERSE) else "cache_control"
+    if _is_instance(llm, _BEDROCK_CONVERSE) or getattr(llm, "beta_use_converse_api", False):
+        return "cachePoint"
+    return "cache_control"
 
 
 # Tetos da saída estruturada nativa, somados no esquema inteiro: campos fora de

@@ -397,14 +397,18 @@ APOSENTADOS_SEM_SAIDA_NATIVA = [
     "claude-sonnet-4-20250514",
     "claude-sonnet-4-0",
     "claude-opus-4-20250514",
-    "claude-opus-4-1",
-    "claude-opus-4-1-20250805",
+]
+# Os modelos com a saída estruturada, servidos ou não, e o nome que a lista não
+# conhece, como um deployment do Foundry.
+COM_SAIDA_NATIVA = [
     "claude-sonnet-4-5",
     "claude-sonnet-4-5-20250929",
     "anthropic/claude-sonnet-4.5",
-]
-# Os modelos servidos e o nome que a lista não conhece, como um deployment do Foundry.
-COM_SAIDA_NATIVA = [
+    "claude-opus-4-1",
+    "claude-opus-4-1-20250805",
+    "claude-1",
+    "claude-2",
+    "meu-deploy-claude-3",
     "claude-opus-5-5",
     "claude-sonnet-4-6",
     "claude-opus-4-5",
