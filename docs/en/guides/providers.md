@@ -201,7 +201,7 @@ result = dataframeit(
 
 ### Structured output
 
-In direct calls and in the search agent, the answer comes through Anthropic's native structured output (`output_config.format`), which constrains generation to the Pydantic model's schema. It accepts only part of JSON Schema, and the answer comes through tool calling when the model has a free-key `dict` field, `extra="allow"`, `Any`, a recursive reference, or a fixed-length tuple, or has more than 24 optional fields or more than 16 unions (`X | None` counts, list items included), summed across submodels, with a submodel used in more than one field counted once per field. Value constraints the API does not accept, such as `ge`, `le`, and `max_length`, are left out of the schema sent and are still validated by Pydantic.
+In direct calls and in the search agent, the answer comes through Anthropic's native structured output (`output_config.format`), which constrains generation to the Pydantic model's schema. It accepts only part of JSON Schema, and the answer comes through tool calling when the model has a free-key `dict` field, `extra="allow"`, `Any`, a recursive reference, or a fixed-length tuple, or has more than 24 optional fields or more than 16 unions (`X | None` counts, list items included), summed across submodels, with a submodel used in more than one field counted once per field. Value constraints the API does not accept, such as `ge`, `le`, and `max_length`, are left out of the schema sent and are still validated by Pydantic. Models without structured output (Claude 3.x and earlier, Sonnet 4, and Opus 4), already retired on the Anthropic API, answer through tool calling, for a Messages API-compatible gateway that still serves them.
 
 With native output, an answer the Pydantic model rejects goes back to the model with the correction request. In the search agent, the correction happens within the same run, without repeating the searches, and after `max_retries` rejected answers the row ends with `ProviderOutputError`, without another attempt.
 
@@ -247,10 +247,11 @@ Claude is also served through AWS and Google Cloud, and structured output follow
 | `provider` | Integration | Native output | Cache of the prompt's fixed part |
 |---|---|---|---|
 | `anthropic_bedrock` (`bedrock-runtime`) and `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` and `ChatAnthropicMantle`, from `langchain-aws[anthropic]` | Yes, when the schema fits and the model has structured output in the `langchain-aws` profile | Yes |
-| `bedrock_converse` and `bedrock` | `ChatBedrockConverse` and `ChatBedrock`, from `langchain-aws` | No: the answer comes through tool calling | No |
+| `bedrock_converse` | `ChatBedrockConverse`, from `langchain-aws` | As above, with the Anthropic SDK installed (`langchain-aws[anthropic]`), which provides the sanitized schema | Yes, with the Converse `cachePoint` block |
+| `bedrock` | `ChatBedrock`, from `langchain-aws` | No: the answer comes through tool calling | Yes |
 | `google_anthropic_vertex` | `ChatAnthropicVertex`, from `langchain-google-vertexai` | No: the answer comes through tool calling | Yes |
 
-Outside native output, the answer tool is not forced, as above. On `bedrock_converse` and `bedrock`, Claude is recognized by the provider in the ID (`global.anthropic.claude-opus-5-5`); with an application inference profile (ARN), pass `provider='anthropic'` in `model_kwargs`, which `langchain-aws` requires. On `anthropic_bedrock` and `bedrock_mantle_anthropic`, the ARN has no profile in `langchain-aws`, and the answer comes through the tool. `provider='google_vertexai'` serves only Gemini.
+Outside native output, the answer tool is not forced, as above. On `bedrock_converse` and `bedrock`, Claude is recognized by the provider in the ID (`global.anthropic.claude-opus-5-5`); with an application inference profile (ARN), pass `provider='anthropic'` in `model_kwargs`, which `langchain-aws` requires. On `anthropic_bedrock` and `bedrock_mantle_anthropic`, the ARN has no profile in `langchain-aws`, and the answer comes through the tool; on `bedrock_converse`, the profile comes from `base_model_id`. Bedrock accepts only 12 optional fields in native output, not 24; above that, the answer comes through the tool. `provider='google_vertexai'` serves only Gemini.
 
 ```python
 # pip install "langchain-aws[anthropic]"
@@ -512,7 +513,7 @@ On Bedrock, the Converse API only accepts Claude Sonnet 5 through an inference p
 
 For the legacy Bedrock API (non-converse), switch to `provider='bedrock'` keeping the same `model_kwargs`. The newer API (`bedrock_converse`) is recommended for new projects.
 
-With Claude, `provider='anthropic_bedrock'` uses native structured output and prompt caching, which `bedrock_converse` does not; see [Claude on Bedrock and Vertex AI](#claude-on-bedrock-and-vertex-ai).
+With Claude, `bedrock_converse` uses native structured output and prompt caching, like `anthropic_bedrock`; see [Claude on Bedrock and Vertex AI](#claude-on-bedrock-and-vertex-ai).
 
 ### Azure (Brazil South)
 

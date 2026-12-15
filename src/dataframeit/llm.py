@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import threading
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
-from typing import TYPE_CHECKING, Any, Generic, NoReturn, TypedDict, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, Literal, NoReturn, TypedDict, TypeVar, cast
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import OutputParserException
@@ -339,11 +340,11 @@ def build_structured_llm(
 ) -> Runnable[Any, Any]:
     """Modelo com structured output para ``pydantic_model``.
 
-    No Claude pelo ``ChatAnthropic`` e pelos derivados dele, o método é a saída
-    estruturada nativa (json_schema) quando o esquema cabe nela (ver
-    ``native_structured_output``). Fora dela, e no Claude pelas demais
-    integrações, a resposta vem pela ferramenta do esquema, sem forçá-la (ver
-    ``forces_tool_choice``). Nos demais modelos, o padrão de cada integração
+    No Claude pelo ``ChatAnthropic``, pelos derivados dele e pelo
+    ``ChatBedrockConverse``, o método é a saída estruturada nativa (json_schema)
+    quando o esquema cabe nela (ver ``native_structured_output``). Fora dela, e
+    no Claude pelas demais integrações, a resposta vem pela ferramenta do
+    esquema, sem forçá-la (ver ``forces_tool_choice``). Nos demais modelos, o padrão de cada integração
     LangChain. ``include_raw=True`` mantém a mensagem crua, de onde sai o
     ``usage_metadata``. ``llm`` é o modelo já criado; sem ele, vale o de
     ``chat_model(config)``.
@@ -351,10 +352,53 @@ def build_structured_llm(
     if llm is None:
         llm = chat_model(config)
     if native_structured_output(pydantic_model, llm):
+        if settings := native_output_settings(pydantic_model, llm):
+            from langchain_core.output_parsers import PydanticOutputParser  # noqa: PLC0415
+
+            parser = PydanticOutputParser(pydantic_object=pydantic_model)
+            return _with_parsed(llm.bind(**settings), parser)
         return llm.with_structured_output(pydantic_model, include_raw=True, method="json_schema")
     if not forces_tool_choice(llm):
         return _unforced_tool_output(llm, pydantic_model)
     return llm.with_structured_output(pydantic_model, include_raw=True)
+
+
+def native_output_settings(pydantic_model: type[BaseModel], llm: BaseChatModel) -> dict[str, Any]:
+    """O ``outputConfig`` da saída nativa no ChatBedrockConverse; vazio nas outras classes.
+
+    O ``with_structured_output`` e o ``response_format`` do langchain-aws mandam
+    o esquema do Pydantic com as restrições de valor que a API recusa, como
+    ``ge`` e ``max_length``. Aqui vai o esquema que o langchain-anthropic manda
+    (``transform_schema``, do SDK da Anthropic), sem elas, e o modelo Pydantic
+    continua a validá-las. A chamada direta liga a configuração ao modelo, e o
+    agente a passa nos ``model_settings`` da chamada, que vencem o
+    ``response_format`` do ProviderStrategy.
+    """
+    if not _is_instance(llm, _BEDROCK_CONVERSE):
+        return {}
+    from anthropic import transform_schema  # noqa: PLC0415
+
+    name = _model_title(pydantic_model)
+    json_schema = {
+        "schema": json.dumps(transform_schema(pydantic_model), ensure_ascii=False),
+        "name": name,
+        "description": pydantic_model.__doc__ or name,
+    }
+    return {
+        "output_config": {
+            "textFormat": {"type": "json_schema", "structure": {"jsonSchema": json_schema}}
+        }
+    }
+
+
+def _with_parsed(model: Runnable[Any, Any], parser: Runnable[Any, Any]) -> Runnable[Any, Any]:
+    """A saída do ``include_raw=True``: a mensagem crua, a resposta lida e o erro da leitura."""
+    from langchain_core.runnables import RunnableMap, RunnablePassthrough  # noqa: PLC0415
+
+    parse = RunnablePassthrough.assign(parsed=itemgetter("raw") | parser).with_fallbacks(
+        [RunnablePassthrough.assign(parsed=lambda _: None)], exception_key="parsing_error"
+    )
+    return RunnableMap(raw=model) | parse
 
 
 # Mensagem de sistema da resposta por ferramenta sem tool_choice. A Anthropic
@@ -375,11 +419,7 @@ def _unforced_tool_output(
     """
     from langchain_core.messages import SystemMessage, convert_to_messages  # noqa: PLC0415
     from langchain_core.output_parsers.openai_tools import PydanticToolsParser  # noqa: PLC0415
-    from langchain_core.runnables import (  # noqa: PLC0415
-        RunnableLambda,
-        RunnableMap,
-        RunnablePassthrough,
-    )
+    from langchain_core.runnables import RunnableLambda  # noqa: PLC0415
 
     instruction = SystemMessage(_TOOL_INSTRUCTION.format(tool=_model_title(pydantic_model)))
 
@@ -388,12 +428,7 @@ def _unforced_tool_output(
         return [instruction, *convert_to_messages(turns)]
 
     parser = PydanticToolsParser(tools=[pydantic_model], first_tool_only=True)
-    parse = RunnablePassthrough.assign(parsed=itemgetter("raw") | parser).with_fallbacks(
-        [RunnablePassthrough.assign(parsed=lambda _: None)], exception_key="parsing_error"
-    )
-    return (
-        RunnableLambda(with_instruction) | RunnableMap(raw=llm.bind_tools([pydantic_model])) | parse
-    )
+    return RunnableLambda(with_instruction) | _with_parsed(llm.bind_tools([pydantic_model]), parser)
 
 
 def forces_tool_choice(llm: BaseChatModel) -> bool:
@@ -473,36 +508,87 @@ def _is_claude(llm: BaseChatModel) -> bool:
     return False
 
 
+# Modelos do Claude sem a saída estruturada nativa, pelo nome na Messages API:
+# Claude 1, Instant, 2 e 3.x, Sonnet 4 e Opus 4 (a saída estruturada estreou no
+# Sonnet 4.5 e no Opus 4.1). Todos estão aposentados na API da Anthropic e no
+# Foundry, onde respondem 404; um gateway compatível com a Messages API que
+# ainda os sirva recusaria o `output_config.format` com 400. A lista é fechada:
+# os modelos servidos aceitam a saída estruturada (páginas de structured outputs
+# e de deprecações da Anthropic), e o nome que ela não conhece, como o de um
+# deployment do Foundry, segue com a saída nativa. O nome casa do começo ou
+# depois do prefixo do gateway (`anthropic/claude-3.5-sonnet`).
+_WITHOUT_NATIVE_OUTPUT = re.compile(
+    r"(?:^|/)claude-(?:instant-1|[12]\.\d|3[-.])"
+    r"|(?:^|/)claude-(?:sonnet|opus)-4(?:[-.]0)?(?:-\d{8})?$",
+    re.IGNORECASE,
+)
+
+
 def _native_output_supported(llm: BaseChatModel) -> bool:
     """Se a integração monta a saída nativa e o modelo a aceita.
 
     O ChatAnthropic e os derivados dele montam o ``output_config`` pelo
-    langchain-anthropic. Na API da Anthropic e no Foundry, vale para qualquer
-    nome. No Bedrock, que ainda serve modelos sem a saída estruturada, só com
-    ``structured_output`` no perfil que o langchain-aws dá ao ID; o ARN não tem
-    perfil.
+    langchain-anthropic, e o ChatBedrockConverse, o ``outputConfig`` de
+    ``native_output_settings``. Na API da Anthropic e no Foundry, vale para todo
+    nome fora de ``_WITHOUT_NATIVE_OUTPUT``. No Bedrock, que ainda serve modelos
+    sem a saída estruturada, só com ``structured_output`` no perfil que o
+    langchain-aws dá ao ID; o ARN só tem perfil no Converse, pelo
+    ``base_model_id``. O Converse precisa do SDK da Anthropic, de onde vem o
+    esquema saneado, e serve outros fornecedores, que seguem o padrão da
+    integração.
     """
+    if _is_instance(llm, _BEDROCK_CONVERSE):
+        return _is_claude(llm) and _has_transform_schema() and _profile_allows_native(llm)
     if not _is_instance(llm, _CHAT_ANTHROPIC):
         return False
-    if not _is_instance(llm, *_BEDROCK_ANTHROPIC):
-        return True
+    if _is_instance(llm, *_BEDROCK_ANTHROPIC):
+        return _profile_allows_native(llm)
+    return not _WITHOUT_NATIVE_OUTPUT.search(cast("Any", llm).model)
+
+
+def _profile_allows_native(llm: BaseChatModel) -> bool:
+    """Se o perfil que o langchain-aws dá ao modelo marca a saída estruturada."""
     return bool((llm.profile or {}).get("structured_output"))
 
 
-def marks_prompt_cache(llm: BaseChatModel) -> bool:
-    """Se o prompt da linha vai com a parte fixa marcada para o cache (``prompt_content``).
+def _has_transform_schema() -> bool:
+    """Se o SDK da Anthropic instalado tem o ``transform_schema`` de ``native_output_settings``."""
+    try:
+        from anthropic import transform_schema  # noqa: F401, PLC0415
+    except ImportError:
+        return False
+    return True
 
-    O marcador ``cache_control`` é da Messages API da Anthropic, que o
-    ChatAnthropic, os derivados dele e o ChatAnthropicVertex mandam no corpo. O
-    ChatBedrockConverse o descarta (o Converse marca o cache com ``cachePoint``).
+
+CacheMarker = Literal["cache_control", "cachePoint"]
+
+
+def prompt_cache_marker(llm: BaseChatModel) -> CacheMarker | None:
+    """Como o prompt da linha marca a parte fixa para o cache (``prompt_content``); None sem marca.
+
+    O ``cache_control`` é da Messages API da Anthropic, que o ChatAnthropic, os
+    derivados dele, o ChatAnthropicVertex e o ChatBedrock com o Claude (o corpo
+    do InvokeModel) mandam como recebem. O ChatBedrockConverse, e o ChatBedrock
+    com ``beta_use_converse_api``, que delega a ele, descartam o
+    ``cache_control`` e repassam o bloco ``cachePoint`` do Converse. Nos outros
+    modelos do Bedrock, vale o padrão de cada integração.
     """
-    return _is_instance(llm, *_MESSAGES_API_CLASSES)
+    if _is_instance(llm, *_MESSAGES_API_CLASSES):
+        return "cache_control"
+    if not _is_claude(llm):
+        return None
+    if _is_instance(llm, _BEDROCK_CONVERSE) or getattr(llm, "beta_use_converse_api", False):
+        return "cachePoint"
+    return "cache_control"
 
 
-# Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:
-# campos fora de `required` e uniões (anyOf, oneOf ou lista de tipos). Acima
-# deles, a API recusa a chamada com erro 400.
+# Tetos da saída estruturada nativa, somados no esquema inteiro: campos fora de
+# `required` e uniões (anyOf, oneOf ou lista de tipos). Acima deles, a API
+# recusa a chamada com erro 400. O Bedrock aceita só 12 campos opcionais em
+# todos os modelos (página de structured outputs da AWS), e a API da Anthropic e
+# o Foundry, 24.
 _ANTHROPIC_MAX_OPTIONAL = 24
+_BEDROCK_MAX_OPTIONAL = 12
 _ANTHROPIC_MAX_UNIONS = 16
 # Chaves que dão tipo a um nó do JSON Schema; o nó sem nenhuma delas é `Any`.
 _SCHEMA_KINDS = frozenset({"type", "anyOf", "oneOf", "allOf", "const", "enum"})
@@ -511,8 +597,8 @@ _SCHEMA_KINDS = frozenset({"type", "anyOf", "oneOf", "allOf", "const", "enum"})
 def native_structured_output(pydantic_model: type[BaseModel], llm: BaseChatModel) -> bool:
     """Se a resposta vem pela saída estruturada nativa da Anthropic (``output_config.format``).
 
-    Vale para o ``ChatAnthropic`` e os derivados dele (ver
-    ``_native_output_supported``).
+    Vale para o ``ChatAnthropic``, os derivados dele e o ``ChatBedrockConverse``
+    com o Claude (ver ``_native_output_supported``).
 
     A saída nativa restringe a geração ao esquema, sem a ferramenta da
     resposta, e garante o formato. Ela aceita só parte do JSON Schema: objeto
@@ -530,9 +616,15 @@ def native_structured_output(pydantic_model: type[BaseModel], llm: BaseChatModel
     return (
         schema.get("type") == "object"
         and _fits_native_output(schema, schema.get("$defs", {}), (), counts)
-        and counts["optional"] <= _ANTHROPIC_MAX_OPTIONAL
+        and counts["optional"] <= _max_optional(llm)
         and counts["union"] <= _ANTHROPIC_MAX_UNIONS
     )
+
+
+def _max_optional(llm: BaseChatModel) -> int:
+    if _is_instance(llm, *_BEDROCK_ANTHROPIC, _BEDROCK_CONVERSE):
+        return _BEDROCK_MAX_OPTIONAL
+    return _ANTHROPIC_MAX_OPTIONAL
 
 
 def _fits_native_output(
@@ -598,7 +690,7 @@ def call_langchain(
     else:
         model = build_structured_llm(pydantic_model, config, llm)
 
-    prompt = prompt_content(user_prompt, text, marks_cache=marks_prompt_cache(llm))
+    prompt = prompt_content(user_prompt, text, cache=prompt_cache_marker(llm))
     # Estado entre tentativas: depois de uma resposta recusada, a tentativa
     # seguinte leva ao modelo a resposta e o erro, porque repetir o mesmo prompt
     # tende a repetir o mesmo erro. O uso soma as tentativas cuja resposta chegou,
@@ -747,26 +839,29 @@ _ANTHROPIC_CACHE_CONTROL = {"type": "ephemeral"}
 PromptContent = str | list[str | dict[Any, Any]]
 
 
-def prompt_content(user_prompt: str, text: str, *, marks_cache: bool) -> PromptContent:
-    """O prompt da linha, com a parte fixa marcada para o cache da Anthropic.
+def prompt_content(user_prompt: str, text: str, *, cache: CacheMarker | None) -> PromptContent:
+    """O prompt da linha, com a parte fixa marcada para o cache do Claude.
 
     O cache de prompt dos providers casa o prefixo da chamada: schema (tools ou
     formato de resposta) e o template até ``{texto}`` se repetem em toda linha.
-    OpenAI e Google guardam esse prefixo sozinhos. A Anthropic só guarda até um
-    marcador ``cache_control``, que aqui fecha o bloco da parte fixa; o texto da
-    linha vai em outro bloco, depois dele. Sem parte fixa antes de ``{texto}``,
-    não há o que marcar. Prefixo abaixo do mínimo do modelo não entra no cache,
-    sem erro. ``marks_cache`` vem de ``marks_prompt_cache``.
+    OpenAI e Google guardam esse prefixo sozinhos. O Claude só guarda até um
+    marcador, que aqui fecha a parte fixa: o ``cache_control`` no bloco dela, na
+    Messages API, ou o bloco ``cachePoint`` depois dela, no Converse do Bedrock.
+    O texto da linha vai em outro bloco, depois do marcador. Sem parte fixa
+    antes de ``{texto}``, não há o que marcar. Prefixo abaixo do mínimo do
+    modelo não entra no cache, sem erro. ``cache`` vem de ``prompt_cache_marker``.
     """
     prompt = build_prompt(user_prompt, text)
-    if not marks_cache:
+    if cache is None:
         return prompt
     prefix, placeholder, _ = user_prompt.partition("{texto}")
     if not placeholder or not prefix.strip():
         return prompt
-    blocks: list[str | dict[Any, Any]] = [
-        {"type": "text", "text": prefix, "cache_control": _ANTHROPIC_CACHE_CONTROL}
-    ]
+    fixed: dict[str, Any] = {"type": "text", "text": prefix}
+    if cache == "cachePoint":
+        blocks: list[str | dict[Any, Any]] = [fixed, {"cachePoint": {"type": "default"}}]
+    else:
+        blocks = [{**fixed, "cache_control": _ANTHROPIC_CACHE_CONTROL}]
     # A Anthropic recusa bloco de texto vazio: com texto e sufixo vazios, o
     # prompt é só a parte fixa.
     if rest := prompt[len(prefix) :]:

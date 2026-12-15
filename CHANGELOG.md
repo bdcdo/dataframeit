@@ -7,6 +7,16 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- O Claude pelo `bedrock_converse` usa a saída estruturada nativa (`outputConfig`) na chamada direta e no agente de busca, quando o schema cabe nela, o perfil do langchain-aws marca o modelo com ela e o SDK da Anthropic está instalado (`langchain-aws[anthropic]`). O schema vai saneado como no `provider="anthropic"`, sem as restrições de valor que a API recusa, e o Pydantic continua a validá-las.
+- O Claude pelo `bedrock_converse` marca a parte fixa do prompt para o cache com o bloco `cachePoint`, e pelo `bedrock`, com o `cache_control` (com `beta_use_converse_api`, o `cachePoint`).
+
+### Corrigido
+
+- No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o schema com mais de 12 campos opcionais responde pela ferramenta, sem forçar: o Bedrock recusa na saída nativa mais de 12, e não 24, como a API da Anthropic.
+- Com `provider="anthropic"`, os modelos sem a saída estruturada (Claude 1, Instant, 2 e 3.x, Sonnet 4 e Opus 4) respondem pela ferramenta, sem forçar, em vez de receber o `output_config.format`, que recusariam com erro 400 num gateway compatível com a Messages API que ainda os sirva.
+
 ## [0.13.0] - 2026-12-15
 
 ### Alterado
