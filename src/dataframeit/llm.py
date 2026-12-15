@@ -871,12 +871,10 @@ def _create_langchain_llm(
 def _copy_containers(value: object) -> object:
     """Cópia dos dicts e listas de ``value``, com os demais objetos compartilhados.
 
-    As integrações do LangChain alteram os dicts que recebem: a da Anthropic,
-    por exemplo, tira ``thinking`` de ``model_kwargs`` para o campo próprio, e
-    esvaziaria o dict do usuário e o da ``LLMConfig``, de onde saem os modelos
-    seguintes. O ``deepcopy`` não serve, porque copiaria (ou recusaria, pelo
-    lock) objetos que devem ser os mesmos em todos os modelos, como o
-    ``rate_limiter`` e o ``http_client``.
+    As integrações do LangChain alteram os dicts que recebem (a da Anthropic
+    tira ``thinking`` de ``model_kwargs``). O ``deepcopy`` copiaria, ou
+    recusaria pelo lock, objetos que devem ser os mesmos em todos os modelos,
+    como o ``rate_limiter`` e o ``http_client``.
     """
     if isinstance(value, dict):
         return {key: _copy_containers(item) for key, item in value.items()}

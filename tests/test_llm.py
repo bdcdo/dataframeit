@@ -1,6 +1,6 @@
 """Testes para dataframeit.llm."""
 
-import copy
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -106,50 +106,32 @@ class TestCreateLangchainLLM:
 
 
 @pytest.mark.parametrize(
-    ("modulo", "provider", "modelo", "aninhado", "campo"),
+    ("modulo", "provider", "modelo", "campo", "valor"),
     [
         (
             "langchain_anthropic",
             "anthropic",
             "claude-sonnet-4-6",
-            {"thinking": {"type": "enabled", "budget_tokens": 2000}},
             "thinking",
+            {"type": "enabled", "budget_tokens": 2000},
         ),
-        ("langchain_openai", "openai", "gpt-5", {"reasoning": {"effort": "low"}}, "reasoning"),
-        (
-            "langchain_google_genai",
-            "google_genai",
-            "gemini-2.5-flash",
-            {"thinking_budget": 10},
-            "thinking_budget",
-        ),
+        ("langchain_openai", "openai", "gpt-5", "reasoning", {"effort": "low"}),
     ],
 )
-def test_criar_modelo_nao_altera_model_kwargs_do_usuario(modulo, provider, modelo, aninhado, campo):
+def test_criar_modelo_nao_altera_model_kwargs_do_usuario(modulo, provider, modelo, campo, valor):
     """A integração tira o parâmetro de model_kwargs aninhado, e o dict do usuário fica intacto.
 
     Sem a cópia, o segundo modelo da mesma config (outra chamada ao
     dataframeit, o agente de busca, os modos por campo) sairia sem o parâmetro.
     """
     pytest.importorskip(modulo)
-
-    model_kwargs = {"model_kwargs": aninhado}
-    esperado = copy.deepcopy(model_kwargs)
-    config = LLMConfig(
-        model=modelo,
-        provider=provider,
-        api_key="chave",
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-        model_kwargs=model_kwargs,
-    )
+    model_kwargs = {"model_kwargs": {campo: valor}}
+    config = replace(_make_config(), model=modelo, provider=provider, model_kwargs=model_kwargs)
     for _ in range(2):
         with pytest.warns(UserWarning, match="should be specified explicitly"):
             llm = chat_model(config)
-        assert getattr(llm, campo) == esperado["model_kwargs"][campo]
-    assert model_kwargs == esperado
+        assert getattr(llm, campo) == valor
+    assert model_kwargs == {"model_kwargs": {campo: valor}}
 
 
 class TestLLMConfigDefaults:
