@@ -588,7 +588,7 @@ def test_converse_tira_o_raciocinio_do_historico_da_chamada_final(monkeypatch):
 @pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
 def test_403_do_boto_sai_na_caixa_da_iam_da_aws(provider):
     """O langchain-aws repassa o ClientError do botocore, que guarda o status num dict."""
-    from botocore.exceptions import ClientError  # noqa: PLC0415
+    ClientError = pytest.importorskip("botocore.exceptions").ClientError  # noqa: N806
 
     erro = ClientError(
         {
