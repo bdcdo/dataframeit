@@ -238,7 +238,7 @@ With an API key, replace `azure_ad_token_provider` with `api_key` (or export `AN
 - Use the client, not `base_url` with `api_key` directly in `model_kwargs`: only `AnthropicFoundry` sends the key in the `x-api-key` header that Foundry authenticates it with; `ChatAnthropic` would send it as `Authorization: Bearer`.
 - Name the deployment after the model ID, which is the name the portal suggests. With another name, including one derived from the ID that langchain-anthropic does not list (such as a variant with a `-fast` suffix), the integration does not recognize the model: the default `max_tokens` drops to 4096 (pass `max_tokens` in `model_kwargs`), and `reasoning_effort` does not turn thinking on.
 
-Structured output follows the rules in the section above: Foundry accepts Claude's native output (`output_config.format`).
+Structured output follows the rules in the section above: Foundry accepts Claude's native output (`output_config.format`). The OpenAI models and the other Foundry models are in [Microsoft Azure](#microsoft-azure).
 
 ## Groq
 
@@ -309,9 +309,126 @@ result = dataframeit(
 )
 ```
 
+## Microsoft Azure
+
+Azure serves the OpenAI models and the other Microsoft Foundry models (DeepSeek, Grok, Llama, Mistral and others) through three paths, all with an API key or a Microsoft Entra ID token. Claude on Azure goes through Anthropic's Messages API, with `provider='anthropic'`: see [Claude on Microsoft Foundry](#claude-on-microsoft-foundry-azure). To serve from Brazil, provision the resource in the "Brazil South" region, as in [Brazilian region](#brazilian-region-sao-paulo).
+
+| Path | `provider` | Models | Package |
+|------|------------|--------|---------|
+| [Azure OpenAI](#azure-openai) | `azure_openai` | OpenAI models | `langchain-openai` (`openai` extra) |
+| [v1 endpoint](#v1-endpoint) | `openai` with `base_url` | OpenAI models and the other Foundry models | `langchain-openai` (`openai` extra) |
+| [langchain-azure-ai](#langchain-azure-ai) | `azure_ai` | The same as the v1 endpoint | `langchain-azure-ai` |
+
+In all of them, the name that selects the model is the deployment name, given when the model is deployed in the portal.
+
+### Azure OpenAI
+
+```bash
+pip install dataframeit[openai]
+export AZURE_OPENAI_API_KEY="your-key"
+export AZURE_OPENAI_ENDPOINT="https://<your-resource>.openai.azure.com/"
+export OPENAI_API_VERSION="<api-version>"
+```
+
+```python
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='azure_openai',
+    model='gpt-6-luna',  # the model ID
+    model_kwargs={'azure_deployment': '<deployment-name>'},
+)
+```
+
+With Microsoft Entra ID, without a key, pass the function that returns the token in `azure_ad_token_provider`:
+
+```python
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider  # pip install azure-identity
+
+token = get_bearer_token_provider(DefaultAzureCredential(), 'https://cognitiveservices.azure.com/.default')
+
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='azure_openai',
+    model='gpt-6-luna',
+    model_kwargs={
+        'azure_endpoint': 'https://<your-resource>.openai.azure.com/',
+        'azure_deployment': '<deployment-name>',
+        'api_version': '<api-version>',
+        'azure_ad_token_provider': token,
+    },
+)
+```
+
+- Pass the model ID in `model` and the deployment name in `azure_deployment`. langchain-openai uses the ID to choose between Chat Completions and the Responses API: with GPT-6, the search agent goes through the Responses API, and there `dataframeit` sends the deployment name instead of the ID. Without `azure_deployment`, `model` is the deployment name.
+- The API version (`OPENAI_API_VERSION` or `api_version`) changes often, and the Responses API needs a version that has it. Check the latest one at [aka.ms/azure-openai-api-versions](https://aka.ms/azure-openai-api-versions). To avoid depending on the version, use the [v1 endpoint](#v1-endpoint); `azure_openai` with `api_version='v1'` does not reach it.
+
+### v1 endpoint
+
+The resource's v1 endpoint follows the OpenAI API, without a version, and Microsoft recommends it for new integrations. Use `provider='openai'` with the resource's `base_url` and the deployment name in `model`:
+
+```python
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='openai',
+    model='<deployment-name>',
+    model_kwargs={'base_url': 'https://<your-resource>.openai.azure.com/openai/v1/'},
+    api_key='your-key',  # or export OPENAI_API_KEY
+)
+```
+
+With Microsoft Entra ID, pass the token function as `api_key`, inside `model_kwargs`:
+
+```python
+model_kwargs={
+    'base_url': 'https://<your-resource>.openai.azure.com/openai/v1/',
+    'api_key': get_bearer_token_provider(DefaultAzureCredential(), 'https://ai.azure.com/.default'),
+}
+```
+
+A Foundry resource has the same endpoint at `https://<your-resource>.services.ai.azure.com/openai/v1/`.
+
+### Other Foundry models
+
+DeepSeek, Grok, Llama, Mistral and the other models sold by Foundry go through the same [v1 endpoint](#v1-endpoint), with `provider='openai'` and the deployment name in `model`:
+
+```python
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='openai',
+    model='<deployment-name>',  # e.g. DeepSeek-V4
+    model_kwargs={'base_url': 'https://<your-resource>.services.ai.azure.com/openai/v1/'},
+    api_key='your-key',
+)
+```
+
+The direct call asks for the answer in the schema (`response_format` `json_schema`), and the search agent forces the answer tool. A model that accepts neither fails with a 400 error on every row: run a sample before the whole dataset.
+
+### langchain-azure-ai
+
+The `azure_ai` provider uses `AzureAIOpenAIApiChatModel` from [langchain-azure-ai](https://pypi.org/project/langchain-azure-ai/), which reaches the same v1 endpoint and takes the Azure credential directly. The package is not in dataframeit's extras:
+
+```python
+# pip install langchain-azure-ai
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='azure_ai',
+    model='<deployment-name>',
+    model_kwargs={
+        'endpoint': 'https://<your-resource>.services.ai.azure.com/openai/v1',
+        'credential': DefaultAzureCredential(),  # or the key
+    },
+)
+```
+
+With an Entra ID credential (such as `DefaultAzureCredential()`), with `project_endpoint` instead of `endpoint` or with `api_version`, the integration turns on the Responses API by default; for a model that does not accept it, such as those outside OpenAI, pass `use_responses_api=False`. Without `credential` or `api_key`, it uses `OPENAI_API_KEY` from the environment and sends it to the Azure endpoint.
+
+### Prompt cache and usage
+
+Azure caches the repeated prefix of the calls on its own, and the tokens read from the cache go into `cached_input_tokens`, as with OpenAI. `dataframeit` does not send Azure the `prompt_cache_key`, which Microsoft documents only for models before GPT-5.6.
+
 ## Brazilian region (São Paulo)
 
-The providers above use global public endpoints. To serve from Brazil, for latency, data residency or regulatory reasons, use one of the three options below. In all of them, `dataframeit` forwards `model_kwargs` straight to LangChain. Claude on Azure is in [Claude on Microsoft Foundry](#claude-on-microsoft-foundry-azure).
+The providers above use global public endpoints. To serve from Brazil, for latency, data residency or regulatory reasons, use one of the three options below. In all of them, `dataframeit` forwards `model_kwargs` straight to LangChain. Azure is in [Microsoft Azure](#microsoft-azure), and Claude on Azure in [Claude on Microsoft Foundry](#claude-on-microsoft-foundry-azure).
 
 ### Vertex AI (Gemini in `southamerica-east1`)
 
@@ -373,27 +490,9 @@ On Bedrock, the Converse API only accepts Claude Sonnet 5 through an inference p
 
 For the legacy Bedrock API (non-converse), switch to `provider='bedrock'` keeping the same `model_kwargs`. The newer API (`bedrock_converse`) is recommended for new projects.
 
-### Azure OpenAI (Brazil South)
+### Azure (Brazil South)
 
-```bash
-pip install langchain-openai
-export AZURE_OPENAI_API_KEY="your-key"
-export AZURE_OPENAI_ENDPOINT="https://<your-resource>.openai.azure.com/"
-export OPENAI_API_VERSION="2025-03-01-preview"
-```
-
-```python
-result = dataframeit(
-    df, Model, PROMPT,
-    provider='azure_openai',
-    model='gpt-6-luna',  # or the deployment name
-    model_kwargs={'azure_deployment': '<deployment-name>'},
-)
-```
-
-The region is encoded in `AZURE_OPENAI_ENDPOINT`: provision the resource in "Brazil South" via the Azure portal.
-
-The API version (`OPENAI_API_VERSION`) changes often. Check the latest stable version at [aka.ms/azure-openai-api-versions](https://aka.ms/azure-openai-api-versions).
+Provision the Azure OpenAI or Foundry resource in the "Brazil South" region in the Azure portal: the resource endpoint is then in Brazil. The setup is in [Microsoft Azure](#microsoft-azure). When deploying, choose the "Standard" deployment type, which processes the request within the resource's geography. "Global" types may process it in any Azure region, and "Data Zone" types within a Microsoft-defined zone (US, European Union or Asia-Pacific): both may process it outside Brazil. See [deployment types](https://learn.microsoft.com/azure/ai-foundry/openai/how-to/deployment-types).
 
 !!! note "Prices change"
     Prices in the tables above are standard-tier list prices per 1M tokens, with already announced changes shown in the table itself. Check current prices on the providers' official websites.
