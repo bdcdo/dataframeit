@@ -4205,20 +4205,23 @@ def _add_usage_stats(token_stats: TokenStats, usage: Usage) -> None:
     token_stats["cost_usd"] += usage.get("cost_usd") or 0
 
 
-def _add_failed_usage(token_stats: TokenStats, error: BaseException) -> None:
-    """Soma ao resumo o que a linha que falhou já gastou.
+def _add_failed_usage(token_stats: TokenStats, error: BaseException) -> int | None:
+    """Soma ao resumo o que a linha que falhou já gastou e devolve as tentativas dela.
 
     O custo vem em `cost_usd` (claude_code), e o uso das chamadas já feitas,
     em `row_usage` (LangChain sem busca e modo por campo), atributos que o
-    backend põe na exceção.
+    backend põe na exceção. As tentativas são as do laço de
+    retry_with_backoff; a falha levantada fora dele, como a da construção do
+    modelo, devolve None.
     """
     failed = _take_failed_usage(error)
     if failed is not None:
         _add_usage_stats(token_stats, failed.usage)
         token_stats["cost_usd"] += failed.cost_usd
-    else:
-        _add_usage_stats(token_stats, getattr(error, "row_usage", None) or {})
-        token_stats["cost_usd"] += getattr(error, "cost_usd", None) or 0
+        return failed.attempts
+    _add_usage_stats(token_stats, getattr(error, "row_usage", None) or {})
+    token_stats["cost_usd"] += getattr(error, "cost_usd", None) or 0
+    return None
 
 
 def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução inteira)
@@ -4241,15 +4244,15 @@ def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução intei
     """
     # Antes da mensagem: se o texto da exceção levantar, o registro de reserva
     # assume a linha, e o uso já está no resumo.
-    _add_failed_usage(token_stats, error)
+    attempts = _add_failed_usage(token_stats, error)
     error_msg = f"{type(error).__name__}: {error}"
 
-    # Erro recuperável chegou aqui depois de esgotar as tentativas; o não
-    # recuperável, sem retry.
-    if is_recoverable_error(error):
-        error_details = f"[Falhou após {config.max_retries} tentativa(s)] {error_msg}"
-    else:
+    if not is_recoverable_error(error):
         error_details = f"[Erro não-recuperável] {error_msg}"
+    elif attempts is None:
+        error_details = f"[Falhou sem nova tentativa] {error_msg}"
+    else:
+        error_details = f"[Falhou após {attempts} tentativa(s)] {error_msg}"
     if row_already_processed and bool(reprocess_columns):
         error_details += _KEPT_VALUES_NOTE
 

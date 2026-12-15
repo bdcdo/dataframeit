@@ -542,7 +542,7 @@ def test_excecao_que_sai_do_laco_grava_antes_as_linhas_processadas(
 @pytest.mark.parametrize(
     ("erro", "detalhe"),
     [
-        (ValueError("resposta ruim"), "[Falhou após 3 tentativa(s)] ValueError: resposta ruim"),
+        (ValueError("resposta ruim"), "[Falhou sem nova tentativa] ValueError: resposta ruim"),
         (_ErroIlegivel(), "[Falha ao registrar o erro] _ErroIlegivel: _ErroIlegivel()"),
     ],
     ids=["normal", "reserva"],
@@ -621,7 +621,7 @@ def test_aviso_de_rate_limit_tratado_como_erro_mantem_o_erro_da_linha(tmp_path, 
         t0_entregue.set()
 
     ckpt = tmp_path / "ckpt.csv"
-    detalhe = "[Falhou após 3 tentativa(s)] ProviderOverloadedError: 429"
+    detalhe = "[Falhou sem nova tentativa] ProviderOverloadedError: 429"
     aviso = "Rate limit detectado! Reduzindo workers de 2 para 1."
 
     with warnings.catch_warnings():

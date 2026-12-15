@@ -268,11 +268,11 @@ def test_gancho_recebe_excecao_terminal_uma_vez(factory, expected, attempts):
                 max_retries=2,
                 base_delay=0,
                 max_delay=0,
-                on_failure=received.append,
+                on_failure=lambda error, made: received.append((error, made)),
             )
 
     assert len(calls) == attempts
-    assert received == [raised.value]
+    assert received == [(raised.value, attempts)]
 
 
 def _embrulhada(causa):
