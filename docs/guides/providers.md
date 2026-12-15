@@ -205,7 +205,40 @@ Na chamada direta e no agente de busca, a resposta vem pela saída estruturada n
 
 Na saída nativa, a resposta que o modelo Pydantic recusa volta ao modelo com o pedido de correção. No agente de busca, a correção acontece dentro da mesma execução, sem repetir as buscas, e depois de `max_retries` respostas recusadas a linha termina com `ProviderOutputError`, sem nova tentativa.
 
-Com tool calling, a ferramenta da resposta é forçada só quando o modelo aceita e a chamada não pede raciocínio. O Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e os Mythos 5.1 e 5.2 não aceitam forçar a ferramenta. Com `thinking` `enabled` em `model_kwargs`, a API recusa a ferramenta forçada; com o thinking adaptive, explícito ou ligado por `reasoning_effort` (ou `effort`) sem `thinking` nos modelos que têm o esforço `xhigh` (Opus 4.7 em diante, Sonnet 5, Fable 5), a resposta forçada sairia sem raciocínio. Nesses casos a ferramenta da resposta vai sem ser forçada, e a resposta que vem sem ela volta ao modelo com o pedido de correção. No agente de busca, o agente só busca, e a resposta sai de uma chamada final que leva as buscas no contexto; a correção repete só essa chamada, sem refazer as buscas. As tentativas da linha, do agente e da chamada final, somam no teto de `max_retries`, e o uso, o trace e o `search_count` da linha somam as chamadas.
+Com tool calling, a ferramenta da resposta é forçada só quando o modelo aceita e a chamada não pede raciocínio. O Claude Opus 5.5, o Sonnet 5.5, os Fable 5.1 e 5.2 e os Mythos 5.1 e 5.2 não aceitam forçar a ferramenta, e o nome de modelo que o langchain-anthropic não reconhece, como o de um deployment do Foundry com nome próprio, também não a força. Com `thinking` `enabled` em `model_kwargs`, a API recusa a ferramenta forçada; com o thinking adaptive, explícito ou ligado por `reasoning_effort` (ou `effort`) sem `thinking` nos modelos que têm o esforço `xhigh` (Opus 4.7 em diante, Sonnet 5, Fable 5), a resposta forçada sairia sem raciocínio. Nesses casos a ferramenta da resposta vai sem ser forçada, e a resposta que vem sem ela volta ao modelo com o pedido de correção. No agente de busca, o agente só busca, e a resposta sai de uma chamada final que leva as buscas no contexto; a correção repete só essa chamada, sem refazer as buscas. As tentativas da linha, do agente e da chamada final, somam no teto de `max_retries`, e o uso, o trace e o `search_count` da linha somam as chamadas.
+
+### Claude no Microsoft Foundry (Azure)
+
+O Microsoft Foundry serve o Claude pela Messages API da Anthropic. Use `provider='anthropic'` com o cliente `AnthropicFoundry`, do SDK da Anthropic que o extra `anthropic` instala, em `model_kwargs`. O `model` é o nome do deployment.
+
+```python
+from anthropic import AnthropicFoundry
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider  # pip install azure-identity
+
+token = get_bearer_token_provider(DefaultAzureCredential(), 'https://ai.azure.com/.default')
+
+resultado = dataframeit(
+    df, Model, PROMPT,
+    provider='anthropic',
+    model='claude-opus-5-5',  # nome do deployment
+    model_kwargs={
+        'client': AnthropicFoundry(
+            resource='<seu-recurso>',
+            azure_ad_token_provider=token,
+            timeout=600,
+        ),
+    },
+)
+```
+
+Com chave de API, troque `azure_ad_token_provider` por `api_key` (ou exporte `ANTHROPIC_FOUNDRY_API_KEY`). Os modelos Mythos aceitam só o token do Entra ID.
+
+- `resource` monta o endpoint `https://<seu-recurso>.services.ai.azure.com/anthropic/`; para outro endpoint, passe `base_url` no lugar dele.
+- Passe `timeout` ao cliente. Sem ele, o SDK recusa a chamada sem streaming quando o `max_tokens` do modelo é alto, com o erro "Streaming is required for operations that may take longer than 10 minutes".
+- Use o cliente, e não `base_url` com `api_key` direto em `model_kwargs`: só o `AnthropicFoundry` manda a chave no cabeçalho `x-api-key`, com que o Foundry a autentica; o `ChatAnthropic` a mandaria como `Authorization: Bearer`.
+- Dê ao deployment o ID do modelo, que é o nome que o portal sugere. Com outro nome, inclusive um derivado do ID que o langchain-anthropic não lista (como uma variante com sufixo `-fast`), a integração não reconhece o modelo: o `max_tokens` padrão cai para 4096 (passe `max_tokens` em `model_kwargs`), o `reasoning_effort` não liga o thinking e, quando o schema não cabe na saída nativa, a ferramenta da resposta vai sem ser forçada, porque o dataframeit não sabe se o modelo a aceita.
+
+A saída estruturada segue as regras da seção acima: o Foundry aceita a saída nativa (`output_config.format`) do Claude.
 
 ## Groq
 
@@ -278,7 +311,7 @@ resultado = dataframeit(
 
 ## Servidor no Brasil (São Paulo)
 
-Os providers acima usam endpoints públicos globais. Para servir do Brasil, por latência, residência de dados ou exigência regulatória, use um dos três caminhos abaixo. Em todos eles, o `dataframeit` repassa o que vier em `model_kwargs` direto para o LangChain.
+Os providers acima usam endpoints públicos globais. Para servir do Brasil, por latência, residência de dados ou exigência regulatória, use um dos três caminhos abaixo. Em todos eles, o `dataframeit` repassa o que vier em `model_kwargs` direto para o LangChain. O Claude no Azure está em [Claude no Microsoft Foundry](#claude-no-microsoft-foundry-azure).
 
 ### Vertex AI (Gemini em `southamerica-east1`)
 

@@ -5,6 +5,7 @@ Mythos 5.1 e 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes monta
 chamada com o langchain-anthropic, sem rede.
 """
 
+import importlib
 import json
 from enum import StrEnum
 from types import SimpleNamespace
@@ -623,6 +624,8 @@ MATRIZ_MODELOS = [
     "claude-fable-5-2",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
+    # Nome que a integração não reconhece, como o de um deployment do Foundry.
+    "meu-opus",
 ]
 MATRIZ_KWARGS = [
     None,
@@ -686,6 +689,11 @@ def test_agente_nao_forca_ferramenta_que_a_api_recusa(monkeypatch, busca, model,
         # O Mythos 5.1 recusa a ferramenta forçada com erro 400.
         ("claude-mythos-5-1", None, False),
         ("claude-opus-5-5", None, False),
+        # Nome que a integração não reconhece, como o de um deployment do Foundry.
+        ("meu-deployment", None, False),
+        # Vale o perfil que a integração tem para o nome, e não o passado em model_kwargs.
+        ("meu-opus", {"profile": {"max_output_tokens": 128000}}, False),
+        ("claude-sonnet-5", {"profile": {"max_output_tokens": 128000}}, True),
     ],
 )
 def test_caminho_por_modelo_e_configuracao(model, model_kwargs, forca):
@@ -711,3 +719,72 @@ def test_chamada_direta_sem_ferramenta_forcada_corrige_a_resposta(monkeypatch):
     assert corpos[1]["messages"][-2] == {"role": "assistant", "content": "x=2"}
     assert "não veio no formato estruturado" in corpos[1]["messages"][-1]["content"]
     assert "contagem.x" in corpos[2]["messages"][-1]["content"]
+
+
+# =============================================================================
+# Claude no Microsoft Foundry (Azure)
+# =============================================================================
+#
+# O Foundry serve o Claude pela Messages API, e o dataframeit chega a ele com
+# provider="anthropic" e o cliente AnthropicFoundry em model_kwargs. O `model`
+# é o nome do deployment, que pode não ser o ID do modelo.
+
+FOUNDRY = "https://meu-recurso.services.ai.azure.com/anthropic/"
+
+
+@pytest.mark.parametrize(
+    ("pydantic_model", "model", "dados"),
+    [
+        (Resposta, "claude-opus-5-5", {"campo": "x"}),
+        (ComDict, "meu-opus", {"contagem": {"x": 2}}),
+    ],
+)
+def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, model, dados):
+    """O pedido sai do AnthropicFoundry, com o token do Entra ID, e a resposta é lida."""
+    import anthropic  # noqa: PLC0415
+
+    # A biblioteca HTTP do SDK: httpx2 nas versões novas, httpx nas antigas.
+    sdk = importlib.import_module(f"{anthropic.__name__}._exceptions")
+    http = getattr(sdk, "httpx2", None) or sdk.httpx
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    pedidos = []
+
+    def responde(request):
+        pedidos.append(request)
+        corpo = json.loads(request.content)
+        if "output_config" in corpo:
+            conteudo = [{"type": "text", "text": json.dumps(dados)}]
+        else:
+            conteudo = [{"type": "tool_use", "id": "t", "name": "ComDict", "input": dados}]
+        return http.Response(
+            200,
+            json={
+                "id": "msg",
+                "type": "message",
+                "role": "assistant",
+                "model": corpo["model"],
+                "content": conteudo,
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 3, "output_tokens": 2},
+            },
+        )
+
+    cliente = anthropic.AnthropicFoundry(
+        base_url=FOUNDRY,
+        azure_ad_token_provider=lambda: "token-do-entra",
+        timeout=600,
+        http_client=http.Client(transport=http.MockTransport(responde)),
+    )
+    config = _config(model, model_kwargs={"client": cliente})
+    resultado = call_langchain("o texto", pydantic_model, TEMPLATE, config)
+
+    assert resultado["data"] == dados
+    assert resultado["usage"]["input_tokens"] == 3
+    (pedido,) = pedidos
+    assert str(pedido.url) == FOUNDRY + "v1/messages"
+    assert pedido.headers["authorization"] == "Bearer token-do-entra"
+    corpo = json.loads(pedido.content)
+    assert corpo["model"] == model
+    assert "tool_choice" not in corpo
+    assert ("output_config" in corpo) is (pydantic_model is Resposta)

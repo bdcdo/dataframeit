@@ -67,23 +67,26 @@ As regras de versionamento, de `CHANGELOG.md` e de escrita de documentação est
 
 Os workflows de `.github/workflows/` fixam cada action pelo SHA do commit, com a versão em comentário (`uses: dono/action@<sha> # v1.2.3`), e o `actions/checkout` leva `persist-credentials: false`. O passo `zizmor` do job `quality`, em `tests.yml`, reprova a action referida por tag ou branch no lugar do SHA, o `actions/checkout` sem a chave `persist-credentials` e a permissão de escrita no nível do workflow. O `zizmor --offline` não confere o comentário de versão e aceita `persist-credentials: true`, e essas duas partes da convenção ficam a cargo da revisão do PR. O mesmo comando do passo roda na máquina local.
 
+Código, teste ou guia que depende de um campo ou função de uma integração (por exemplo, o `client` do `ChatAnthropic`) é conferido também no piso do `pyproject.toml` antes do push, porque o job `lowest-direct` instala o piso: `uv run --no-sync --with "langchain-anthropic==<piso>" pytest <arquivo de teste>` roda em segundos sobre o ambiente do projeto, sem mexer no `.venv`. Se o piso não tem o recurso, o PR sobe o piso e roda `uv lock`.
+
 A documentação tem duas árvores com o mesmo conteúdo: `docs/` em português, que é o idioma padrão do site, e `docs/en/` em inglês. Uma mudança numa página vale para as duas.
 
 ## Áreas
 
 ### Saída estruturada da Anthropic
 
-Com `provider="anthropic"`, a resposta estruturada sai do langchain-anthropic por dois caminhos de `src/dataframeit`: a chamada direta (`build_structured_llm` e `call_langchain`, em `llm.py`), da extração sem busca, e o agente de busca (`build_search_agent` e `call_agent`, em `agent.py`), da extração com busca em todos os modos (por linha, por campo, por grupo, aninhado e por item). Os providers `claude_code` e `antigravity` não passam por aqui: o schema vai no prompt ou na linha de comando do CLI.
+Com `provider="anthropic"`, a resposta estruturada sai do langchain-anthropic por dois caminhos de `src/dataframeit`: a chamada direta (`build_structured_llm` e `call_langchain`, em `llm.py`), da extração sem busca, e o agente de busca (`build_search_agent` e `call_agent`, em `agent.py`), da extração com busca em todos os modos (por linha, por campo, por grupo, aninhado e por item). Os providers `claude_code` e `antigravity` não passam por aqui: o schema vai no prompt ou na linha de comando do CLI. O Claude no Microsoft Foundry (Azure) passa: é `provider="anthropic"` com o cliente `AnthropicFoundry` em `model_kwargs["client"]` (campo do `ChatAnthropic` desde o langchain-anthropic 1.7.13), e o `model` é o nome do deployment.
 
 Estado-alvo:
 
 - O schema que cabe na saída nativa (`native_structured_output`) vai por `output_config.format`, sem ferramenta da resposta.
-- Fora da saída nativa, uma só regra, `forces_tool_choice`, decide se a ferramenta da resposta é forçada, na chamada direta e no agente. Ela não força no modelo que recusa a ferramenta forçada (lista `_ANTHROPIC_NO_FORCED_TOOL`, da documentação da Anthropic, somada à lista privada do langchain-anthropic) nem quando o corpo da chamada leva thinking ligado, explícito ou ligado pela integração a partir de `reasoning_effort`/`effort`.
+- Fora da saída nativa, uma só regra, `forces_tool_choice`, decide se a ferramenta da resposta é forçada, na chamada direta e no agente. Ela não força no nome de modelo que o langchain-anthropic não reconhece (sem perfil na integração, como o deployment do Foundry com nome próprio ou o modelo lançado depois da versão instalada; vale o perfil que a integração tem para o nome, e não o passado em `model_kwargs`), no modelo que recusa a ferramenta forçada (lista `_ANTHROPIC_NO_FORCED_TOOL`, da documentação da Anthropic, somada à lista privada do langchain-anthropic) nem quando o corpo da chamada leva thinking ligado, explícito ou ligado pela integração a partir de `reasoning_effort`/`effort`.
 - Quando a regra diz "não forçar", a chamada direta monta a ferramenta sem `tool_choice` (`_unforced_tool_output`), e o agente só busca e responde por uma chamada final, que usa o mesmo modelo. A resposta sem a ferramenta volta ao modelo com o pedido de correção.
 
 | Schema | Modelo | `thinking` ou esforço em `model_kwargs` | Chamada direta | Agente de busca |
 |---|---|---|---|---|
 | Cabe na saída nativa | Qualquer | Qualquer | Saída nativa | Saída nativa (`ProviderStrategy`) |
+| Fora da saída nativa | Nome sem perfil no langchain-anthropic (deployment do Foundry com nome próprio, modelo novo) | Qualquer | Ferramenta sem forçar | Chamada final |
 | Fora da saída nativa | Fable 5.1 e 5.2, Mythos 5.1 e 5.2, Opus 5.5, Sonnet 5.5 | Qualquer | Ferramenta sem forçar | Chamada final |
 | Fora da saída nativa | Os demais | `thinking` `enabled` ou `adaptive` | Ferramenta sem forçar | Chamada final |
 | Fora da saída nativa | Os demais, com `xhigh` no perfil (Opus 4.7 e 4.8, Opus 5, Sonnet 5, Fable 5) | `reasoning_effort` ou `effort`, sem `thinking` | Ferramenta sem forçar | Chamada final |
@@ -93,6 +96,8 @@ Definição de pronto:
 
 - [x] Nenhum corpo de chamada força a ferramenta num modelo da lista que a recusa.
 - [x] Nenhum corpo de chamada força a ferramenta com `thinking` `enabled` ou `adaptive`.
+- [x] Nenhum corpo de chamada força a ferramenta num nome de modelo sem perfil no langchain-anthropic, como o deployment do Foundry que não leva o ID do modelo.
+- [x] O pedido pelo `AnthropicFoundry`, com o token do Entra ID, sai para o endpoint `/anthropic/v1/messages` do recurso com a saída nativa ou a ferramenta sem forçar, e a resposta é lida (teste sem rede, com o transporte do cliente interceptado).
 - [x] A chamada direta e o agente decidem pela mesma função, `forces_tool_choice`, e o caminho de cada linha da tabela acima confere com ela.
 - [x] A resposta que vem sem a ferramenta volta ao modelo com o texto dela e o pedido de correção, nos dois caminhos, e conta no teto de `max_retries`.
 - [x] O modelo e a configuração que já forçavam a ferramenta e funcionavam continuam a forçá-la, salvo motivo registrado nesta seção.
@@ -100,11 +105,14 @@ Definição de pronto:
 
 Limites conhecidos:
 
-- A lista de modelos que recusam a ferramenta forçada é mantida à mão. Um modelo novo que a recuse e que não esteja nela nem na lista privada do langchain-anthropic falha com erro 400 até entrar.
+- A lista de modelos que recusam a ferramenta forçada é mantida à mão. Um modelo novo que a recuse, que esteja no perfil do langchain-anthropic e não esteja nela nem na lista privada da integração falha com erro 400 até entrar. O modelo novo que ainda não tem perfil na integração vai sem a ferramenta forçada.
+- O perfil da integração casa o nome exato, e o nome sem perfil não força a ferramenta também no modelo que a aceitaria. Deixam de forçá-la os modelos, aliases e IDs com data que a versão instalada do langchain-anthropic não lista, como o `claude-sonnet-4-5`, o `claude-opus-4-1`, o `claude-sonnet-4-5-20250929` e o `claude-mythos-preview`: sem saber o modelo, a regra fica com o que todo modelo aceita, e a resposta que vem sem a ferramenta volta ao modelo com o pedido de correção.
+- No Foundry, o caminho com o `AnthropicFoundry` foi conferido só sem rede, com o corpo e os cabeçalhos do SDK. Nenhuma chamada real confirmou o Foundry: que ele aceita a saída nativa vem da documentação da Microsoft, e que ele recusa a chave em `Authorization: Bearer` (o `ChatAnthropic` com `base_url` e `api_key`) vem do SDK da Anthropic, que a manda em `x-api-key` para o Foundry.
 - O thinking ligado a partir do esforço segue a regra do langchain-anthropic 1.9.1: só com `xhigh` no perfil do modelo. Se a integração mudar a regra, os testes da matriz reprovam no `upgrade.yml`.
 - Pela documentação da Anthropic, o thinking adaptive não impede a ferramenta forçada: a API a aceita, e a resposta forçada sai sem raciocínio. O Opus 5 e o Haiku 5.5, que pensam por padrão, seguem com a ferramenta forçada e respondem sem raciocinar quando a configuração não pede thinking nem esforço. A documentação não diz se o Sonnet 5, o Fable 5 e o Mythos 5 aceitam a ferramenta forçada; eles não estão na lista dos que a recusam e seguem forçando, sem confirmação por chamada real.
 - O Haiku 5.5 e o Mythos 5 não têm níveis de esforço (`reasoning_effort_levels`) no perfil do langchain-anthropic 1.9.1, e com esforço a integração não liga o thinking: a ferramenta continua forçada.
-- O Claude por outros providers (`bedrock`, `bedrock_converse`, `google_vertexai`) usa outras integrações LangChain, que decidem sozinhas se forçam a ferramenta; a regra acima não se aplica a elas.
+- O Claude por outros providers usa outras integrações LangChain, que decidem sozinhas se forçam a ferramenta; a regra acima não se aplica a elas. O `bedrock_converse` (langchain-aws 1.10.3) tem a própria lista de modelos que recusam a ferramenta forçada, sem o Mythos 5.1 e 5.2, e a reconhece pelo trecho do ID (`us.anthropic.claude-opus-5-5-...`). O `ChatAnthropicVertex` (langchain-google-vertexai 3.3.0, provider `google_anthropic_vertex`) força a ferramenta em qualquer modelo. O `anthropic_bedrock` e o `bedrock_mantle_anthropic` derivam do `ChatAnthropic`, mas o dataframeit só aplica a saída nativa e a regra com `provider="anthropic"`.
+- O provider `azure_ai` do `init_chat_model` (langchain-azure-ai) vai pela API compatível com a da OpenAI do Foundry, e não pela Messages API; a classe do langchain-azure-ai para o Claude (`AzureAIAnthropicChatModel`) não tem provider no `init_chat_model`.
 
 ## Exemplos
 
