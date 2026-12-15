@@ -1,6 +1,6 @@
 # Tratamento de Erros
 
-Configure as novas tentativas e monitore os erros do processamento. Falhas de configuração, como extra faltando ou parâmetro inválido, levantam exceção antes da primeira chamada ao modelo; ver [Exceções](../reference/exceptions.md). Esta página trata das falhas por linha, que não interrompem a execução.
+Configure as novas tentativas e monitore os erros do processamento. Falhas de configuração, como extra faltando ou parâmetro inválido, levantam exceção antes da primeira chamada ao modelo, e a que só aparece ao montar o modelo ou a busca, como endpoint ou credencial ausente, interrompe a execução na primeira linha; ver [Exceções](../reference/exceptions.md). Esta página trata das falhas por linha, que não interrompem a execução.
 
 ## Colunas de Status
 

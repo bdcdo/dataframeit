@@ -97,6 +97,15 @@ class ProviderUsageLimitError(ProviderAbortError):
     """Cota de uso da conta esgotada."""
 
 
+class ProviderBuildError(ProviderAbortError):
+    """Falha ao montar o modelo, o agente de busca ou a ferramenta de busca.
+
+    A montagem depende só da configuração da execução, e falharia igual em toda
+    linha. A mensagem traz a falha original, que fica também em `__cause__`, e a
+    caixa de get_friendly_error_message, que diz o que passar ou conferir.
+    """
+
+
 class ProviderConfigurationError(ValueError):
     """Configuração local incompatível com o contrato de um provider."""
 

@@ -54,6 +54,7 @@ from .llm import (
     _set_failed_usage,
     _take_failed_usage,
     build_structured_llm,
+    building,
     chat_model,
     forces_tool_choice,
     native_output_settings,
@@ -588,10 +589,11 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         Dicionário com 'data' (dados extraídos), 'usage' (metadata incluindo
         search_credits e search_count) e 'trace' (se save_trace habilitado).
     """
-    if search_agent is not None:
-        built = search_agent()
-    else:
-        built = build_search_agent(pydantic_model, config)
+    with building("do agente de busca", config.provider):
+        if search_agent is not None:
+            built = search_agent()
+        else:
+            built = build_search_agent(pydantic_model, config)
     provider, tool_name = built.provider, built.tool_name
     usage_total: Usage = {}
     # Com a chamada final, as mensagens do agente ficam para as tentativas

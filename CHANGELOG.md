@@ -7,9 +7,13 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- A falha ao montar o modelo LangChain, o modelo com saída estruturada, o agente de busca ou a ferramenta de busca, como pelo endpoint ou pela credencial ausente, interrompe a execução com `ProviderBuildError` (subclasse de `ProviderAbortError`, exportada) na primeira linha, em vez de marcar cada linha com `'error'`. As linhas que faltam ficam sem status para a retomada, e o aviso de execução interrompida traz a caixa que diz o que passar ou conferir. O modelo e o agente compartilhados pela execução guardam a falha e não são montados de novo a cada linha. (#PRNUM)
+
 ### Corrigido
 
-- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia o `max_retries` da execução, com uma tentativa só. (#438)
+- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia o `max_retries` da execução, com uma tentativa só. (#438)
 
 ## [0.14.0] - 2026-12-15
 

@@ -2335,9 +2335,12 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
                 "a entrada não é um DataFrame e a saída não traz o texto, então só um "
                 "checkpoint_path permite retomar"
             )
+        reason = token_stats["abort"].rstrip(".")
+        # O motivo em várias linhas, como o que termina na caixa da falha de
+        # montagem (ProviderBuildError), deixa o resumo numa linha própria.
+        separator = "\n" if "\n" in reason else ". "
         warnings.warn(
-            f"Execução interrompida: {token_stats['abort'].rstrip('.')}. {summary}. "
-            f"Para retomar, {how}.",
+            f"Execução interrompida: {reason}{separator}{summary}. Para retomar, {how}.",
             UserWarning,
             stacklevel=_user_stacklevel(),
         )

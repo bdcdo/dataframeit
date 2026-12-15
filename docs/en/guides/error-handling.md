@@ -1,6 +1,6 @@
 # Error Handling
 
-Configure retries and monitor processing errors. Configuration failures, such as a missing extra or an invalid parameter, raise an exception before the first call to the model; see [Exceptions](../reference/exceptions.md). This page covers per-row failures, which do not stop the run.
+Configure retries and monitor processing errors. Configuration failures, such as a missing extra or an invalid parameter, raise an exception before the first call to the model, and one that only shows up while building the model or the search, such as a missing endpoint or credential, stops the run at the first row; see [Exceptions](../reference/exceptions.md). This page covers per-row failures, which do not stop the run.
 
 ## Status Columns
 

@@ -7,6 +7,7 @@ from .conditional import field_condition
 from .core import RowResult, dataframeit
 from .errors import (
     ProviderAbortError,
+    ProviderBuildError,
     ProviderConfigurationError,
     ProviderError,
     ProviderOutputError,
@@ -47,5 +48,6 @@ __all__ = [
     "ProviderOutputError",
     "ProviderAbortError",
     "ProviderUsageLimitError",
+    "ProviderBuildError",
     "__version__",
 ]
