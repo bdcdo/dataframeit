@@ -205,7 +205,7 @@ In direct calls and in the search agent, the answer comes through Anthropic's na
 
 With native output, an answer the Pydantic model rejects goes back to the model with the correction request. In the search agent, the correction happens within the same run, without repeating the searches, and after `max_retries` rejected answers the row ends with `ProviderOutputError`, without another attempt.
 
-With tool calling, the answer tool is forced only when the model accepts it and the call does not ask for reasoning. Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.1 and 5.2 do not accept forcing the tool, and a model name that langchain-anthropic does not recognize, such as a custom-named Foundry deployment, does not force it either. With `thinking` set to `enabled` in `model_kwargs`, the API rejects the forced tool; with adaptive thinking, set explicitly or turned on by `reasoning_effort` (or `effort`) without `thinking` on the models that have the `xhigh` effort (Opus 4.7 onward, Sonnet 5, Fable 5), the forced answer would come without reasoning. In these cases the answer tool is offered without being forced, and an answer that comes without it goes back to the model with the correction request. In the search agent, the agent only searches, and the answer comes from a final call that carries the searches in its context; the correction repeats only that call, without redoing the searches. The row's attempts, of the agent and of the final call, count toward the `max_retries` limit, and the row's usage, trace, and `search_count` add up the calls.
+With tool calling, the answer tool is never forced: several models (Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, Mythos 5.1 and 5.2) reject the forced tool with a 400 error, and on the models that accept it the forced answer would come without reasoning. A system message asks for the answer through the tool, and an answer that comes without it goes back to the model with the correction request. In the search agent, the agent only searches, and the answer comes from a final call that carries the searches in its context; the correction repeats only that call, without redoing the searches. The row's attempts, of the agent and of the final call, count toward the `max_retries` limit, and the row's usage, trace, and `search_count` add up the calls.
 
 ### Claude on Microsoft Foundry (Azure)
 
@@ -236,7 +236,7 @@ With an API key, replace `azure_ad_token_provider` with `api_key` (or export `AN
 - `resource` builds the endpoint `https://<your-resource>.services.ai.azure.com/anthropic/`; for another endpoint, pass `base_url` instead.
 - Pass `timeout` to the client. Without it, the SDK refuses a non-streaming call when the model's `max_tokens` is high, with the error "Streaming is required for operations that may take longer than 10 minutes".
 - Use the client, not `base_url` with `api_key` directly in `model_kwargs`: only `AnthropicFoundry` sends the key in the `x-api-key` header that Foundry authenticates it with; `ChatAnthropic` would send it as `Authorization: Bearer`.
-- Name the deployment after the model ID, which is the name the portal suggests. With another name, including one derived from the ID that langchain-anthropic does not list (such as a variant with a `-fast` suffix), the integration does not recognize the model: the default `max_tokens` drops to 4096 (pass `max_tokens` in `model_kwargs`), `reasoning_effort` does not turn thinking on, and, when the schema does not fit native output, the answer tool is offered without being forced, because dataframeit does not know whether the model accepts it.
+- Name the deployment after the model ID, which is the name the portal suggests. With another name, including one derived from the ID that langchain-anthropic does not list (such as a variant with a `-fast` suffix), the integration does not recognize the model: the default `max_tokens` drops to 4096 (pass `max_tokens` in `model_kwargs`), and `reasoning_effort` does not turn thinking on.
 
 Structured output follows the rules in the section above: Foundry accepts Claude's native output (`output_config.format`).
 
@@ -244,13 +244,13 @@ Structured output follows the rules in the section above: Foundry accepts Claude
 
 Claude is also served through AWS and Google Cloud, and structured output follows the rules above according to the provider's LangChain integration:
 
-| `provider` | Integration | Native output | Forced tool | Cache of the prompt's fixed part |
-|---|---|---|---|---|
-| `anthropic_bedrock` (`bedrock-runtime`) and `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` and `ChatAnthropicMantle`, from `langchain-aws[anthropic]` | Yes, when the schema fits and the model has structured output in the `langchain-aws` profile | By the rules above | Yes |
-| `bedrock_converse` and `bedrock` | `ChatBedrockConverse` and `ChatBedrock`, from `langchain-aws` | No: the answer comes through tool calling | By the rules above | No |
-| `google_anthropic_vertex` | `ChatAnthropicVertex`, from `langchain-google-vertexai` | No: the answer comes through tool calling | By the rules above | Yes |
+| `provider` | Integration | Native output | Cache of the prompt's fixed part |
+|---|---|---|---|
+| `anthropic_bedrock` (`bedrock-runtime`) and `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` and `ChatAnthropicMantle`, from `langchain-aws[anthropic]` | Yes, when the schema fits and the model has structured output in the `langchain-aws` profile Yes |
+| `bedrock_converse` and `bedrock` | `ChatBedrockConverse` and `ChatBedrock`, from `langchain-aws` | No: the answer comes through tool calling No |
+| `google_anthropic_vertex` | `ChatAnthropicVertex`, from `langchain-google-vertexai` | No: the answer comes through tool calling Yes |
 
-The model is recognized by the platform's ID: `global.anthropic.claude-opus-5-5` on Bedrock and `claude-opus-5-5` on Vertex AI. With a Bedrock application inference profile (ARN), give the model in `base_model_id` for `bedrock_converse` and `bedrock`; in `anthropic_bedrock` and `bedrock_mantle_anthropic`, the ARN does not say which model it is, and the tool is not forced. `provider='google_vertexai'` serves only Gemini.
+Outside native output, the answer tool is not forced, as above. On `bedrock_converse` and `bedrock`, Claude is recognized by the provider in the ID (`global.anthropic.claude-opus-5-5`); with an application inference profile (ARN), pass `provider='anthropic'` in `model_kwargs`, which `langchain-aws` requires. On `anthropic_bedrock` and `bedrock_mantle_anthropic`, the ARN has no profile in `langchain-aws`, and the answer comes through the tool. `provider='google_vertexai'` serves only Gemini.
 
 ```python
 # pip install "langchain-aws[anthropic]"

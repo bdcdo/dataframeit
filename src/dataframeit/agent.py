@@ -46,9 +46,7 @@ from .llm import (
     Usage,
     _BuildOnce,
     _clear_failed_usage,
-    _forces_tool_choice,
     _messages,
-    _model_title,
     _parse_usage_metadata,
     _ParserUsageCapture,
     _rejected_output,
@@ -56,6 +54,7 @@ from .llm import (
     _take_failed_usage,
     build_structured_llm,
     chat_model,
+    forces_tool_choice,
     marks_prompt_cache,
     native_structured_output,
     prompt_content,
@@ -524,17 +523,17 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
     # O ProviderStrategy usa a saída estruturada nativa, e a busca segue com
     # tool_choice livre. O ToolStrategy força a ferramenta da resposta
     # (tool_choice "any"), só quando forces_tool_choice permite, a mesma regra
-    # da chamada direta. Sem nenhum dos dois, o agente só busca, e a resposta
-    # sai da chamada final, com a ferramenta do esquema sem forçar e o pedido
-    # de correção de call_langchain. O agente e a chamada final usam o mesmo
-    # modelo.
+    # da chamada direta, o que exclui o Claude. Sem nenhum dos dois, o agente
+    # só busca, e a resposta sai da chamada final, com a ferramenta do esquema
+    # sem forçar e o pedido de correção de call_langchain. O agente e a chamada
+    # final usam o mesmo modelo.
     llm = chat_model(config)
     final_answer = None
     system_prompt = None
     if native_structured_output(pydantic_model, llm):
         response_format: Any = ProviderStrategy(pydantic_model)
         middleware.append(_native_output_correction(pydantic_model, config.max_retries))
-    elif _forces_tool_choice(llm):
+    elif forces_tool_choice(llm):
         response_format = ToolStrategy(pydantic_model)
     else:
         response_format = None
@@ -681,11 +680,10 @@ def _run_agent(
     return result
 
 
-# Pedido da chamada final, depois das buscas do agente. A ferramenta não é
-# forçada, e o pedido a nomeia.
+# Pedido da chamada final, depois das buscas do agente. A mensagem de sistema
+# de build_structured_llm nomeia a ferramenta da resposta.
 _FINAL_ANSWER_REQUEST = (
-    "Com base no pedido original e nos resultados das buscas acima, registre a "
-    "resposta completa chamando a ferramenta `{tool}`."
+    "Com base no pedido original e nos resultados das buscas acima, registre a resposta completa."
 )
 # Blocos de raciocínio da Anthropic numa mensagem do modelo.
 _THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
@@ -707,8 +705,7 @@ def _final_answer(
     """
     from langchain_core.messages import convert_to_messages  # noqa: PLC0415
 
-    request = _FINAL_ANSWER_REQUEST.format(tool=_model_title(pydantic_model))
-    sent = convert_to_messages(_messages(request, correction, searched))
+    sent = convert_to_messages(_messages(_FINAL_ANSWER_REQUEST, correction, searched))
     parsed, raw_message = structured_attempt(model, pydantic_model, sent, correction, usage_total)
     return parsed, [*sent, raw_message]
 
