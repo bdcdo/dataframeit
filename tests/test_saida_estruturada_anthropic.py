@@ -1,7 +1,7 @@
 """Saída estruturada da Anthropic: nativa quando o esquema cabe, ferramenta quando não cabe.
 
 Os modelos atuais da Anthropic (Claude Opus 5.5, Sonnet 5.5, Fable 5.1 e 5.2 e
-Mythos 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes montam o corpo real da
+Mythos 5.1 e 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes montam o corpo real da
 chamada com o langchain-anthropic, sem rede.
 """
 
@@ -125,16 +125,6 @@ def test_esquema_fora_da_saida_nativa_usa_a_ferramenta(monkeypatch):
 
     assert "output_config" not in payload
     assert payload["tool_choice"] == {"type": "tool", "name": "ComDict"}
-
-
-def test_esquema_fora_da_saida_nativa_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch):
-    """O langchain-anthropic deixa o tool_choice livre; a falta da ferramenta vira correção."""
-    with pytest.warns(UserWarning, match="forced tool calling"):
-        llm = build_structured_llm(ComDict, _config("claude-opus-5-5"))
-    payload = _corpo_enviado(monkeypatch, llm, "oi")
-
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
 
 
 def test_agente_com_esquema_fora_da_saida_nativa_usa_a_ferramenta(monkeypatch, busca):
@@ -408,8 +398,7 @@ def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
 
 
 def test_agente_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch, busca):
-    with pytest.warns(UserWarning, match="forced tool calling"):
-        agente = build_search_agent(ComDict, _config_de_busca("claude-opus-5-5")).agent
+    agente = build_search_agent(ComDict, _config_de_busca("claude-opus-5-5")).agent
     payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
 
     assert "tool_choice" not in payload
@@ -417,21 +406,6 @@ def test_agente_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch, busca):
     assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
     # Sem a ferramenta da resposta, o esquema vai no system prompt, para guiar as buscas.
     assert '"contagem"' in payload["system"]
-
-
-def test_agente_nao_forca_ferramenta_com_thinking_ligado(monkeypatch, busca):
-    """Com thinking, a API recusa ferramenta forçada também nos modelos que a aceitam."""
-    config = _config(
-        "claude-sonnet-5",
-        model_kwargs={"thinking": {"type": "adaptive"}},
-        search_config=SearchConfig(enabled=True),
-    )
-    with pytest.warns(UserWarning, match="forced tool calling"):
-        agente = build_search_agent(ComDict, config).agent
-    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
-
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
 
 
 _PENSAMENTO = {"type": "thinking", "thinking": "", "signature": "s"}
@@ -474,8 +448,7 @@ def test_agente_responde_por_chamada_final_sem_forcar_ferramenta(monkeypatch, ta
             _registro({"contagem": {"x": 2}}),
         ],
     )
-    with pytest.warns(UserWarning, match="forced tool calling"):
-        resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(), save_trace="full")
+    resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(), save_trace="full")
 
     assert resultado["data"] == {"contagem": {"x": 2}}
     assert resultado["_retry_info"]["retries"] == 0
@@ -516,7 +489,7 @@ def test_chamada_final_corrige_sem_refazer_as_buscas(monkeypatch, tavily_sem_red
             _registro({"contagem": {"x": 2}}),
         ],
     )
-    with pytest.warns(UserWarning, match="forced tool calling|Tentativa 1/3"):
+    with pytest.warns(UserWarning, match="Tentativa 1/3"):
         resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=3))
 
     assert resultado["data"] == {"contagem": {"x": 2}}
@@ -525,17 +498,15 @@ def test_chamada_final_corrige_sem_refazer_as_buscas(monkeypatch, tavily_sem_red
     assert resultado["usage"]["search_count"] == 1
     corpos = _corpos(chamadas)
     assert [tool["name"] for tool in corpos[3]["tools"]] == ["ComDict"]
-    # Sem a resposta crua no erro do parser, o pedido de correção vai junto do
-    # pedido final, como na chamada direta. A resposta vazia do agente sai, e
-    # uma resposta só de texto fecha as buscas: o resultado da busca não vai na
-    # mesma mensagem do pedido final.
+    # A resposta sem a ferramenta volta ao modelo, seguida do pedido de
+    # correção. A resposta vazia do agente sai, e uma resposta só de texto fecha
+    # as buscas: o resultado da busca não vai na mesma mensagem do pedido final.
     mensagens = corpos[3]["messages"]
-    assert [bloco["type"] for bloco in mensagens[-3]["content"]] == ["tool_result"]
-    assert mensagens[-2]["role"] == "assistant"
-    assert mensagens[-2] == {"role": "assistant", "content": "Buscas concluídas."}
-    pedido = mensagens[-1]["content"]
-    assert "ComDict" in pedido
-    assert "não veio no formato estruturado" in pedido
+    assert [bloco["type"] for bloco in mensagens[-5]["content"]] == ["tool_result"]
+    assert mensagens[-4] == {"role": "assistant", "content": "Buscas concluídas."}
+    assert "ComDict" in mensagens[-3]["content"]
+    assert mensagens[-2] == {"role": "assistant", "content": "contagem: x=2"}
+    assert "não veio no formato estruturado" in mensagens[-1]["content"]
     assert all(mensagem["role"] != "assistant" or mensagem["content"] for mensagem in mensagens)
 
 
@@ -545,7 +516,7 @@ def test_chamada_final_esgota_o_teto_da_linha(monkeypatch, tavily_sem_rede):
         monkeypatch, ["resposta do agente", "sem ferramenta", "de novo sem ferramenta"]
     )
     with (
-        pytest.warns(UserWarning, match="forced tool calling|Tentativa 1/2"),
+        pytest.warns(UserWarning, match="Tentativa 1/2"),
         pytest.raises(ValueError, match="Structured output retornou None") as info,
     ):
         call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=2))
@@ -569,7 +540,7 @@ def test_falha_do_agente_refaz_a_execucao(monkeypatch, tavily_sem_rede):
         return ChatResult(generations=[ChatGeneration(message=resposta)])
 
     monkeypatch.setattr(ChatAnthropic, "_generate", generate)
-    with pytest.warns(UserWarning, match="forced tool calling|Tentativa 1/2"):
+    with pytest.warns(UserWarning, match="Tentativa 1/2"):
         resultado = call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=2))
 
     assert resultado["data"] == {"contagem": {}}
@@ -606,10 +577,137 @@ def test_duracao_do_trace_e_a_da_tentativa_que_respondeu(monkeypatch):
     assert resultado["trace"]["duration_seconds"] == 0.5
 
 
-def test_sem_a_lista_privada_do_langchain_anthropic_nao_forca(monkeypatch):
-    """Se a função privada sumir, o agente usa a chamada final, que serve a qualquer modelo."""
+def test_sem_a_lista_privada_do_langchain_anthropic_vale_a_do_dataframeit(monkeypatch):
+    """Se a função privada sumir, a lista do dataframeit continua a valer."""
     from langchain_anthropic import chat_models  # noqa: PLC0415
 
     monkeypatch.delattr(chat_models, "_supports_forced_tool_choice")
 
+    assert forces_tool_choice(_config("claude-sonnet-5")) is True
+    assert forces_tool_choice(_config("claude-mythos-5-1")) is False
+
+
+def test_lista_privada_do_langchain_anthropic_tambem_vale(monkeypatch):
+    """Modelo que só a integração marca como sem ferramenta forçada não a força."""
+    from langchain_anthropic import chat_models  # noqa: PLC0415
+
+    monkeypatch.setattr(chat_models, "_supports_forced_tool_choice", lambda model: False)
+
     assert forces_tool_choice(_config("claude-sonnet-5")) is False
+
+
+# =============================================================================
+# Regra única de quando a ferramenta é forçada (guarda da área)
+# =============================================================================
+#
+# Os casos montam o corpo real do langchain-anthropic, sem rede. A lista de
+# modelos que recusam a ferramenta forçada vem da documentação da Anthropic e
+# fica aqui à parte da de src/, para que uma mudança numa não passe calada.
+
+RECUSAM_FERRAMENTA_FORCADA = (
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-mythos-5-1",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+)
+MATRIZ_MODELOS = [
+    "claude-haiku-4-5",
+    "claude-opus-4-6",
+    "claude-opus-4-7",
+    "claude-sonnet-5",
+    "claude-opus-5",
+    "claude-haiku-5-5",
+    "claude-mythos-5-1",
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+]
+MATRIZ_KWARGS = [
+    None,
+    {"reasoning_effort": "high"},
+    {"effort": "low"},
+    {"thinking": {"type": "adaptive"}},
+]
+
+
+def _forcada(payload) -> bool:
+    return (payload.get("tool_choice") or {}).get("type") in {"any", "tool"}
+
+
+def _confere_corpo(model, payload):
+    """Ferramenta forçada só em modelo que a aceita e sem thinking ligado no corpo."""
+    if _forcada(payload):
+        assert not model.startswith(RECUSAM_FERRAMENTA_FORCADA)
+        assert (payload.get("thinking") or {}).get("type") not in {"enabled", "adaptive"}
+
+
+@pytest.mark.parametrize("model_kwargs", MATRIZ_KWARGS)
+@pytest.mark.parametrize("model", MATRIZ_MODELOS)
+def test_chamada_direta_nao_forca_ferramenta_que_a_api_recusa(monkeypatch, model, model_kwargs):
+    config = _config(model, model_kwargs=model_kwargs)
+    payload = _corpo_enviado(monkeypatch, build_structured_llm(ComDict, config), "oi")
+
+    _confere_corpo(model, payload)
+    assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
+    assert _forcada(payload) is forces_tool_choice(config)
+
+
+@pytest.mark.parametrize("model_kwargs", MATRIZ_KWARGS)
+@pytest.mark.parametrize("model", MATRIZ_MODELOS)
+def test_agente_nao_forca_ferramenta_que_a_api_recusa(monkeypatch, busca, model, model_kwargs):
+    config = _config(model, model_kwargs=model_kwargs, search_config=SearchConfig(enabled=True))
+    agente = build_search_agent(ComDict, config).agent
+    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
+
+    _confere_corpo(model, payload)
+    assert _forcada(payload) is forces_tool_choice(config)
+    if not _forcada(payload):
+        # Sem a ferramenta da resposta, o agente só busca.
+        assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
+
+
+@pytest.mark.parametrize(
+    ("model", "model_kwargs", "forca"),
+    [
+        # Modelos e configurações que já forçavam a ferramenta continuam a forçá-la.
+        ("claude-sonnet-5", None, True),
+        ("claude-opus-5", None, True),
+        ("claude-haiku-5-5", None, True),
+        ("claude-opus-5", {"thinking": {"type": "disabled"}}, True),
+        # Sem o esforço xhigh no perfil, a integração não liga o thinking.
+        ("claude-opus-4-6", {"reasoning_effort": "high"}, True),
+        ("claude-haiku-5-5", {"reasoning_effort": "high"}, True),
+        # O esforço liga o thinking adaptive no corpo, e a resposta forçada sairia sem ele.
+        ("claude-opus-4-7", {"reasoning_effort": "high"}, False),
+        ("claude-sonnet-5", {"effort": "high"}, False),
+        ("claude-sonnet-5", {"thinking": {"type": "adaptive"}}, False),
+        # O Mythos 5.1 recusa a ferramenta forçada com erro 400.
+        ("claude-mythos-5-1", None, False),
+        ("claude-opus-5-5", None, False),
+    ],
+)
+def test_caminho_por_modelo_e_configuracao(model, model_kwargs, forca):
+    assert forces_tool_choice(_config(model, model_kwargs=model_kwargs)) is forca
+
+
+def test_chamada_direta_sem_ferramenta_forcada_corrige_a_resposta(monkeypatch):
+    """Resposta só em texto e argumentos fora do esquema voltam ao modelo com a correção."""
+    chamadas = _respostas_do_modelo(
+        monkeypatch,
+        ["x=2", _registro({"contagem": {"x": "dois"}}), _registro({"contagem": {"x": 2}})],
+    )
+    with pytest.warns(UserWarning, match="Tentativa"):
+        resultado = call_langchain(
+            "o texto", ComDict, TEMPLATE, _config("claude-mythos-5-1", max_retries=3)
+        )
+
+    assert resultado["data"] == {"contagem": {"x": 2}}
+    assert resultado["usage"]["input_tokens"] == 30
+    corpos = _corpos(chamadas)
+    assert all("tool_choice" not in corpo for corpo in corpos)
+    # A resposta em texto volta ao modelo antes do pedido de correção.
+    assert corpos[1]["messages"][-2] == {"role": "assistant", "content": "x=2"}
+    assert "não veio no formato estruturado" in corpos[1]["messages"][-1]["content"]
+    assert "contagem.x" in corpos[2]["messages"][-1]["content"]
