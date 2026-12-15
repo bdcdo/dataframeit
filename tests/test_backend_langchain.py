@@ -5,14 +5,18 @@ import sys
 import threading
 import time
 import warnings
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 from pydantic import BaseModel, Field
+from typing_extensions import override
 
+from dataframeit import llm as llm_module
 from dataframeit.core import dataframeit
-from dataframeit.llm import _BuildOnce
+from dataframeit.errors import ProviderUsageLimitError, get_friendly_error_message
+from dataframeit.llm import _BuildOnce, building
 
 
 class Resposta(BaseModel):
@@ -76,26 +80,9 @@ def _agente_falso(modelo):
 
 
 def _rodar_com_busca(modelo, parallel_requests, **kwargs):
-    montagens, create_agent = _agente_falso(modelo)
-    provider = MagicMock()
-    provider.create_tool = lambda **kw: MagicMock(name="ferramenta")
-    provider.calculate_credits.return_value = 0
-
-    with (
-        patch("dataframeit.llm._create_langchain_llm", return_value=object()) as criar,
-        patch("langchain.agents.create_agent", create_agent),
-        patch("dataframeit.agent.get_provider", return_value=provider),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-    ):
-        resultado = dataframeit(
-            pd.DataFrame({"texto": TEXTOS}),
-            modelo,
-            "Responda {texto}",
-            use_search=True,
-            parallel_requests=parallel_requests,
-            **kwargs,
-        )
+    resultado, _, _, criar, montagens = _executar(
+        pd.DataFrame({"texto": TEXTOS}), modelo, parallel_requests, use_search=True, **kwargs
+    )
     return resultado, criar, montagens
 
 
@@ -152,50 +139,129 @@ def test_overrides_por_campo_e_por_grupo_mantem_o_modelo_compartilhado(parallel_
     assert len({id(m["model"]) for m in montagens}) == 1
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {},
-        {"use_search": True},
-        {"use_search": True, "search_per_field": True},
-        {
-            "use_search": True,
-            "search_per_field": True,
-            "search_groups": {"g": {"fields": ["primeiro", "segundo"]}},
-        },
-    ],
-)
-@pytest.mark.parametrize("parallel_requests", [1, 3])
-def test_erro_de_construcao_e_erro_da_linha_em_todos_os_modos(parallel_requests, kwargs):
-    modelo = DoisCampos if kwargs.get("search_per_field") else Resposta
+_MODOS_DE_BUSCA = [
+    {"use_search": True},
+    {"use_search": True, "search_per_field": True},
+    {
+        "use_search": True,
+        "search_per_field": True,
+        "search_groups": {"g": {"fields": ["primeiro", "segundo"]}},
+    },
+]
+# Cada ponto de montagem com os modos que passam por ele.
+_FALHAS_DE_MONTAGEM = [
+    *[("modelo", modo) for modo in [{}, *_MODOS_DE_BUSCA]],
+    ("modelo estruturado", {}),
+    *[("ferramenta de busca", modo) for modo in _MODOS_DE_BUSCA],
+    *[("agente de busca", modo) for modo in _MODOS_DE_BUSCA],
+]
+
+
+def _parada(alvo, resto):
+    """Começo do aviso da execução interrompida pela falha de montagem."""
+    return (
+        f"Execução interrompida: ProviderBuildError: A montagem {alvo} falhou, e a mesma "
+        f"configuração falharia em toda linha. {resto}"
+    )
+
+
+class _ErroIlegivel(Exception):
+    @override
+    def __str__(self):
+        msg = "str quebrado"
+        raise RuntimeError(msg)
+
+
+def _executar(df, modelo, parallel_requests, falha=None, erro=None, **kwargs):
+    """Roda com o provider e o agente falsos; `falha` é o ponto de montagem que levanta `erro`.
+
+    Devolve o resultado, o texto dos avisos, quantas vezes o ponto que falha foi
+    montado, o mock que cria o modelo LangChain e as montagens do agente.
+    """
+    tentativas = []
+
+    def falhar(*_args, **_kwargs):
+        tentativas.append(1)
+        raise erro or ValueError("sem chave")
+
+    llm: Any = object() if kwargs.get("use_search") else _llm_falso()
+    if falha == "modelo estruturado":
+        llm.with_structured_output.side_effect = falhar
+    montagens, create_agent = _agente_falso(modelo)
     provider = MagicMock()
-    provider.create_tool = lambda **kw: MagicMock(name="ferramenta")
+    provider.create_tool = (
+        falhar if falha == "ferramenta de busca" else lambda **_kw: MagicMock(name="ferramenta")
+    )
+    provider.calculate_credits.return_value = 0
     with (
         patch(
-            "dataframeit.llm._create_langchain_llm", side_effect=ValueError("sem chave")
+            "dataframeit.llm._create_langchain_llm",
+            side_effect=falhar if falha == "modelo" else None,
+            return_value=llm,
         ) as criar,
+        patch(
+            "langchain.agents.create_agent", falhar if falha == "agente de busca" else create_agent
+        ),
         patch("dataframeit.agent.get_provider", return_value=provider),
         patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core.validate_search_dependencies"),
-        warnings.catch_warnings(),
+        warnings.catch_warnings(record=True) as avisos,
     ):
-        warnings.simplefilter("ignore")
+        warnings.simplefilter("always")
         resultado = dataframeit(
-            pd.DataFrame({"texto": ["a", "b"]}),
-            modelo,
-            "Responda {texto}",
-            parallel_requests=parallel_requests,
-            **kwargs,
+            df, modelo, "Responda {texto}", parallel_requests=parallel_requests, **kwargs
         )
+    textos = [str(aviso.message) for aviso in avisos]
+    return resultado, textos, len(tentativas), criar, montagens
 
-    assert resultado["_dataframeit_status"].tolist() == ["error", "error"]
-    # A construção acontece antes do laço de tentativas, e a falha não fica em
-    # cache: cada linha tenta construir de novo, uma vez.
-    assert (
-        resultado["_error_details"].tolist()
-        == ["[Falhou sem nova tentativa] ValueError: sem chave"] * 2
+
+@pytest.mark.parametrize(("falha", "kwargs"), _FALHAS_DE_MONTAGEM)
+@pytest.mark.parametrize("parallel_requests", [1, 3])
+def test_falha_de_montagem_interrompe_a_execucao(parallel_requests, falha, kwargs):
+    modelo = DoisCampos if kwargs.get("search_per_field") else Resposta
+    df = pd.DataFrame({"texto": TEXTOS})
+
+    resultado, avisos, montado, _, _ = _executar(df, modelo, parallel_requests, falha, **kwargs)
+
+    # A primeira falha para a execução: nenhuma linha fica com erro, e as que
+    # faltam ficam sem status, para a retomada.
+    assert resultado["_dataframeit_status"].isna().all()
+    assert not any("Falha ao processar linha" in aviso for aviso in avisos)
+    interrompida = [aviso for aviso in avisos if aviso.startswith("Execução interrompida")]
+    assert len(interrompida) == 1
+    alvo = "do agente de busca" if kwargs else "do modelo"
+    assert interrompida[0].startswith(_parada(alvo, "ValueError: sem chave\n"))
+    assert get_friendly_error_message(ValueError("sem chave"), "openai") in interrompida[0]
+    assert f"\n{len(TEXTOS)} linha(s) ficaram sem status." in interrompida[0]
+    # Só as linhas já em andamento chegam a montar antes da parada.
+    assert 1 <= montado <= parallel_requests
+
+    retomado, avisos, _, _, _ = _executar(
+        resultado, modelo, parallel_requests, resume=True, **kwargs
     )
-    assert criar.call_count >= 2
+
+    # Todas processadas: a saída sai sem as colunas de status.
+    assert "_dataframeit_status" not in retomado.columns
+    for campo in modelo.model_fields:
+        assert retomado[campo].tolist() == ["ok"] * len(TEXTOS)
+    assert not any("Execução interrompida" in aviso for aviso in avisos)
+
+
+@pytest.mark.parametrize("parallel_requests", [1, 3])
+def test_falha_de_montagem_sem_texto_tambem_interrompe(parallel_requests):
+    """A exceção cujo __str__ levanta para a execução, com o repr dela e sem a caixa."""
+    resultado, [aviso], _, _, _ = _executar(
+        pd.DataFrame({"texto": TEXTOS}),
+        Resposta,
+        parallel_requests,
+        "modelo",
+        erro=_ErroIlegivel(),
+    )
+
+    assert resultado["_dataframeit_status"].isna().all()
+    assert aviso.startswith(
+        _parada("do modelo", f"_ErroIlegivel: _ErroIlegivel(). {len(TEXTOS)} linha(s) ficaram")
+    )
 
 
 def test_build_once_nao_guarda_falha():
@@ -214,6 +280,14 @@ def test_build_once_nao_guarda_falha():
     assert unico() == "modelo"
     assert unico() == "modelo"
     assert len(tentativas) == 2
+
+
+def test_abort_levantado_na_montagem_segue_como_veio():
+    """A montagem que levanta ProviderAbortError não ganha o embrulho de ProviderBuildError."""
+    cota = ProviderUsageLimitError("cota esgotada")
+    with pytest.raises(ProviderUsageLimitError) as levantado, building("do modelo"):
+        raise cota
+    assert levantado.value is cota
 
 
 def test_build_once_constroi_uma_vez_entre_threads():
@@ -244,21 +318,51 @@ def test_build_once_constroi_uma_vez_entre_threads():
     assert len({id(r) for r in resultados}) == 1
 
 
-def test_erro_de_construcao_continua_sendo_erro_da_linha():
-    """Chave ausente marca as linhas como erro, sem exceção antes do processamento."""
+@pytest.mark.usefixtures("sem_ambiente_do_azure")
+@pytest.mark.parametrize("parallel_requests", [1, 3])
+def test_azure_sem_endpoint_para_na_primeira_linha_e_diz_o_que_configurar(parallel_requests):
+    """O caso medido: sem endpoint, o AzureChatOpenAI falha ao ser criado, sem rede."""
+    pytest.importorskip("langchain_openai")
     with (
-        patch("dataframeit.llm._create_langchain_llm", side_effect=ValueError("sem chave")),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.warns(UserWarning, match="Falha ao processar linha"),
+        patch(
+            "dataframeit.llm._create_langchain_llm", wraps=llm_module._create_langchain_llm
+        ) as criar,
+        warnings.catch_warnings(record=True) as avisos,
     ):
+        warnings.simplefilter("always")
         resultado = dataframeit(
-            pd.DataFrame({"texto": ["a", "b"]}),
+            pd.DataFrame({"texto": ["a", "b", "c"]}),
             Resposta,
             "Responda {texto}",
-            max_retries=1,
+            provider="azure_openai",
+            model="gpt-4o",
+            model_kwargs={
+                "azure_deployment": "d",
+                "api_version": "2025-03-01-preview",
+                "api_key": "k",
+            },
+            parallel_requests=parallel_requests,
         )
 
-    assert resultado["_dataframeit_status"].tolist() == ["error", "error"]
+    assert 1 <= criar.call_count <= parallel_requests
+    assert resultado["_dataframeit_status"].isna().all()
+    [aviso] = [str(a.message) for a in avisos]
+    assert aviso.startswith(
+        _parada(
+            "do modelo",
+            "ValidationError: 1 erro(s): AzureChatOpenAI: Value error, Must provide one of "
+            "the `base_url` or `azure_endpoint` arguments",
+        )
+    )
+    # O input_value do ValidationError repetiria o api_key passado ao modelo.
+    assert "input_value" not in aviso
+    assert "'k'" not in aviso
+    assert "CONFIGURAÇÃO DO AZURE OPENAI INCOMPLETA" in aviso
+    assert "'azure_endpoint': 'https://<recurso>.openai.azure.com/'" in aviso
+    assert aviso.endswith(
+        "╝\n3 linha(s) ficaram sem status. Para retomar, rode de novo com resume=True "
+        "sobre esta saída."
+    )
 
 
 def test_import_nao_altera_loggers_de_outras_bibliotecas():

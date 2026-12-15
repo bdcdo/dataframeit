@@ -253,7 +253,7 @@ if '_dataframeit_status' in resultado.columns:
     print(erros['_error_details'])
 ```
 
-Falhas de configuração (extra faltando, parâmetro inválido) levantam exceção antes da primeira chamada. Falhas numa linha não interrompem a execução: a linha fica com status `'error'` e o motivo em `_error_details`. Ver [Exceções](exceptions.md).
+Falhas de configuração (extra faltando, parâmetro inválido) levantam exceção antes da primeira chamada, e a que só aparece ao montar o modelo ou a busca (endpoint ou credencial ausente) interrompe a execução na primeira linha. Falhas numa linha não interrompem a execução: a linha fica com status `'error'` e o motivo em `_error_details`. Ver [Exceções](exceptions.md).
 
 ---
 

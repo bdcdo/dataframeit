@@ -177,7 +177,7 @@ Limites conhecidos:
 
 ### Mensagens de erro
 
-As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado; o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete.
+As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado; o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete, e a linha "Detalhes" da caixa mostra o mesmo (`shown_error_text`), com o nome do modelo no erro do validador do modelo inteiro.
 
 Estado-alvo:
 
@@ -190,7 +190,7 @@ Definição de pronto:
 - [x] Nenhuma caixa monta a moldura fora de `_framed_box`.
 - [x] O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` aponta a permissão IAM, com a mensagem do erro, que nomeia a identidade e a ação negadas.
 - [x] O `tests/test_caixas_de_erro.py` percorre todos os providers de `_PROVIDER_OVERRIDES`, um nome desconhecido comprido e um com quebra de linha, cada categoria (401, 403, 404, 429, 504, conexão, genérica, cota, busca) e mensagens com CJK, acento decomposto e 500 caracteres, e confere 80 colunas exibidas em toda linha. Caixa nova entra nessa varredura.
-- [x] O `api_key` repetido nos parâmetros de um `ValidationError` não escolhe a caixa de chave.
+- [x] O `api_key` repetido nos parâmetros de um `ValidationError` não escolhe a caixa de chave nem aparece na caixa.
 
 Limites conhecidos:
 

@@ -96,6 +96,15 @@ class ProviderUsageLimitError(ProviderAbortError):
     """Cota de uso da conta esgotada."""
 
 
+class ProviderBuildError(ProviderAbortError):
+    """Falha ao montar o modelo, o agente de busca ou a ferramenta de busca.
+
+    A montagem depende só da configuração da execução, e falharia igual em toda
+    linha. A mensagem traz a falha original, que fica também em `__cause__`, e a
+    caixa de get_friendly_error_message, que diz o que passar ou conferir.
+    """
+
+
 class ProviderConfigurationError(ValueError):
     """Configuração local incompatível com o contrato de um provider."""
 
@@ -500,17 +509,18 @@ def _unhashable_dump_message(response: BaseModel, error: Exception) -> str:
 MAX_REJECTED_RULES = 20
 
 
-def validation_error_summary(error: ValidationError) -> str:
+def validation_error_summary(error: ValidationError, whole: str = "(resposta inteira)") -> str:
     """Caminho e regra de cada erro de validação, sem o valor recusado (`input`).
 
     A mensagem vai para `_error_details`, e o valor recusado levaria dado da
     linha para a coluna. O caminho e a regra ainda trazem texto da resposta
     quando o Pydantic o põe ali: chave de dict, tag de união discriminada,
     mensagem de validador próprio. Por isso a classificação das exceções que
-    carregam este resumo decide pela classe, e não pelo texto.
+    carregam este resumo decide pela classe, e não pelo texto. `whole` nomeia
+    o erro sem caminho, do validador do modelo inteiro.
     """
     rules = [
-        f"{'.'.join(str(part) for part in item['loc']) or '(resposta inteira)'}: {item['msg']}"
+        f"{'.'.join(str(part) for part in item['loc']) or whole}: {item['msg']}"
         for item in error.errors()[:MAX_REJECTED_RULES]
     ]
     return f"{error.error_count()} erro(s): {'; '.join(rules)}"
@@ -947,10 +957,16 @@ def _get_missing_search_api_key_message(provider: SearchProvider) -> str:
     )
 
 
-def _error_text(error: Exception) -> str:
-    """Texto da exceção que os padrões das caixas leem."""
+def shown_error_text(error: BaseException, whole: str | None = None) -> str:
+    """Texto da exceção, sem os valores recebidos pelo ``ValidationError``.
+
+    O ``ValidationError`` repete em ``input_value`` os parâmetros recebidos, e
+    no que vem ao criar o modelo LangChain eles incluem o ``api_key``. Dele
+    sai o caminho e a regra de cada erro; `whole` nomeia o erro do validador
+    do modelo inteiro, e sem ele vale o nome do modelo validado.
+    """
     if isinstance(error, ValidationError):
-        return validation_error_summary(error)
+        return validation_error_summary(error, whole=whole or error.title)
     return str(error)
 
 
@@ -1030,7 +1046,8 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     error_str = (
         ""  # pragma: no mutate
         if isinstance(error, ProviderError)
-        else f"{type(error).__name__}: {_error_text(error)}".lower()
+        # O rótulo fixo, e não o nome do modelo validado, no erro sem caminho.
+        else f"{type(error).__name__}: {shown_error_text(error, '(resposta inteira)')}".lower()
     )
     status = _http_error_status(error)
     # O erro da ferramenta de busca diz o serviço pela classe, e os demais, pelo
@@ -1283,7 +1300,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
         [
             f"Tipo: {type(error).__name__}",
             "",
-            *_detail_rows(str(error)),
+            *_detail_rows(shown_error_text(error)),
             "",
             "Se este erro persistir, você pode:",
             "1. Verificar se suas credenciais estão corretas",
@@ -1387,7 +1404,7 @@ def _env_rows(assignment: str) -> list[str]:
 def _provider_box(title: str, provider_name: str, error: Exception, rows: Iterable[str]) -> str:
     """Caixa com o provider e a mensagem do erro antes das linhas."""
     return _framed_box(
-        title, [f"Provider: {provider_name}", "", *_detail_rows(str(error)), "", *rows]
+        title, [f"Provider: {provider_name}", "", *_detail_rows(shown_error_text(error)), "", *rows]
     )
 
 

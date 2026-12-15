@@ -253,7 +253,7 @@ if '_dataframeit_status' in result.columns:
     print(errors['_error_details'])
 ```
 
-Configuration failures (missing extra, invalid parameter) raise an exception before the first call. Failures on a row do not stop the run: the row gets status `'error'` and the reason in `_error_details`. See [Exceptions](exceptions.md).
+Configuration failures (missing extra, invalid parameter) raise an exception before the first call, and one that only shows up while building the model or the search (missing endpoint or credential) stops the run at the first row. Failures on a row do not stop the run: the row gets status `'error'` and the reason in `_error_details`. See [Exceptions](exceptions.md).
 
 ---
 

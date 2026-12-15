@@ -9,14 +9,16 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
+- A falha ao montar o modelo LangChain, o modelo com saída estruturada, o agente de busca ou a ferramenta de busca, como pelo endpoint ou pela credencial ausente, interrompe a execução com `ProviderBuildError` (subclasse de `ProviderAbortError`, exportada) na primeira linha, em vez de marcar cada linha com `'error'`. As linhas que faltam ficam sem status para a retomada, e o aviso de execução interrompida traz a caixa que diz o que passar ou conferir. (#440)
 - Todas as caixas de erro saem de um só montador de moldura, e as dicas que mudam por provider (autenticação por SDK, permissão) vêm dos dados de cada provider. As caixas de autenticação do Tavily e do Exa e a de chave de busca ausente mostram o `export` e o comando do PowerShell no formato das demais. (#436)
 
 ### Corrigido
 
+- A linha "Detalhes" das caixas de erro e o motivo da execução interrompida mostram, do `ValidationError`, o caminho e a regra de cada erro, com o nome do modelo no erro do validador do modelo inteiro, sem o `input_value`, que repete os parâmetros recebidos ao criar o modelo, inclusive o `api_key`. (#440)
 - O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` sai numa caixa que aponta a permissão IAM da identidade e a liberação do modelo (as permissões do AWS Marketplace e, fora do Mantle, o formulário de primeiro uso no Bedrock; o papel `roles/aiplatform.user`, a Vertex AI API e o Model Garden no Google Cloud), com a mensagem do erro. A caixa culpava a conta gratuita e o plano, e o `AccessDeniedException` do botocore, que o `bedrock` e o `bedrock_converse` repassam sem status, saía na caixa genérica. (#436)
 - O `ValidationError` ao criar o modelo escolhe a caixa pelo caminho e pela regra de cada erro: os parâmetros recebidos que ele repete, como um `api_key`, não levam mais à caixa de chave inválida. (#436)
 - As caixas de pacote ausente e de chave de busca ausente ficam dentro das 80 colunas: a linha do `pip install` e as que levam o nome do pacote ou do serviço saíam desalinhadas. (#436)
-- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia o `max_retries` da execução, com uma tentativa só. (#438)
+- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia o `max_retries` da execução, com uma tentativa só. (#438)
 - O uso, o custo e as tentativas da linha que falhou chegam ao resumo da execução só pelo registro da falha, e saem os atributos `row_usage` e `cost_usd` que os backends punham na exceção. A exceção que o SDK reutiliza e levanta de novo numa linha seguinte não soma outra vez o uso da linha anterior, e a exceção que recusa atributo novo chega ao `_error_details` no lugar do `AttributeError` do registro. (#439)
 
 ## [0.14.0] - 2026-12-15

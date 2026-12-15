@@ -155,7 +155,7 @@ def test_falha_sem_custo_nem_uso_nao_muda_o_resumo():
 
 
 def test_cota_esgotada_explica_que_repetir_nao_resolve():
-    assert _abort_reason(ProviderUsageLimitError("cota do plano MAX.")) == (
+    assert _abort_reason(ProviderUsageLimitError("cota do plano MAX."), "openai") == (
         "ProviderUsageLimitError: cota do plano MAX. Repetir a linha não resolve: retome "
         "quando a cota voltar, com crédito, mudança de plano ou renovação do período na "
         "conta do serviço"

@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Generic, Literal, NoReturn, TypedDict, TypeVar, cast
@@ -18,6 +19,8 @@ from typing_extensions import override
 
 from .errors import (
     MAX_REJECTED_RULES,
+    ProviderAbortError,
+    ProviderBuildError,
     ProviderRejectedOutputError,
     dump_response,
     retry_with_backoff,
@@ -25,7 +28,7 @@ from .errors import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import BaseMessage
@@ -39,9 +42,10 @@ class _BuildOnce(Generic[T]):
     """Constrói o valor na primeira chamada e o reusa nas seguintes.
 
     A construção acontece na primeira linha processada, e não na entrada do
-    backend: um erro de construção, como chave de API ausente, continua sendo
-    erro da linha. Falha não fica em cache, então a linha seguinte tenta de
-    novo. O lock impede que threads do modo paralelo construam duas vezes.
+    backend. Quem chama converte a falha em ProviderBuildError (``building``),
+    que para a execução; a falha não fica guardada, e no modo paralelo só as
+    linhas já em andamento tentam construir de novo. O lock impede que threads
+    do modo paralelo construam duas vezes.
     """
 
     def __init__(self, build: Callable[[], T]) -> None:
@@ -58,6 +62,24 @@ class _BuildOnce(Generic[T]):
                     self._built = True
         # Depois de _built, _value guarda o valor construído, do tipo T.
         return cast("T", self._value)
+
+
+@contextmanager
+def building(what: str) -> Generator[None, None, None]:
+    """Converte a falha ao montar ``what`` em ProviderBuildError, com ela em ``__cause__``.
+
+    A montagem acontece antes do laço de tentativas e depende só da
+    configuração da execução, então falharia igual em toda linha, e a execução
+    para; o aviso dela diz o que passar ou conferir (``core._abort_reason``).
+    O ProviderAbortError levantado na montagem segue como veio.
+    """
+    try:
+        yield
+    except ProviderAbortError:
+        raise
+    except Exception as error:
+        msg = f"A montagem {what} falhou, e a mesma configuração falharia em toda linha"
+        raise ProviderBuildError(msg) from error
 
 
 @dataclass
@@ -685,11 +707,12 @@ def call_langchain(
     Returns:
         Dicionário com 'data' (dados extraídos) e 'usage' (metadata de uso de tokens).
     """
-    llm = chat_model(config)
-    if structured_llm is not None:
-        model = structured_llm()
-    else:
-        model = build_structured_llm(pydantic_model, config, llm)
+    with building("do modelo"):
+        llm = chat_model(config)
+        if structured_llm is not None:
+            model = structured_llm()
+        else:
+            model = build_structured_llm(pydantic_model, config, llm)
 
     prompt = prompt_content(user_prompt, text, cache=prompt_cache_marker(llm))
     # Estado entre tentativas: depois de uma resposta recusada, a tentativa

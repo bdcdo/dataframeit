@@ -245,6 +245,19 @@ def test_api_key_repetido_nos_parametros_nao_vira_erro_de_chave():
     assert "Must provide the `endpoint` argument" in _texto(caixa)
 
 
+@pytest.mark.parametrize("provider", ["openai", "google_genai"])
+def test_caixa_do_validation_error_nao_mostra_os_parametros_recebidos(provider):
+    """O input_value do ValidationError repete o api_key passado ao modelo."""
+    erro = _validation_error(_ModeloQueRecusa, api_key="sk-segredo-123")
+    assert "sk-segredo-123" in str(erro)
+
+    caixa = _texto(get_friendly_error_message(erro, provider))
+
+    assert "sk-segredo-123" not in caixa
+    assert "input_value" not in caixa
+    assert "_ModeloQueRecusa: Value error, Must provide the `endpoint` argument" in caixa
+
+
 def test_regra_do_validation_error_que_pede_a_chave_vira_erro_de_chave():
     caixa = get_friendly_error_message(_validation_error(_ModeloSemChave), "google_genai")
 

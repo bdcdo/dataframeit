@@ -16,7 +16,7 @@ The provider's extra, such as `dataframeit[anthropic]`, installs the same packag
 
 ### Authentication error (401 or 403)
 
-The API key was not found or was rejected. Check the provider's environment variable (`OPENAI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`) in the same process that runs Python; in a notebook, set it before calling `dataframeit()`. An authentication error gets no new attempt: every row ends with status `'error'`.
+The API key was not found or was rejected. Check the provider's environment variable (`OPENAI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`) in the same process that runs Python; in a notebook, set it before calling `dataframeit()`. An authentication error gets no new attempt. A missing key, when the provider's model requires it on creation (as with `openai`, `google_genai` and `groq`), stops the run at the first row, and the rows are left without status for resuming; a key rejected by the API ends every row with status `'error'`.
 
 The `claude_code`, `codex` and `antigravity` providers use the local authentication of those tools. `codex` and `antigravity` reject `api_key` with `ProviderConfigurationError`, and `claude_code` ignores it; see [Providers](providers.md).
 
