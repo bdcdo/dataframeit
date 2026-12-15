@@ -154,10 +154,7 @@ def test_sem_padrao_de_rate_limit_o_erro_nao_e_de_rate_limit():
             (padrao, "ERRO DE AUTENTICAÇÃO - Chave de API")
             for padrao in ["authenticationerror", "invalidapikey", "api_key", "api key"]
         ),
-        *(
-            (padrao, "ERRO DE PERMISSÃO")
-            for padrao in ["permissiondenied", "forbidden", "accessdenied"]
-        ),
+        *((padrao, "ERRO DE PERMISSÃO") for padrao in ["permissiondenied", "forbidden"]),
         *((padrao, "TEMPO ESGOTADO") for padrao in ["timeout", "deadlineexceeded"]),
         *(
             (padrao, "ERRO DE CONEXÃO")

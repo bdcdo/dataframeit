@@ -29,6 +29,8 @@ uv run --extra dev coverage combine .coverage.unit .coverage.codex
 uv run --extra dev coverage report  # exige 100%
 ```
 
+O grupo `claude-cloud` (`uv run --extra dev --extra search --group claude-cloud pytest tests/test_claude_em_outros_providers.py`) deixa no `.venv` o botocore e o langchain-aws, que os extras do job `quality` não instalam. Com eles no ambiente, o `ty` local aceita um `from botocore... import` num teste, e o `quality` o reprova. Antes do `ty`, refaça o ambiente com os extras do `quality` (`uv sync --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex`), e importe módulo opcional em teste por `pytest.importorskip`.
+
 ### Pre-commit
 
 Os hooks do [pre-commit](https://pre-commit.com/), definidos em `.pre-commit-config.yaml`, rodam a cada commit que toca `src/`, `tests/` ou `example/`. Eles fazem as conferências do job `quality` do CI, menos o `zizmor`. O `ruff format` reformata os arquivos e interrompe o commit; basta adicionar os arquivos reformatados e repetir. O hook `pytest-rapido` roda a suíte sem os testes lentos, listados no `.pre-commit-config.yaml`, e dispara também com `docs/` e os READMEs, cujos exemplos os testes rodam; a suíte completa fica com o CI e com os comandos `pytest` acima. A instalação é uma vez por clone:
@@ -177,7 +179,7 @@ Limites conhecidos:
 
 ### Mensagens de erro
 
-As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado; o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete, e a linha "Detalhes" da caixa mostra o mesmo (`shown_error_text`), com o nome do modelo no erro do validador do modelo inteiro. Todo texto de exceção gravado (o `_error_details`, que vai à saída e ao checkpoint) ou exibido (aviso, log, `on_row_done`, mensagem de outra exceção) passa por `shown_error_text`, ou por `error_text`, que junta o tipo e não levanta quando o `__str__` da exceção levanta.
+As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado (`_own_http_status`, que diz onde cada SDK o guarda); o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete, e a linha "Detalhes" da caixa mostra o mesmo (`shown_error_text`), com o nome do modelo no erro do validador do modelo inteiro. Todo texto de exceção gravado (o `_error_details`, que vai à saída e ao checkpoint) ou exibido (aviso, log, `on_row_done`, mensagem de outra exceção) passa por `shown_error_text`, ou por `error_text`, que junta o tipo e não levanta quando o `__str__` da exceção levanta.
 
 Estado-alvo:
 
@@ -188,12 +190,13 @@ Estado-alvo:
 Definição de pronto:
 
 - [x] Nenhuma caixa monta a moldura fora de `_framed_box`.
-- [x] O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` aponta a permissão IAM, com a mensagem do erro, que nomeia a identidade e a ação negadas.
+- [x] O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` aponta a permissão IAM, com a mensagem do erro, que nomeia a identidade e a ação negadas. O 403 do token de sessão vencido ou desconhecido e da chave secreta errada da AWS aponta as credenciais (`_INVALID_KEY_MARKERS`).
 - [x] O `tests/test_caixas_de_erro.py` percorre todos os providers de `_PROVIDER_OVERRIDES`, um nome desconhecido comprido e um com quebra de linha, cada categoria (401, 403, 404, 429, 504, conexão, genérica, cota, busca) e mensagens com CJK, acento decomposto e 500 caracteres, e confere 80 colunas exibidas em toda linha. Caixa nova entra nessa varredura.
 - [x] O `api_key` repetido nos parâmetros de um `ValidationError` não escolhe a caixa de chave nem aparece na caixa.
 - [x] Nenhum texto gravado ou exibido traz o `input_value` de um `ValidationError`: o `ValidationError` levantado na chamada não leva o `api_key` ao `_error_details`, ao aviso nem ao `on_row_done`, e o `tests/test_texto_do_erro_sem_input_value.py` reprova, em `src/`, a exceção posta num f-string, num `str()` ou `repr()` ou num log sem `shown_error_text` ou `error_text`. As decisões de repetir a linha e de reduzir os workers também não leem o `input_value`.
 - [x] O 403 do `claude_code`, do `codex` e do `antigravity` sai na caixa de permissão de cada CLI, e não na da chave de API.
 - [x] Os testes das caixas medem a largura exibida, e não `len()`, com os auxiliares de `tests/auxiliares_de_caixa.py`.
+- [x] O status HTTP de todo SDK dos providers é lido da exceção, e não do texto: openai, anthropic, groq, mistral, cohere, ollama, azure-core, google.genai, google.api_core, httpx, requests e o `ClientError` do botocore.
 
 Limites conhecidos:
 

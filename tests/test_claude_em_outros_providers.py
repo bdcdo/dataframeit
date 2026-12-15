@@ -16,7 +16,12 @@ from pydantic import BaseModel, Field
 
 from dataframeit import dataframeit
 from dataframeit.agent import build_search_agent
-from dataframeit.errors import get_friendly_error_message, validate_provider_dependencies
+from dataframeit.errors import (
+    get_friendly_error_message,
+    is_rate_limit_error,
+    is_recoverable_error,
+    validate_provider_dependencies,
+)
 from dataframeit.llm import (
     LLMConfig,
     SearchConfig,
@@ -32,6 +37,7 @@ from dataframeit.llm import (
 pytest.importorskip("langchain_aws")
 pytest.importorskip("langchain_google_vertexai")
 botocore_client = pytest.importorskip("botocore.client")
+ClientError = pytest.importorskip("botocore.exceptions").ClientError
 ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
 from anthropic.resources.messages import Messages  # noqa: E402
 
@@ -585,24 +591,64 @@ def test_converse_tira_o_raciocinio_do_historico_da_chamada_final(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
-def test_403_do_boto_sai_na_caixa_da_iam_da_aws(provider):
-    """O langchain-aws repassa o ClientError do botocore, que guarda o status num dict."""
-    ClientError = pytest.importorskip("botocore.exceptions").ClientError  # noqa: N806
-
-    erro = ClientError(
+def _client_error(codigo, status, mensagem="x"):
+    """O ClientError do botocore, que o langchain-aws repassa e que guarda o status num dict."""
+    return ClientError(
         {
-            "Error": {
-                "Code": "AccessDeniedException",
-                "Message": "User: arn:aws:iam::1:user/x is not authorized to perform: "
-                "bedrock:InvokeModel",
-            },
-            "ResponseMetadata": {"HTTPStatusCode": 403},
+            "Error": {"Code": codigo, "Message": mensagem},
+            "ResponseMetadata": {"HTTPStatusCode": status},
         },
         "Converse",
+    )
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_403_do_boto_sai_na_caixa_da_iam_da_aws(provider):
+    erro = _client_error(
+        "AccessDeniedException",
+        403,
+        "User: arn:aws:iam::1:user/x is not authorized to perform: bedrock:InvokeModel",
     )
 
     caixa = get_friendly_error_message(erro, provider)
 
     assert "A AWS recusou o acesso ao modelo" in caixa
     assert "bedrock:InvokeModel" in caixa
+
+
+@pytest.mark.parametrize(
+    ("codigo", "mensagem"),
+    [
+        ("ExpiredTokenException", "The security token included in the request is expired"),
+        ("UnrecognizedClientException", "The security token included in the request is invalid."),
+        (
+            "InvalidSignatureException",
+            "The request signature we calculated does not match the signature you provided.",
+        ),
+    ],
+)
+def test_403_de_credencial_da_aws_sai_na_caixa_das_credenciais(codigo, mensagem):
+    """O token vencido e a chave secreta errada também vêm como 403, mas não são da IAM."""
+    caixa = get_friendly_error_message(_client_error(codigo, 403, mensagem), "bedrock_converse")
+
+    assert "Credenciais não configuradas" in caixa
+    assert "aws configure" in caixa
+    assert "política IAM" not in caixa
+
+
+@pytest.mark.parametrize(
+    ("codigo", "status", "recuperavel", "limite"),
+    [
+        ("AccessDeniedException", 403, False, False),
+        ("ValidationException", 400, False, False),
+        ("ThrottlingException", 429, True, True),
+        ("ModelTimeoutException", 408, True, False),
+        ("ServiceUnavailableException", 503, True, False),
+    ],
+)
+def test_status_do_client_error_decide_a_tentativa(codigo, status, recuperavel, limite):
+    """O 403 e o 400 do Bedrock não se repetem, e o 429 reduz os workers."""
+    erro = _client_error(codigo, status)
+
+    assert is_recoverable_error(erro) is recuperavel
+    assert is_rate_limit_error(erro) is limite
