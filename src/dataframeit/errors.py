@@ -976,13 +976,18 @@ _SEARCH_AUTH_PATTERNS = {
     "exa": ("apikey", "api_key", "missing", "invalid", "unauthorized"),
 }
 
-# Textos que só aparecem em erro de chave inválida, qualquer que seja o status.
+# Textos que só aparecem em erro de chave ou credencial inválida, qualquer que
+# seja o status. A AWS devolve 403 para o token de sessão vencido ou
+# desconhecido e para a chave secreta errada, e esses erros pedem a caixa das
+# credenciais, e não a da política IAM.
 _INVALID_KEY_MARKERS = (
     "api_key_invalid",
     "api key not valid",
     "invalid api key",
     "incorrect api key",
     "invalid x-api-key",
+    "security token included in the request is",
+    "signature we calculated does not match",
 )
 
 

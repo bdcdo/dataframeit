@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from dataframeit import errors
 from dataframeit.errors import (
     ProviderError,
     ProviderTransientError,
@@ -43,6 +44,18 @@ class ErroComResposta(Exception):
         self.response = Mock(status_code=status_code)
 
 
+class ErroComRespostaDoBoto(Exception):
+    """Imita o ClientError do botocore, que guarda o status num dict em response."""
+
+    def __init__(self, mensagem, response):
+        super().__init__(mensagem)
+        self.response = response
+
+
+def _erro_do_boto(status):
+    return ErroComRespostaDoBoto("x", {"ResponseMetadata": {"HTTPStatusCode": status}})
+
+
 class ChatGoogleGenerativeAIError(Exception):
     """Imita o wrapper do langchain-google-genai, que não carrega status próprio."""
 
@@ -74,10 +87,22 @@ def test_status_transitorio_estruturado_e_recuperavel(status):
         (ErroComHttpStatus("sobrecarga", 503), True),
         (ErroComResposta("rejeitado", 400), False),
         (ErroComResposta("limite", 429), True),
+        (_erro_do_boto(403), False),
+        (_erro_do_boto(400), False),
+        (_erro_do_boto(408), True),
+        (_erro_do_boto(503), True),
     ],
 )
 def test_status_estruturado_em_outros_atributos(erro, esperado):
     assert is_recoverable_error(erro) is esperado
+
+
+@pytest.mark.parametrize(
+    "response",
+    [{"Error": {"Code": "x"}}, {"ResponseMetadata": "sem dict"}, {"ResponseMetadata": {}}],
+)
+def test_dict_de_resposta_sem_status_nao_tem_status(response):
+    assert errors._http_error_status(ErroComRespostaDoBoto("x", response)) is None
 
 
 def test_status_estruturado_prevalece_sobre_substring_do_nome():
@@ -214,7 +239,6 @@ def test_cadeia_de_causas_ciclica_termina():
 
 
 @pytest.mark.parametrize(("status", "esperado"), [(429, True), (503, False), (400, False)])
-def test_rate_limit_usa_o_status_estruturado(status, esperado):
-    erro = ErroComStatusCode("falha sem pista na mensagem", status)
-
-    assert is_rate_limit_error(erro) is esperado
+@pytest.mark.parametrize("montar", [lambda s: ErroComStatusCode("x", s), _erro_do_boto])
+def test_rate_limit_usa_o_status_estruturado(montar, status, esperado):
+    assert is_rate_limit_error(montar(status)) is esperado

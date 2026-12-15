@@ -19,7 +19,6 @@ from dataframeit.errors import (
     _infer_provider_info,
     get_friendly_error_message,
     is_rate_limit_error,
-    is_recoverable_error,
     retry_with_backoff,
     validate_search_dependencies,
     validation_error_summary,
@@ -197,54 +196,6 @@ def test_status_599_conta_como_status_http_de_erro():
         status_code = 599
 
     assert errors._http_error_status(ErroHttp()) == 599
-
-
-class _ErroDoBoto(Exception):
-    """A forma do ClientError do botocore: o status fica no dict `response`."""
-
-    def __init__(self, codigo, response):
-        super().__init__(f"An error occurred ({codigo}) when calling the Converse operation: x")
-        self.response = response
-
-
-def _erro_do_boto(codigo, status):
-    return _ErroDoBoto(
-        codigo,
-        {"Error": {"Code": codigo, "Message": "x"}, "ResponseMetadata": {"HTTPStatusCode": status}},
-    )
-
-
-@pytest.mark.parametrize(
-    ("codigo", "status", "recuperavel", "limite"),
-    [
-        ("AccessDeniedException", 403, False, False),
-        ("ValidationException", 400, False, False),
-        ("ThrottlingException", 429, True, True),
-        ("ModelTimeoutException", 408, True, False),
-        ("ServiceUnavailableException", 503, True, False),
-    ],
-)
-def test_status_do_dict_de_resposta_do_boto_decide_a_tentativa(codigo, status, recuperavel, limite):
-    erro = _erro_do_boto(codigo, status)
-
-    assert errors._http_error_status(erro) == status
-    assert is_recoverable_error(erro) is recuperavel
-    assert is_rate_limit_error(erro) is limite
-
-
-@pytest.mark.parametrize(
-    "response",
-    [{"Error": {"Code": "x"}}, {"ResponseMetadata": "sem dict"}, {"ResponseMetadata": {}}],
-)
-def test_dict_de_resposta_sem_status_nao_tem_status(response):
-    assert errors._http_error_status(_ErroDoBoto("x", response)) is None
-
-
-def test_403_do_boto_pelo_status_usa_a_caixa_da_aws():
-    """O AccessDeniedException no texto não decide: o status 403 do dict decide."""
-    caixa = get_friendly_error_message(_erro_do_boto("AccessDeniedException", 403), "bedrock")
-
-    assert "A AWS recusou o acesso ao modelo" in caixa
 
 
 # =============================================================================

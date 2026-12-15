@@ -162,6 +162,27 @@ def test_403_do_bedrock_aponta_a_iam_e_a_liberacao_do_modelo(provider):
     _assert_moldura_de_80(caixa)
 
 
+@pytest.mark.parametrize(
+    "texto",
+    [
+        (
+            "An error occurred (ExpiredTokenException) when calling the Converse operation: "
+            "The security token included in the request is expired"
+        ),
+        "The request signature we calculated does not match the signature you provided.",
+    ],
+)
+@pytest.mark.parametrize("provider", ["bedrock_converse", "anthropic_bedrock"])
+def test_403_de_credencial_da_aws_aponta_as_credenciais(provider, texto):
+    """O token vencido e a chave secreta errada vêm como 403, mas não são da IAM."""
+    caixa = get_friendly_error_message(_ErroHttp(403, texto), provider)
+
+    assert "Credenciais não configuradas" in caixa
+    assert "aws configure" in caixa
+    assert "política IAM" not in caixa
+    _assert_moldura_de_80(caixa)
+
+
 @pytest.mark.parametrize("provider", ["google_vertexai", "google_anthropic_vertex"])
 def test_403_do_vertex_ai_aponta_o_papel_e_a_api(provider):
     caixa = get_friendly_error_message(_ErroHttp(403, _NEGADO_NO_GOOGLE), provider)
