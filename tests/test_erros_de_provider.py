@@ -673,6 +673,9 @@ def test_sem_metadados_do_pacote_a_dica_do_extra_all_some(monkeypatch):
 
 
 def _linha_do_pip(instalar):
+    """A linha do comando; o nome com extra vai entre aspas, que o zsh exige."""
+    if "[" in instalar:
+        instalar = f'"{instalar}"'
     return f"║      pip install {instalar:<62} ║"
 
 

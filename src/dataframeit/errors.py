@@ -550,6 +550,23 @@ _BEDROCK_BASE = {
     ),
 }
 
+# Os derivados do ChatAnthropic, no extra anthropic do langchain-aws.
+_BEDROCK_ANTHROPIC_BASE = {
+    **_BEDROCK_BASE,
+    "install": "langchain-aws[anthropic]",
+    "requires": ("langchain_anthropic",),
+}
+
+_VERTEX_BASE = {
+    "package": "langchain_google_vertexai",
+    "install": "langchain-google-vertexai",
+    "env_var": None,
+    "auth_hint": (
+        "gcloud auth application-default login\n"
+        "OU exporte GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json"
+    ),
+}
+
 # Providers cuja heurística simples (langchain_{provider} + {PROVIDER}_API_KEY) não bate com a realidade.
 # env_var=None indica auth por SDK (ADC, AWS creds), não por API key.
 _PROVIDER_OVERRIDES = {
@@ -579,18 +596,22 @@ _PROVIDER_OVERRIDES = {
         "auth_hint": "agy login",
         "uses_langchain": False,
     },
-    "google_vertexai": {
-        "package": "langchain_google_vertexai",
-        "install": "langchain-google-vertexai",
-        "env_var": None,
-        "name": "Google Vertex AI",
-        "auth_hint": (
-            "gcloud auth application-default login\n"
-            "OU exporte GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json"
-        ),
+    "google_vertexai": {**_VERTEX_BASE, "name": "Google Vertex AI"},
+    # O Claude no Vertex AI e no Bedrock: `requires` lista os módulos que o
+    # extra anthropic da integração traz além do pacote.
+    "google_anthropic_vertex": {
+        **_VERTEX_BASE,
+        "install": "langchain-google-vertexai[anthropic]",
+        "requires": ("anthropic",),
+        "name": "Claude no Google Vertex AI",
     },
     "bedrock": {**_BEDROCK_BASE, "name": "AWS Bedrock"},
     "bedrock_converse": {**_BEDROCK_BASE, "name": "AWS Bedrock (Converse)"},
+    "anthropic_bedrock": {**_BEDROCK_ANTHROPIC_BASE, "name": "Claude no AWS Bedrock"},
+    "bedrock_mantle_anthropic": {
+        **_BEDROCK_ANTHROPIC_BASE,
+        "name": "Claude no AWS Bedrock (Mantle)",
+    },
     "mistralai": {
         "package": "langchain_mistralai",
         "install": "langchain-mistralai",
@@ -706,19 +727,27 @@ def _all_extra_packages() -> frozenset[str]:
     return frozenset(packages)
 
 
+def _shell_quoted(install_name: str) -> str:
+    return f'"{install_name}"' if "[" in install_name else install_name
+
+
 def _get_missing_package_message(
     package: str,
     install_name: str,
     friendly_name: str,
     alternative_install: str | None = None,
 ) -> str:
-    """Gera mensagem amigável para pacote não instalado."""
+    """Gera mensagem amigável para pacote não instalado.
+
+    O nome com extra (``langchain-aws[anthropic]``) vai entre aspas no comando,
+    porque o zsh lê os colchetes como padrão de arquivo.
+    """
     alternative = ""
     if bool(alternative_install):
         alternative = f"""║                                                                              ║
 ║  Ou, para instalar todas as dependências recomendadas:                       ║
 ║                                                                              ║
-║      pip install {alternative_install:<62} ║
+║      pip install {_shell_quoted(alternative_install):<62} ║
 ║                                                                              ║
 """
     return f"""
@@ -732,7 +761,7 @@ def _get_missing_package_message(
 ║                                                                              ║
 ║  Execute o seguinte comando no terminal:                                     ║
 ║                                                                              ║
-║      pip install {install_name:<62} ║
+║      pip install {_shell_quoted(install_name):<62} ║
 ║                                                                              ║
 {alternative}║  Após instalar, execute seu código novamente.                                ║
 ║                                                                              ║
@@ -788,22 +817,22 @@ def validate_provider_dependencies(provider: str | None) -> None:
 
     # Validar provider específico (inferir dinamicamente)
     if bool(provider):
-        package = provider_data["package"]
         install = provider_data["install"]
         name = provider_data["name"]
-        try:
-            importlib.import_module(package)
-        except ImportError as err:
-            # O extra all só traz os providers que têm extra próprio; para os
-            # demais, como mistralai e cohere, sugeri-lo não resolveria.
-            alternative = (
-                "dataframeit[all]"
-                if _normalize_distribution_name(install) in _all_extra_packages()
-                else None
-            )
-            raise ImportError(
-                _get_missing_package_message(package, install, name, alternative)
-            ) from err
+        # O extra all só traz os providers que têm extra próprio; para os
+        # demais, como mistralai e cohere, sugeri-lo não resolveria.
+        alternative = (
+            "dataframeit[all]"
+            if _normalize_distribution_name(install) in _all_extra_packages()
+            else None
+        )
+        for package in (provider_data["package"], *provider_data.get("requires", ())):
+            try:
+                importlib.import_module(package)
+            except ImportError as err:
+                raise ImportError(
+                    _get_missing_package_message(package, install, name, alternative)
+                ) from err
 
 
 def validate_search_dependencies(search_provider: str = "tavily") -> None:

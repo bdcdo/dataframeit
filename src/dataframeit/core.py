@@ -1103,9 +1103,11 @@ def _provider_backend(
     config = dataclasses.replace(
         config, prompt_cache_key=prompt_cache_key(config.model, user_prompt, pydantic_model)
     )
+    # Um só modelo LangChain para a execução: as linhas, as threads e as cópias
+    # da config com overrides de busca reusam o mesmo cliente.
+    config = with_shared_chat_model(config)
     search_config = config.search_config
     if search_config and search_config.enabled:
-        config = with_shared_chat_model(config)
         from .agent import (  # noqa: PLC0415 (ver _provider_backend)
             build_search_agent,
             call_agent,
