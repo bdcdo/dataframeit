@@ -9,7 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- O `_error_details` da linha que falhou grava o número de tentativas que a linha fez, contado pelo laço de tentativas, no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia `[Falhou após 3 tentativa(s)]` com uma tentativa só. (#PR)
+- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia `[Falhou após 3 tentativa(s)]` com uma tentativa só. (#PR)
 
 ## [0.13.0] - 2026-12-15
 

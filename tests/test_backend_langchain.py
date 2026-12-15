@@ -184,13 +184,17 @@ def test_erro_de_construcao_e_erro_da_linha_em_todos_os_modos(parallel_requests,
             pd.DataFrame({"texto": ["a", "b"]}),
             modelo,
             "Responda {texto}",
-            max_retries=1,
             parallel_requests=parallel_requests,
             **kwargs,
         )
 
     assert resultado["_dataframeit_status"].tolist() == ["error", "error"]
-    # A falha não fica em cache: cada linha tenta construir de novo.
+    # A construção acontece antes do laço de tentativas, e a falha não fica em
+    # cache: cada linha tenta construir de novo, uma vez.
+    assert (
+        resultado["_error_details"].tolist()
+        == ["[Falhou sem nova tentativa] ValueError: sem chave"] * 2
+    )
     assert criar.call_count >= 2
 
 

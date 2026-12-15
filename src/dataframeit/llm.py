@@ -183,6 +183,8 @@ class _FailedCallUsage:
     error: BaseException
     usage: Usage
     cost_usd: float = 0.0
+    # Tentativas do laço de retry_with_backoff; None na falha levantada fora dele.
+    attempts: int | None = None
 
 
 _failed_call_usage = threading.local()
@@ -192,9 +194,13 @@ def _clear_failed_usage() -> None:
     _failed_call_usage.value = None
 
 
-def _set_failed_usage(error: BaseException, usage: Usage, cost_usd: float = 0.0) -> None:
-    """Guarda o gasto no worker, separado de exceções que um SDK pode reutilizar."""
-    _failed_call_usage.value = _FailedCallUsage(error, cast("Usage", dict(usage)), cost_usd)
+def _set_failed_usage(
+    error: BaseException, usage: Usage, cost_usd: float = 0.0, attempts: int | None = None
+) -> None:
+    """Guarda o gasto e as tentativas no worker, separados de exceções que um SDK pode reutilizar."""
+    _failed_call_usage.value = _FailedCallUsage(
+        error, cast("Usage", dict(usage)), cost_usd, attempts
+    )
 
 
 def _take_failed_usage(error: BaseException) -> _FailedCallUsage | None:
@@ -612,9 +618,9 @@ def call_langchain(
         )
         return {"data": dump_response(parsed), "usage": dict(usage_total) or None}
 
-    def _on_failure(error: Exception) -> None:
+    def _on_failure(error: Exception, attempts: int) -> None:
         error.row_usage = usage_total  # ty: ignore[unresolved-attribute]
-        _set_failed_usage(error, usage_total)
+        _set_failed_usage(error, usage_total, attempts=attempts)
 
     return retry_with_backoff(
         _call,

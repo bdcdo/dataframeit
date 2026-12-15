@@ -2,6 +2,7 @@
 
 import asyncio
 import itertools
+import warnings
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -612,10 +613,14 @@ def test_chamada_da_busca_sem_consulta_conta_mas_nao_entra_no_trace(monkeypatch)
     assert resultado["usage"]["search_count"] == 1
 
 
-def test_agente_sem_resposta_estruturada_vira_erro_da_linha(monkeypatch):
+@pytest.mark.parametrize("paralelo", [1, 2])
+@pytest.mark.parametrize("por_campo", [False, True])
+def test_agente_sem_resposta_estruturada_vira_erro_da_linha(monkeypatch, por_campo, paralelo):
+    chamadas = []
 
     class AgenteSemResposta:
-        def invoke(self, _payload, config=None):
+        def invoke(self, payload, config=None):
+            chamadas.append(payload)
             return {"messages": []}
 
     class FerramentaFalsa:
@@ -629,19 +634,28 @@ def test_agente_sem_resposta_estruturada_vira_erro_da_linha(monkeypatch):
         patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core.validate_search_dependencies"),
         patch("dataframeit.agent.get_provider", return_value=provider),
-        pytest.warns(UserWarning, match="Falha ao processar linha 0"),
+        warnings.catch_warnings(),
     ):
+        warnings.simplefilter("ignore")
         resultado = dataframeit(
-            pd.DataFrame({"texto": ["a"]}),
+            pd.DataFrame({"texto": ["a", "b"]}),
             questions=Resposta,
             prompt="{texto}",
             use_search=True,
-            max_retries=1,
+            search_per_field=por_campo,
+            max_retries=2,
+            base_delay=0.0,
+            max_delay=0.0,
+            parallel_requests=paralelo,
             track_tokens=False,
         )
 
-    assert resultado["_dataframeit_status"].tolist() == ["error"]
-    assert "Agente não retornou resposta estruturada" in resultado["_error_details"].iloc[0]
+    assert resultado["_dataframeit_status"].tolist() == ["error", "error"]
+    assert len(chamadas) == 4
+    assert (
+        resultado["_error_details"].tolist()
+        == ["[Falhou após 2 tentativa(s)] ValueError: Agente não retornou resposta estruturada"] * 2
+    )
 
 
 # =============================================================================
