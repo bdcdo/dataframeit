@@ -18,6 +18,9 @@ from dataframeit.llm import LLMConfig, SearchConfig, call_langchain, with_shared
 
 pytest.importorskip("langchain_openai")
 
+# Nada do ambiente decide o endpoint, a versão ou a chave.
+pytestmark = pytest.mark.usefixtures("sem_ambiente_do_azure")
+
 # A biblioteca HTTP do SDK: httpx2 nas versões novas, httpx nas antigas.
 _sdk = importlib.import_module("openai._base_client")
 http = getattr(_sdk, "httpx2", None) or importlib.import_module("httpx")
@@ -32,20 +35,6 @@ DADOS = {"campo": "x"}
 
 class Resposta(BaseModel):
     campo: str
-
-
-@pytest.fixture(autouse=True)
-def sem_ambiente(monkeypatch):
-    """Nada do ambiente decide o endpoint, a versão ou a chave."""
-    for nome in (
-        "AZURE_OPENAI_API_KEY",
-        "AZURE_OPENAI_AD_TOKEN",
-        "AZURE_OPENAI_ENDPOINT",
-        "OPENAI_API_VERSION",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-    ):
-        monkeypatch.delenv(nome, raising=False)
 
 
 def _ferramenta(nomes, buscou):

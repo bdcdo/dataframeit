@@ -898,7 +898,7 @@ _INVALID_KEY_MARKERS = (
 )
 
 
-def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria de erro)
+def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por categoria de erro)
     error: Exception, provider: str | None = None
 ) -> str:
     """Converte erro técnico em mensagem amigável para usuários iniciantes.
@@ -1035,7 +1035,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ║  LIMITE DE REQUISIÇÕES ATINGIDO                                              ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Você fez muitas requisições em pouco tempo para o {service}.          ║
+{_box_sentence(f"Você fez muitas requisições em pouco tempo para o {service}.")}
 ║                                                                              ║
 ║  COMO RESOLVER:                                                              ║
 ║  1. Aguarde alguns minutos e tente novamente                                 ║
@@ -1088,26 +1088,44 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ╚══════════════════════════════════════════════════════════════════════════════╝
 """.strip()
 
+    # === CONFIGURAÇÃO DO AZURE OPENAI INCOMPLETA ===
+    # Antes da autenticação: o ValidationError traz no texto os parâmetros
+    # recebidos, e um 'api_key' ali casaria com a caixa da chave.
+    missing_setting = _azure_missing_setting_box(error_str)
+    if missing_setting is not None:
+        return missing_setting
+
+    # O erro da ferramenta de busca é do provedor de busca, e não do Azure.
+    azure = None if bool(search_name) else _azure_path(provider, error)
+
     # === ERROS DE AUTENTICAÇÃO ===
     # Chave inválida decide pelo texto mesmo com status: o Google a devolve
     # como 400 INVALID_ARGUMENT, que o status sozinho não distingue. No
     # ProviderError, o texto vazio deixa a decisão só para o 401.
     invalid_key = any(marker in error_str for marker in _INVALID_KEY_MARKERS)
-    if invalid_key or is_category(
-        ["authenticationerror", "invalidapikey", "api_key", "api key"], (401,)
-    ):
+    # No Azure, o CredentialUnavailableError do azure-identity é a credencial do
+    # Entra ID que não obteve o token, como o AzureCliCredential sem az login.
+    # Fora dele, o erro não diz qual provider o levantou, e a caixa genérica
+    # mostra o texto, que pede o login.
+    auth_patterns = ["authenticationerror", "invalidapikey", "api_key", "api key"]
+    if azure is not None:
+        auth_patterns.append("credentialunavailable")
+    if invalid_key or is_category(auth_patterns, (401,)):
+        # O azure_ai tem env_var None e a dica própria na caixa de credenciais.
+        if azure in {"azure_openai", "v1"}:
+            return _azure_auth_box(azure, provider_name, env_var, error)
         if env_var is None:
             # Auth via credenciais de SDK (Vertex AI ADC, AWS creds, etc). Todo
             # provider sem env_var traz em _PROVIDER_OVERRIDES a dica de como
             # se autenticar.
             auth_hint = provider_data["auth_hint"]
-            hint_lines = "\n".join(f"║     {line:<73}║" for line in auth_hint.split("\n"))
+            hint_lines = "\n".join(_box_sentence(line, "   ") for line in auth_hint.split("\n"))
             msg = f"""
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  ERRO DE AUTENTICAÇÃO - Credenciais não configuradas                         ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Provider: {provider_name:<66}║
+{_box_sentence(f"Provider: {provider_name}")}
 ║                                                                              ║
 ║  Este provider usa credenciais de SDK (não uma API key tradicional).         ║
 ║                                                                              ║
@@ -1127,7 +1145,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ║  ERRO DE AUTENTICAÇÃO - Chave de API inválida ou não configurada             ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Provider: {provider_name:<66}║
+{_box_sentence(f"Provider: {provider_name}")}
 ║                                                                              ║
 ║  Sua chave de API não foi aceita.                                            ║
 ║                                                                              ║
@@ -1138,10 +1156,10 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ║  2. Configure no terminal (antes de executar seu código):                    ║
 ║                                                                              ║
 ║     No Linux/Mac:                                                            ║
-║     {export_linux:<73}║
+{_box_sentence(export_linux, "   ")}
 ║                                                                              ║
 ║     No Windows (PowerShell):                                                 ║
-║     {export_win:<73}║
+{_box_sentence(export_win, "   ")}
 ║                                                                              ║
 ║  3. OU passe diretamente no código:                                          ║
 ║     dataframeit(..., api_key="sua-chave-aqui")                               ║
@@ -1152,12 +1170,14 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 
     # === ERROS DE PERMISSÃO ===
     if is_category(["permissiondenied", "forbidden"], (403,)):
+        if azure is not None:
+            return _azure_permission_box(provider_name, error)
         return f"""
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  ERRO DE PERMISSÃO - Sua chave não tem acesso a este recurso                 ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Sua chave de API do {provider_name} não tem permissão para usar este modelo.║
+{_box_sentence(f"Sua chave de API do {provider_name} não tem permissão para usar este modelo.")}
 ║                                                                              ║
 ║  POSSÍVEIS CAUSAS:                                                           ║
 ║  • A chave é de uma conta gratuita com acesso limitado                       ║
@@ -1165,12 +1185,19 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ║  • A chave foi revogada ou expirou                                           ║
 ║                                                                              ║
 ║  COMO RESOLVER:                                                              ║
-║  1. Verifique seu plano no site/console do {provider_name}                   ║
+{_box_sentence(f"1. Verifique seu plano no site/console do {provider_name}")}
 ║  2. Tente usar um modelo mais básico                                         ║
 ║  3. Gere uma nova chave de API                                               ║
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 """.strip()
+
+    # === DEPLOYMENT OU ROTA NÃO ENCONTRADOS NO AZURE ===
+    # Só pelo status: o nome da classe, como o de um ModuleNotFoundError, não é
+    # deployment ausente. Nos demais providers, o 404 fica na caixa genérica,
+    # que mostra a mensagem.
+    if azure is not None and status == _HTTP_NOT_FOUND:
+        return _azure_not_found_box(azure, provider_name, error)
 
     # === ERROS DE TIMEOUT ===
     # A caixa sai só para o erro que is_recoverable_error classifica como
@@ -1184,10 +1211,10 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ║  TEMPO ESGOTADO (TIMEOUT)                                                    ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  O {provider_name} demorou muito para responder.                             ║
+{_box_sentence(f"O {provider_name} demorou muito para responder.")}
 ║                                                                              ║
 ║  POSSÍVEIS CAUSAS:                                                           ║
-║  • Servidor do {provider_name} sobrecarregado                                ║
+{_box_sentence(f"• Servidor do {provider_name} sobrecarregado")}
 ║  • Conexão de internet instável                                              ║
 ║  • Texto muito longo para processar                                          ║
 ║                                                                              ║
@@ -1209,12 +1236,12 @@ def get_friendly_error_message(  # noqa: C901, PLR0911 (uma saída por categoria
 ║  ERRO DE CONEXÃO                                                             ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Não foi possível conectar ao {provider_name}.                               ║
+{_box_sentence(f"Não foi possível conectar ao {provider_name}.")}
 ║                                                                              ║
 ║  POSSÍVEIS CAUSAS:                                                           ║
 ║  • Sem conexão com a internet                                                ║
 ║  • Firewall ou proxy bloqueando a conexão                                    ║
-║  • Servidor do {provider_name} temporariamente indisponível                  ║
+{_box_sentence(f"• Servidor do {provider_name} temporariamente indisponível")}
 ║                                                                              ║
 ║  COMO RESOLVER:                                                              ║
 ║  1. Verifique sua conexão com a internet                                     ║
@@ -1252,7 +1279,12 @@ _GENERIC_BOX_DETAIL_LABEL = "Detalhes: "
 
 
 def _generic_box_details(message: str) -> str:
-    """Linhas 'Detalhes' da caixa genérica, com a mensagem em até três linhas.
+    """Linhas 'Detalhes' da caixa genérica, com a mensagem em até três linhas."""
+    return "\n".join(map(_box_row, _detail_rows(message)))
+
+
+def _detail_rows(message: str) -> list[str]:
+    """Texto das linhas 'Detalhes', com a mensagem em até três linhas.
 
     Numa linha só, o prefixo que o provider põe na mensagem ocuparia a largura
     inteira: o do claude_code, com subtipo e status, passa de 65 caracteres, e a
@@ -1268,9 +1300,242 @@ def _generic_box_details(message: str) -> str:
     indent = " " * len(_GENERIC_BOX_DETAIL_LABEL)
     labels = [_GENERIC_BOX_DETAIL_LABEL] + [indent] * (len(lines) - 1)
     # Rótulos e linhas têm o mesmo tamanho, e o strict do zip não muda o resultado.
-    return "\n".join(
-        f"║  {label}{_pad_display(line, _GENERIC_BOX_DETAIL_WIDTH)} ║"
+    return [
+        label + line
         for label, line in zip(labels, lines, strict=True)  # pragma: no mutate
+    ]
+
+
+# Colunas do texto dentro da moldura de 80: a borda, a margem de dois espaços,
+# o texto e a borda.
+_BOX_TEXT_WIDTH = 76
+# Teto de linhas da frase que leva o nome do provider, que pode ser longo.
+_BOX_SENTENCE_MAX_LINES = 3
+
+
+def _box_row(text: str) -> str:
+    """Uma linha da moldura, com o texto completado até a borda direita."""
+    return f"║  {_pad_display(text, _BOX_TEXT_WIDTH)}║"
+
+
+def _box_sentence(text: str, indent: str = "") -> str:
+    """Linhas da moldura com a frase quebrada na largura do texto, cada uma com o recuo."""
+    lines = _wrap_display(text, _BOX_TEXT_WIDTH - len(indent), _BOX_SENTENCE_MAX_LINES)
+    return "\n".join(_box_row(indent + line) for line in lines)
+
+
+def _framed_box(title: str, rows: Iterable[str]) -> str:
+    """Caixa de 80 colunas com o título e as linhas, entre linhas em branco."""
+    rule = "═" * (_BOX_TEXT_WIDTH + 2)
+    body = "\n".join(map(_box_row, ("", *rows, "")))
+    return f"╔{rule}╗\n{_box_row(title)}\n╠{rule}╣\n{body}\n╚{rule}╝"
+
+
+# === AZURE ===
+# Mensagens do AzureOpenAI do SDK da OpenAI, que o AzureChatOpenAI repassa num
+# ValidationError ao criar o modelo, para cada parâmetro de configuração
+# ausente: o trecho que a identifica (em minúsculas, como error_str), o que
+# falta, o parâmetro de model_kwargs com um valor de exemplo e a variável de
+# ambiente que o substitui, e as linhas finais da caixa.
+_AZURE_MISSING_SETTINGS = (
+    (
+        "`azure_openai_endpoint` environment variable",
+        "o endpoint do recurso",
+        "'azure_endpoint': 'https://<recurso>.openai.azure.com/'",
+        'AZURE_OPENAI_ENDPOINT="https://<recurso>.openai.azure.com/"',
+        (),
+    ),
+    (
+        "`openai_api_version` environment variable",
+        "a versão da API",
+        "'api_version': '<versão-da-api>'",
+        'OPENAI_API_VERSION="<versão-da-api>"',
+        ("", "Confira a versão mais recente em https://aka.ms/azure-openai-api-versions"),
+    ),
+)
+
+# Hosts dos recursos do Azure OpenAI e do Foundry na nuvem comercial: o
+# subdomínio do recurso e o endpoint regional. Outros serviços em .azure.com,
+# como os endpoints do Azure Machine Learning, ficam de fora.
+_AZURE_HOST_SUFFIXES = (
+    ".openai.azure.com",
+    ".services.ai.azure.com",
+    ".cognitiveservices.azure.com",
+    ".cognitive.microsoft.com",
+)
+
+
+def _azure_path(provider: str | None, error: BaseException) -> str | None:
+    """Caminho do Azure do erro: 'azure_openai', 'azure_ai', 'v1' ou None.
+
+    O endpoint v1 vai pelo provider openai, e só o host do pedido o distingue
+    da API da OpenAI.
+    """
+    if provider in {"azure_openai", "azure_ai"}:
+        return provider
+    if provider == "openai" and _request_host(error).endswith(_AZURE_HOST_SUFFIXES):
+        return "v1"
+    return None
+
+
+def _request_host(error: BaseException) -> str:
+    """Host do pedido HTTP que a exceção ou uma causa explícita carrega, ou ''."""
+    for current in _explicit_cause_chain(error):
+        # O `request` do erro do httpx levanta RuntimeError quando não há pedido.
+        with suppress(RuntimeError):
+            host = getattr(getattr(getattr(current, "request", None), "url", None), "host", None)
+            if isinstance(host, str):
+                return host.lower()
+    return ""
+
+
+def _azure_missing_setting_box(error_str: str) -> str | None:
+    """Caixa do parâmetro de configuração do Azure OpenAI ausente, se for o erro."""
+    for marker, missing, kwarg, assignment, closing in _AZURE_MISSING_SETTINGS:
+        if marker in error_str:
+            return _framed_box(
+                "CONFIGURAÇÃO DO AZURE OPENAI INCOMPLETA",
+                [
+                    f"Falta {missing}.",
+                    "",
+                    "COMO RESOLVER:",
+                    "",
+                    "1. Passe em model_kwargs:",
+                    f"   {kwarg}",
+                    "",
+                    "2. OU configure no terminal (antes de executar seu código):",
+                    *_env_rows(assignment),
+                    *closing,
+                ],
+            )
+    return None
+
+
+def _env_rows(assignment: str) -> list[str]:
+    """Linhas que definem a variável de ambiente no Linux/Mac e no Windows."""
+    return [
+        "",
+        "   No Linux/Mac:",
+        f"   export {assignment}",
+        "",
+        "   No Windows (PowerShell):",
+        f"   $env:{assignment}",
+    ]
+
+
+def _azure_box(title: str, provider_name: str, error: Exception, rows: Iterable[str]) -> str:
+    """Caixa do Azure com o provider e a mensagem do erro antes das linhas."""
+    return _framed_box(
+        title, [f"Provider: {provider_name}", "", *_detail_rows(str(error)), "", *rows]
+    )
+
+
+# A credencial do Entra ID sem sessão, como a DefaultAzureCredential, falha ao
+# pedir o token. O número do item vem antes.
+_AZURE_LOGIN_ROWS = (
+    "A credencial que não obtém o token pede login: az login,",
+    "   com --tenant <id-do-tenant> se a conta está em mais de um tenant",
+)
+
+
+def _azure_auth_box(path: str, provider_name: str, env_var: str, error: Exception) -> str:
+    """Caixa de autenticação do Azure OpenAI e do endpoint v1: a chave e o Entra ID.
+
+    No azure_openai, o token vai em azure_ad_token_provider, com o escopo do
+    AzureOpenAI, e o endpoint regional não aceita o token: o recurso precisa do
+    subdomínio próprio. No endpoint v1, o token vai em api_key, com o escopo que
+    a Microsoft mostra para ele, e a base_url já é a do subdomínio.
+    """
+    login, tenant = _AZURE_LOGIN_ROWS
+    if path == "azure_openai":
+        entra = [
+            "1. Passe a função do token em model_kwargs['azure_ad_token_provider'],",
+            "   com o escopo https://cognitiveservices.azure.com/.default",
+            "2. O endpoint é o do subdomínio do recurso,",
+            "   https://<recurso>.openai.azure.com/, e não o regional: o recurso",
+            "   sem subdomínio próprio não aceita o token e responde 401",
+            f"3. {login}",
+        ]
+    else:
+        entra = [
+            "1. Passe a função do token em model_kwargs['api_key'],",
+            "   com o escopo https://ai.azure.com/.default",
+            f"2. {login}",
+        ]
+    return _azure_box(
+        "ERRO DE AUTENTICAÇÃO - Credencial do Azure ausente ou não aceita",
+        provider_name,
+        error,
+        [
+            "COM CHAVE DE API:",
+            "",
+            "1. Use uma chave do mesmo recurso do endpoint: a de outro recurso",
+            "   responde 401",
+            "",
+            "2. Configure no terminal (antes de executar seu código):",
+            *_env_rows(f'{env_var}="sua-chave-aqui"'),
+            "",
+            "3. OU passe diretamente no código:",
+            '   dataframeit(..., api_key="sua-chave-aqui")',
+            "",
+            "COM O MICROSOFT ENTRA ID (token no lugar da chave):",
+            "",
+            *entra,
+            tenant,
+        ],
+    )
+
+
+def _azure_permission_box(provider_name: str, error: Exception) -> str:
+    """Caixa do 403 do Azure: a chave desligada, o papel da identidade e as regras de rede."""
+    return _azure_box(
+        "ERRO DE PERMISSÃO - O Azure recusou o acesso ao recurso",
+        provider_name,
+        error,
+        [
+            "POSSÍVEIS CAUSAS:",
+            "• Com chave de API, o recurso desliga a autenticação por chave",
+            "  (AuthenticationTypeDisabled): use o Microsoft Entra ID",
+            "• Com o Microsoft Entra ID, a identidade não tem papel de inferência no",
+            "  recurso, como o Cognitive Services OpenAI User, ou a atribuição do",
+            "  papel ainda não valeu: ela leva até cinco minutos",
+            "• As regras de rede do recurso (firewall, rede virtual, endpoint",
+            "  privado) recusam a origem do pedido: o Azure responde",
+            '  "Access denied due to Virtual Network/Firewall rules"',
+            "",
+            "COMO RESOLVER:",
+            "1. Atribua o papel à identidade em Controle de acesso (IAM), no",
+            "   recurso, e tente de novo depois de cinco minutos",
+            "2. Libere nas regras de rede do recurso a rede de onde o código roda",
+        ],
+    )
+
+
+def _azure_not_found_box(path: str, provider_name: str, error: Exception) -> str:
+    """Caixa do 404 do Azure: o nome do deployment e a rota de cada caminho."""
+    if path == "azure_openai":
+        causes = [
+            "• O nome do deployment não confere: ele vai em",
+            "  model_kwargs['azure_deployment'] (sem ele, vale o model)",
+            "• A api_version não tem a operação: a Responses API pede uma versão",
+            "  que a tenha",
+        ]
+    else:
+        causes = [
+            "• O model não é o nome do deployment, que pode diferir do nome do",
+            "  modelo",
+        ]
+    if path == "v1":
+        causes.append("• A base_url não termina em /openai/v1/")
+    return _azure_box(
+        "DEPLOYMENT OU ROTA NÃO ENCONTRADOS NO AZURE",
+        provider_name,
+        error,
+        [
+            "POSSÍVEIS CAUSAS:",
+            *causes,
+            "• O deployment foi criado há poucos minutos e ainda não responde",
+        ],
     )
 
 
@@ -1373,6 +1638,7 @@ def _wrap_display(text: str, width: int, max_lines: int) -> list[str]:
 # Status HTTP 4xx que indicam falha transitória; os demais 4xx são definitivos.
 _RECOVERABLE_CLIENT_STATUSES = frozenset({408, 409, 429})
 _HTTP_ERROR_MIN = 400
+_HTTP_NOT_FOUND = 404
 _HTTP_SERVER_ERROR_MIN = 500
 _HTTP_ERROR_MAX = 599
 # Status que reduzem os workers: o 429 e a sobrecarga 529 da Anthropic. O
