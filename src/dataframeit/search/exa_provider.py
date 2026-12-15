@@ -130,7 +130,10 @@ class ExaProvider(SearchProvider):
                     contents={"highlights": True},
                 )
             except Exception as erro:
-                encontrado = _STATUS_NO_TEXTO.match(str(erro))
+                # Import local: errors importa search no topo do módulo.
+                from dataframeit.errors import shown_error_text  # noqa: PLC0415
+
+                encontrado = _STATUS_NO_TEXTO.match(shown_error_text(erro))
                 raise search_failure(
                     erro,
                     int(encontrado.group(1)) if encontrado else None,

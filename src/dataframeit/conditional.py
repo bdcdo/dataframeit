@@ -7,6 +7,7 @@ import operator
 from enum import Enum
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
+from .errors import error_text
 from .utils import (
     _is_structure_class,
     _json_default,
@@ -343,7 +344,9 @@ def evaluate_condition(  # noqa: PLR0911 (uma saída por forma de condição)
         try:
             return bool(condition(field_data))
         except Exception as e:  # noqa: BLE001 (a função do usuário pode levantar qualquer erro)
-            logger.warning("Erro ao avaliar condição callable para campo '%s': %s", field_name, e)
+            logger.warning(
+                "Erro ao avaliar condição callable para campo '%s': %s", field_name, error_text(e)
+            )
             return False
 
     # Dict-based condition

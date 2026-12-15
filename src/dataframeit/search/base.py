@@ -33,7 +33,10 @@ class SearchToolError(RuntimeError):
     @override
     def __str__(self) -> str:
         """Tipo e mensagem do erro do cliente de busca."""
-        return f"{type(self.error).__name__}: {self.error}"
+        # Import local: errors importa search no topo do módulo.
+        from dataframeit.errors import error_text  # noqa: PLC0415
+
+        return error_text(self.error)
 
 
 def search_failure(
@@ -51,10 +54,10 @@ def search_failure(
     """
     if status in usage_limit_statuses:
         # Import local: errors importa search no topo do módulo.
-        from dataframeit.errors import ProviderUsageLimitError  # noqa: PLC0415
+        from dataframeit.errors import ProviderUsageLimitError, error_text  # noqa: PLC0415
 
         return ProviderUsageLimitError(
-            f"{usage_limit_message} ({type(error).__name__}: {error}); para seguir sem esta "
+            f"{usage_limit_message} ({error_text(error)}); para seguir sem esta "
             "busca, use use_search=False ou outro search_provider"
         )
     return SearchToolError(provider=provider, error=error, status_code=status)

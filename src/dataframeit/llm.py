@@ -24,6 +24,7 @@ from .errors import (
     ProviderRejectedOutputError,
     dump_response,
     retry_with_backoff,
+    shown_error_text,
     validation_error_summary,
 )
 
@@ -1020,7 +1021,7 @@ def _rejected_output(
         detail = _format_validation_error(validation_error)
         summary = validation_error_summary(validation_error)
     elif error is not None:
-        detail = str(error)[:_MAX_ERROR_TEXT]
+        detail = shown_error_text(error)[:_MAX_ERROR_TEXT]
         summary = f"resposta fora do esquema ({type(error).__name__})"
     else:
         detail = "A resposta não veio no formato estruturado pedido."

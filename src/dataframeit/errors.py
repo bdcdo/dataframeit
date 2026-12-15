@@ -482,9 +482,10 @@ def _unhashable_dump_message(response: BaseModel, error: Exception) -> str:
     """O motivo e a saída do model_dump que caiu com um valor que não é hashable."""
     model = type(response)
     reason = (
-        f"O model_dump da resposta caiu com TypeError: {error}. O modelo {model.__name__} tem "
-        "um set, um frozenset ou uma chave de dict cujos itens viram dict no dump, como os de "
-        "submodelos, e o dict não é hashable. Repetir a linha não resolve: "
+        f"O model_dump da resposta caiu com TypeError: {shown_error_text(error)}. "
+        f"O modelo {model.__name__} tem um set, um frozenset ou uma chave de dict cujos "
+        "itens viram dict no dump, como os de submodelos, e o dict não é hashable. "
+        "Repetir a linha não resolve: "
     )
     keyed = [
         name
@@ -600,6 +601,59 @@ _VERTEX_PERMISSION = _Permission(
     ),
 )
 
+# A caixa do 403 dos backends que se autenticam pelo login local do CLI, e não
+# por chave de API. As causas vêm da documentação de cada CLI: a do Claude Code
+# ("403 Forbidden after login" e "Error reference"), a do Codex
+# ("Authentication" e "Roles and workspace permissions", e a página de erros da
+# API da OpenAI no login com chave) e a do Antigravity ("FAQ" e "Install").
+_CLAUDE_CODE_PERMISSION = _Permission(
+    "ERRO DE PERMISSÃO - A Anthropic recusou o acesso ao Claude Code",
+    (
+        "• A assinatura do Claude (Pro, Max ou Ultra) não está ativa",
+        "• A conta do Console não tem o papel Claude Code ou Developer",
+        "• Um proxy da rede bloqueia o pedido, ou o Claude Code não está",
+        "  disponível no seu país",
+    ),
+    (
+        "1. Confira a assinatura em claude.ai/settings; no Console, peça ao",
+        "   admin o papel na página Members",
+        "2. Atrás de proxy, configure a rede como diz a documentação do",
+        "   Claude Code",
+        "3. Rode claude, faça /logout e entre de novo com /login",
+    ),
+)
+
+_CODEX_PERMISSION = _Permission(
+    "ERRO DE PERMISSÃO - A OpenAI recusou o acesso ao Codex",
+    (
+        "• No login do ChatGPT, o plano, o assento ou o papel no workspace não",
+        "  dão acesso ao Codex local, ou o admin suspendeu o acesso da conta",
+        "• No login com chave de API, a OpenAI não atende o seu país",
+    ),
+    (
+        "1. Peça ao admin do workspace a permissão de usar o Codex localmente",
+        "2. Depois da liberação, ou para trocar de conta, entre de novo:",
+        f"   {CODEX_FILE_AUTH_LOGIN_COMMAND}",
+    ),
+)
+
+_ANTIGRAVITY_PERMISSION = _Permission(
+    "ERRO DE PERMISSÃO - O Google recusou o acesso ao Antigravity",
+    (
+        "• A conta não está num país onde o Antigravity é oferecido",
+        "• Na conta da organização (Gemini Enterprise), o admin não deu acesso",
+        "  à conta, não ligou as ferramentas de IA na região ou não deu a",
+        "  licença",
+        "• Com a chave do Gemini, a chave não tem acesso ao modelo",
+    ),
+    (
+        "1. Peça ao admin da organização o acesso, a licença e as ferramentas",
+        "   de IA ligadas na região",
+        "2. Para trocar de conta, rode /logout no agy e depois agy login",
+        "3. Com a chave do Gemini, confira-a no Google AI Studio",
+    ),
+)
+
 # Auth via credenciais de SDK (sem env var de API key) compartilhada por
 # todos os providers Bedrock.
 _BEDROCK_BASE = {
@@ -642,6 +696,7 @@ _PROVIDER_OVERRIDES = {
         "name": "Claude Code",
         "auth_hint": "Autentique o Claude Code conforme a documentação do SDK.",
         "uses_langchain": False,
+        "permission": _CLAUDE_CODE_PERMISSION,
     },
     "codex": {
         "package": "openai_codex",
@@ -650,6 +705,7 @@ _PROVIDER_OVERRIDES = {
         "name": "OpenAI Codex",
         "auth_hint": CODEX_FILE_AUTH_LOGIN_COMMAND,
         "uses_langchain": False,
+        "permission": _CODEX_PERMISSION,
     },
     # O backend chama o executável do CLI, e não um pacote Python: o CLI é
     # procurado ao abrir o backend, antes da primeira linha.
@@ -660,6 +716,7 @@ _PROVIDER_OVERRIDES = {
         "name": "Antigravity",
         "auth_hint": "agy login",
         "uses_langchain": False,
+        "permission": _ANTIGRAVITY_PERMISSION,
     },
     "google_vertexai": {**_VERTEX_BASE, "name": "Google Vertex AI"},
     # O Claude no Vertex AI e no Bedrock: `requires` lista os módulos que o
@@ -970,6 +1027,34 @@ def shown_error_text(error: BaseException, whole: str | None = None) -> str:
     return str(error)
 
 
+def error_text(error: BaseException) -> str:
+    """Tipo e texto da exceção, mesmo quando o `__str__` dela levanta.
+
+    O repr padrão de uma exceção vem de `args` e não passa pelo `__str__`; se
+    também ele levantar, fica só o tipo. Do ValidationError, sem os valores
+    recebidos (`shown_error_text`).
+    """
+    name = type(error).__name__
+    try:
+        text = shown_error_text(error)
+    except Exception:  # noqa: BLE001 (o texto de exceção alheia pode levantar qualquer coisa)
+        try:
+            text = repr(error)
+        except Exception:  # noqa: BLE001 (idem)
+            return name
+    return f"{name}: {text}"
+
+
+def _matched_text(error: BaseException) -> str:
+    """O texto que os padrões das decisões leem: tipo e texto, em minúsculas.
+
+    Do ValidationError, o caminho e a regra de cada erro, com o rótulo fixo, e
+    não o nome do modelo validado, no erro sem caminho: nem o `api_key`
+    repetido nos parâmetros recebidos nem o nome do modelo decidem a categoria.
+    """
+    return f"{type(error).__name__}: {shown_error_text(error, '(resposta inteira)')}".lower()
+
+
 # Padrões do texto que decidem a caixa de autenticação do Tavily e do Exa.
 _SEARCH_AUTH_PATTERNS = {
     "tavily": ("apikey", "api_key", "missing", "invalid"),
@@ -1010,14 +1095,14 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     if isinstance(error, ProviderRejectedOutputError):
         return (
             "RESPOSTA RECUSADA PELA VALIDAÇÃO DO MODELO PYDANTIC\n"
-            f"{error}\n"
+            f"{shown_error_text(error)}\n"
             "Nenhuma tentativa produziu resposta válida. Veja as regras do modelo que "
             "falharam; se o texto é ambíguo, a instrução do campo pode ajudar."
         )
     if isinstance(error, ProviderOutputError):
         return (
             "RESPOSTA FORA DO CONTRATO DE SAÍDA\n"
-            f"{error}\n"
+            f"{shown_error_text(error)}\n"
             "O provider terminou sem uma resposta que sirva ao modelo Pydantic, e a linha "
             "não é tentada de novo."
         )
@@ -1051,8 +1136,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     error_str = (
         ""  # pragma: no mutate
         if isinstance(error, ProviderError)
-        # O rótulo fixo, e não o nome do modelo validado, no erro sem caminho.
-        else f"{type(error).__name__}: {shown_error_text(error, '(resposta inteira)')}".lower()
+        else _matched_text(error)
     )
     status = _http_error_status(error)
     # O erro da ferramenta de busca diz o serviço pela classe, e os demais, pelo
@@ -1215,8 +1299,9 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
         )
 
     # === ERROS DE PERMISSÃO ===
-    # No Azure e nos providers que decidem o acesso pela IAM da nuvem, a caixa
-    # vem dos dados do provider; nos demais, é a da chave de API.
+    # No Azure, nos providers que decidem o acesso pela IAM da nuvem e nos que
+    # se autenticam pelo login local do CLI, a caixa vem dos dados do provider;
+    # nos demais, é a da chave de API.
     if is_category(["permissiondenied", "forbidden"], (403,)):
         permission = _AZURE_PERMISSION if azure is not None else provider_data.get("permission")
         if permission is not None:
@@ -1821,7 +1906,7 @@ def is_recoverable_error(error: Exception) -> bool:
     if status is not None:
         return _is_recoverable_http_status(status)
 
-    error_str = f"{type(error).__name__}: {error}".lower()
+    error_str = _matched_text(error)
 
     # Só o padrão não-recuperável muda a decisão; sem ele, o erro é transitório.
     return not any(
@@ -1861,7 +1946,7 @@ def is_rate_limit_error(error: Exception) -> bool:
     if status is not None:
         return False
 
-    error_str = f"{type(error).__name__}: {error}".lower()
+    error_str = _matched_text(error)
     rate_limit_patterns = ("ratelimit", "resourceexhausted", "toomanyrequests", "429")
     return any(_matches_error_pattern(pattern, error_str) for pattern in rate_limit_patterns)
 
@@ -1880,7 +1965,8 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
         for current in _explicit_cause_chain(error)
     ):
         return ProviderUsageLimitError(
-            f"cota da conta no provider de LLM esgotada; adicione crédito ({error})"
+            "cota da conta no provider de LLM esgotada; adicione crédito "
+            f"({shown_error_text(error)})"
         )
     return None
 
