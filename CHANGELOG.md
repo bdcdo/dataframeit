@@ -7,6 +7,16 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- Todas as caixas de erro saem de um só montador de moldura, e as dicas que mudam por provider (autenticação por SDK, permissão) vêm dos dados de cada provider. As caixas de autenticação do Tavily e do Exa e a de chave de busca ausente mostram o `export` e o comando do PowerShell no formato das demais. (#PRNUM)
+
+### Corrigido
+
+- O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` sai numa caixa que aponta a permissão IAM da identidade e a liberação do modelo (as permissões do AWS Marketplace e o formulário de primeiro uso no Bedrock; o papel `roles/aiplatform.user`, a Vertex AI API e o Model Garden no Google Cloud), com a mensagem do erro. A caixa culpava a conta gratuita e o plano. (#PRNUM)
+- O `ValidationError` ao criar o modelo, como o do `AzureChatOpenAI` sem endpoint, não sai na caixa de chave inválida por repetir um `api_key` entre os parâmetros recebidos. (#PRNUM)
+- As caixas de pacote ausente e de chave de busca ausente ficam dentro das 80 colunas: a linha do `pip install` e as que levam o nome do pacote ou do serviço saíam desalinhadas. (#PRNUM)
+
 ## [0.13.0] - 2026-12-15
 
 ### Alterado

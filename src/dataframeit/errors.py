@@ -28,7 +28,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast, get_args, get_origin
 
 from langchain_core.exceptions import ModelError, ModelRateLimitError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from .search import SearchToolError, get_provider
 from .utils import (
@@ -42,7 +42,6 @@ from .utils import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterator, Sequence
 
-    from pydantic import ValidationError
     from pydantic.fields import FieldInfo
 
     from .search import SearchProvider
@@ -537,8 +536,46 @@ NON_RECOVERABLE_ERRORS = (
 _NON_RECOVERABLE_PATTERNS = tuple(pattern.lower() for pattern in NON_RECOVERABLE_ERRORS)
 
 
+# A caixa do 403 dos providers que decidem o acesso pela IAM da nuvem: o título
+# e as linhas que vêm depois do provider e da mensagem do erro. As causas vêm
+# da documentação da AWS ("Access Amazon Bedrock foundation models" e "Resolve
+# InvokeModel API error") e do Google ("API errors" e "Enable partner models").
+_BEDROCK_PERMISSION = (
+    "ERRO DE PERMISSÃO - A AWS recusou o acesso ao modelo",
+    (
+        "POSSÍVEIS CAUSAS:",
+        "• A política IAM da identidade não dá a ação que a mensagem nomeia,",
+        "  como bedrock:InvokeModel, no modelo ou no perfil de inferência, ou",
+        "  uma SCP da organização nega a ação ou a região",
+        "• O modelo não está liberado na conta: a primeira chamada assina o",
+        "  modelo e pede as permissões do AWS Marketplace",
+        "  (aws-marketplace:Subscribe e ViewSubscriptions), e alguns modelos da",
+        "  Anthropic pedem antes o formulário de primeiro uso (First Time Use)",
+        "",
+        "COMO RESOLVER:",
+        "1. Dê à identidade, na política IAM, a ação e o recurso que a mensagem",
+        "   nomeia",
+        "2. Libere o modelo no console do Bedrock com uma identidade que tenha",
+        "   as permissões do AWS Marketplace; a liberação leva alguns minutos",
+    ),
+)
+
+_VERTEX_PERMISSION_CAUSES = (
+    "POSSÍVEIS CAUSAS:",
+    "• A identidade (a conta do gcloud ou a service account) não tem no",
+    "  projeto a permissão aiplatform.endpoints.predict, que o papel",
+    "  Vertex AI User (roles/aiplatform.user) dá",
+    "• A Vertex AI API (aiplatform.googleapis.com) não está ativada no projeto",
+)
+_VERTEX_PERMISSION_FIXES = (
+    "COMO RESOLVER:",
+    "1. Dê o papel roles/aiplatform.user à identidade em IAM, no projeto",
+    "2. Ative a Vertex AI API no projeto",
+)
+_VERTEX_PERMISSION_TITLE = "ERRO DE PERMISSÃO - O Google Cloud recusou o acesso ao modelo"
+
 # Auth via credenciais de SDK (sem env var de API key) compartilhada por
-# todos os providers Bedrock. Linhas mantidas curtas para caber em caixas de 80 cols.
+# todos os providers Bedrock.
 _BEDROCK_BASE = {
     "package": "langchain_aws",
     "install": "langchain-aws",
@@ -548,6 +585,7 @@ _BEDROCK_BASE = {
         "OU exporte AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY\n"
         "(opcional: AWS_SESSION_TOKEN, AWS_REGION)"
     ),
+    "permission": _BEDROCK_PERMISSION,
 }
 
 # Os derivados do ChatAnthropic, no extra anthropic do langchain-aws.
@@ -564,6 +602,10 @@ _VERTEX_BASE = {
     "auth_hint": (
         "gcloud auth application-default login\n"
         "OU exporte GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json"
+    ),
+    "permission": (
+        _VERTEX_PERMISSION_TITLE,
+        (*_VERTEX_PERMISSION_CAUSES, "", *_VERTEX_PERMISSION_FIXES),
     ),
 }
 
@@ -604,6 +646,17 @@ _PROVIDER_OVERRIDES = {
         "install": "langchain-google-vertexai[anthropic]",
         "requires": ("anthropic",),
         "name": "Claude no Google Vertex AI",
+        # O modelo de parceiro também precisa estar ativado no projeto.
+        "permission": (
+            _VERTEX_PERMISSION_TITLE,
+            (
+                *_VERTEX_PERMISSION_CAUSES,
+                "• O Claude não está ativado no Model Garden do projeto",
+                "",
+                *_VERTEX_PERMISSION_FIXES,
+                "3. Ative o modelo no card dele no Model Garden e aceite os termos",
+            ),
+        ),
     },
     "bedrock": {**_BEDROCK_BASE, "name": "AWS Bedrock"},
     "bedrock_converse": {**_BEDROCK_BASE, "name": "AWS Bedrock (Converse)"},
@@ -742,31 +795,31 @@ def _get_missing_package_message(
     O nome com extra (``langchain-aws[anthropic]``) vai entre aspas no comando,
     porque o zsh lê os colchetes como padrão de arquivo.
     """
-    alternative = ""
-    if bool(alternative_install):
-        alternative = f"""║                                                                              ║
-║  Ou, para instalar todas as dependências recomendadas:                       ║
-║                                                                              ║
-║      pip install {_shell_quoted(alternative_install):<62} ║
-║                                                                              ║
-"""
-    return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  BIBLIOTECA NÃO INSTALADA                                                    ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-║  A biblioteca '{package}' é necessária para usar {friendly_name}.            ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║                                                                              ║
-║  Execute o seguinte comando no terminal:                                     ║
-║                                                                              ║
-║      pip install {_shell_quoted(install_name):<62} ║
-║                                                                              ║
-{alternative}║  Após instalar, execute seu código novamente.                                ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+    alternative = (
+        [
+            "Ou, para instalar todas as dependências recomendadas:",
+            "",
+            f"    pip install {_shell_quoted(alternative_install)}",
+            "",
+        ]
+        if bool(alternative_install)
+        else []
+    )
+    return _framed_box(
+        "BIBLIOTECA NÃO INSTALADA",
+        [
+            f"A biblioteca '{package}' é necessária para usar {friendly_name}.",
+            "",
+            "COMO RESOLVER:",
+            "",
+            "Execute o seguinte comando no terminal:",
+            "",
+            f"    pip install {_shell_quoted(install_name)}",
+            "",
+            *alternative,
+            "Após instalar, execute seu código novamente.",
+        ],
+    )
 
 
 def validate_provider_dependencies(provider: str | None) -> None:
@@ -864,29 +917,34 @@ def validate_search_dependencies(search_provider: str = "tavily") -> None:
 
 def _get_missing_search_api_key_message(provider: SearchProvider) -> str:
     """Gera mensagem amigável para API key de busca não configurada."""
-    return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  CHAVE DE API DO {provider.friendly_name.upper()} NÃO CONFIGURADA                                      ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-║  Para usar busca web com {provider.friendly_name}, você precisa de uma API key.           ║
-║                                                                              ║
-║  COMO OBTER:                                                                 ║
-║  1. Acesse {provider.signup_url:<58} ║
-║  2. Crie uma conta ({provider.free_tier})                                          ║
-║  3. Copie sua API key                                                        ║
-║                                                                              ║
-║  COMO CONFIGURAR:                                                            ║
-║                                                                              ║
-║  No Linux/Mac:                                                               ║
-║      export {provider.env_var}="sua-chave-aqui"                                   ║
-║                                                                              ║
-║  No Windows (PowerShell):                                                    ║
-║      $env:{provider.env_var}="sua-chave-aqui"                                     ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+    return _framed_box(
+        f"CHAVE DE API DO {provider.friendly_name.upper()} NÃO CONFIGURADA",
+        [
+            f"Para usar busca web com {provider.friendly_name}, você precisa de uma API key.",
+            "",
+            "COMO OBTER:",
+            f"1. Acesse {provider.signup_url}",
+            f"2. Crie uma conta ({provider.free_tier})",
+            "3. Copie sua API key",
+            "",
+            "COMO CONFIGURAR:",
+            *_key_env_rows(provider.env_var),
+        ],
+    )
 
+
+def _error_text(error: Exception) -> str:
+    """Texto da exceção que os padrões das caixas leem."""
+    if isinstance(error, ValidationError):
+        return validation_error_summary(error)
+    return str(error)
+
+
+# Padrões do texto que decidem a caixa de autenticação do Tavily e do Exa.
+_SEARCH_AUTH_PATTERNS = {
+    "tavily": ("apikey", "api_key", "missing", "invalid"),
+    "exa": ("apikey", "api_key", "missing", "invalid", "unauthorized"),
+}
 
 # Textos que só aparecem em erro de chave inválida, qualquer que seja o status.
 _INVALID_KEY_MARKERS = (
@@ -950,14 +1008,16 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     # providers, são lidos pelo texto: sem status, em todas as caixas; com
     # status, o texto ainda decide a de chave inválida e, fora do SearchToolError,
     # as do Tavily e do Exa, e o status decide as outras.
+    # O ValidationError do Pydantic é lido pelo caminho e pela regra de cada
+    # erro (validation_error_summary), sem os parâmetros recebidos que ele repete:
+    # um api_key passado ao modelo não é erro de chave.
     # Nenhum padrão casa com o texto vazio nem com o texto fixo que o teste de
     # mutação põe no lugar dele.
     error_str = (
         ""  # pragma: no mutate
         if isinstance(error, ProviderError)
-        else f"{type(error).__name__}: {error}".lower()
+        else f"{type(error).__name__}: {_error_text(error)}".lower()
     )
-    error_name = type(error).__name__
     status = _http_error_status(error)
     # O erro da ferramenta de busca diz o serviço pela classe, e os demais, pelo
     # nome no texto: 'exa' como palavra, contando '_' como separador, casa
@@ -969,8 +1029,6 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
         if re.search(r"(?<![a-z0-9])exa(?![a-z0-9])", error_str)
         else None
     )
-    is_tavily = service == "tavily"
-    is_exa = service == "exa"
 
     def is_category(patterns: Iterable[str], codes: Iterable[int] = ()) -> bool:
         """Com status HTTP estruturado, só ele decide; sem, valem os padrões."""
@@ -999,22 +1057,19 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     # que nomeia o serviço sem cota.
     usage_limit = error if isinstance(error, ProviderUsageLimitError) else _usage_limit_error(error)
     if usage_limit is not None:
-        return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  COTA DE USO ESGOTADA                                                        ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_generic_box_details(str(usage_limit))}
-║                                                                              ║
-║  Repetir a linha não resolve, e a execução para.                             ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║  1. Adicione crédito, mude de plano ou espere a renovação do período         ║
-║  2. Rode de novo com resume=True para processar as linhas pendentes          ║
-║  3. Se a cota é da busca web, use_search=False ou outro search_provider      ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+        return _framed_box(
+            "COTA DE USO ESGOTADA",
+            [
+                *_detail_rows(str(usage_limit)),
+                "",
+                "Repetir a linha não resolve, e a execução para.",
+                "",
+                "COMO RESOLVER:",
+                "1. Adicione crédito, mude de plano ou espere a renovação do período",
+                "2. Rode de novo com resume=True para processar as linhas pendentes",
+                "3. Se a cota é da busca web, use_search=False ou outro search_provider",
+            ],
+        )
 
     # === ERROS DE RATE LIMIT ===
     # A caixa sai quando, e só quando, a execução reduz os workers: a decisão é a
@@ -1029,68 +1084,40 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
         # rate limit nem reduz os workers, saiu acima, na caixa de cota. O
         # ProviderError vem do provider de LLM, e o texto vazio dele mantém o
         # nome do provider.
-        service = "Tavily" if is_tavily else "Exa" if is_exa else provider_name
-        return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  LIMITE DE REQUISIÇÕES ATINGIDO                                              ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_box_sentence(f"Você fez muitas requisições em pouco tempo para o {service}.")}
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║  1. Aguarde alguns minutos e tente novamente                                 ║
-║  2. Use rate_limit_delay: cada worker espera esse tempo depois de cada       ║
-║     linha processada, e o teto fica em                                       ║
-║     parallel_requests * 60 / rate_limit_delay linhas por minuto:             ║
-║                                                                              ║
-║     dataframeit(..., rate_limit_delay=1.0)  # até 60 linhas/min por worker   ║
-║                                                                              ║
-║  3. Considere atualizar seu plano para limites maiores                       ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+        limited = "Tavily" if service == "tavily" else "Exa" if service == "exa" else provider_name
+        return _framed_box(
+            "LIMITE DE REQUISIÇÕES ATINGIDO",
+            [
+                f"Você fez muitas requisições em pouco tempo para o {limited}.",
+                "",
+                "COMO RESOLVER:",
+                "1. Aguarde alguns minutos e tente novamente",
+                "2. Use rate_limit_delay: cada worker espera esse tempo depois de cada",
+                "   linha processada, e o teto fica em",
+                "   parallel_requests * 60 / rate_limit_delay linhas por minuto:",
+                "",
+                "   dataframeit(..., rate_limit_delay=1.0)  # até 60 linhas/min por worker",
+                "",
+                "3. Considere atualizar seu plano para limites maiores",
+            ],
+        )
 
-    # === ERROS TAVILY ===
-    if is_tavily and is_search_category(["apikey", "api_key", "missing", "invalid"], (401,)):
-        return """
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO DE AUTENTICAÇÃO TAVILY                                                 ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-║  Sua chave de API do Tavily está inválida ou não configurada.                ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║  1. Acesse https://app.tavily.com e obtenha sua API key                      ║
-║  2. Configure a variável de ambiente:                                        ║
-║                                                                              ║
-║     export TAVILY_API_KEY="sua-chave-aqui"                                   ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
-
-    # === ERROS EXA ===
-    if is_exa and is_search_category(
-        ["apikey", "api_key", "missing", "invalid", "unauthorized"], (401,)
-    ):
-        return """
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO DE AUTENTICAÇÃO EXA                                                    ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-║  Sua chave de API do Exa está inválida ou não configurada.                   ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║  1. Acesse https://exa.ai e obtenha sua API key                              ║
-║  2. Configure a variável de ambiente:                                        ║
-║                                                                              ║
-║     export EXA_API_KEY="sua-chave-aqui"                                      ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+    # === ERROS DE AUTENTICAÇÃO DO TAVILY E DO EXA ===
+    if service is not None and is_search_category(_SEARCH_AUTH_PATTERNS[service], (401,)):
+        search = get_provider(service)
+        return _framed_box(
+            f"ERRO DE AUTENTICAÇÃO {service.upper()}",
+            [
+                f"Sua chave de API do {search.friendly_name} está inválida ou não configurada.",
+                "",
+                "COMO RESOLVER:",
+                f"1. Acesse {search.signup_url} e obtenha sua API key",
+                "2. Configure no terminal (antes de executar seu código):",
+                *_key_env_rows(search.env_var),
+            ],
+        )
 
     # === CONFIGURAÇÃO DO AZURE OPENAI INCOMPLETA ===
-    # Antes da autenticação: o ValidationError traz no texto os parâmetros
-    # recebidos, e um 'api_key' ali casaria com a caixa da chave.
     missing_setting = _azure_missing_setting_box(error_str)
     if missing_setting is not None:
         return missing_setting
@@ -1118,79 +1145,63 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
             # Auth via credenciais de SDK (Vertex AI ADC, AWS creds, etc). Todo
             # provider sem env_var traz em _PROVIDER_OVERRIDES a dica de como
             # se autenticar.
-            auth_hint = provider_data["auth_hint"]
-            hint_lines = "\n".join(_box_sentence(line, "   ") for line in auth_hint.split("\n"))
-            msg = f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO DE AUTENTICAÇÃO - Credenciais não configuradas                         ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_box_sentence(f"Provider: {provider_name}")}
-║                                                                              ║
-║  Este provider usa credenciais de SDK (não uma API key tradicional).         ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║                                                                              ║
-{hint_lines}
-║                                                                              ║
-║  Verifique também se região, projeto/conta e modelo estão corretos.          ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-"""
-            return msg.strip()
-        export_linux = f'export {env_var}="sua-chave-aqui"'
-        export_win = f'$env:{env_var}="sua-chave-aqui"'
-        msg = f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO DE AUTENTICAÇÃO - Chave de API inválida ou não configurada             ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_box_sentence(f"Provider: {provider_name}")}
-║                                                                              ║
-║  Sua chave de API não foi aceita.                                            ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║                                                                              ║
-║  1. Obtenha uma chave de API no site/console do provider.                    ║
-║                                                                              ║
-║  2. Configure no terminal (antes de executar seu código):                    ║
-║                                                                              ║
-║     No Linux/Mac:                                                            ║
-{_box_sentence(export_linux, "   ")}
-║                                                                              ║
-║     No Windows (PowerShell):                                                 ║
-{_box_sentence(export_win, "   ")}
-║                                                                              ║
-║  3. OU passe diretamente no código:                                          ║
-║     dataframeit(..., api_key="sua-chave-aqui")                               ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-"""
-        return msg.strip()
+            return _framed_box(
+                "ERRO DE AUTENTICAÇÃO - Credenciais não configuradas",
+                [
+                    f"Provider: {provider_name}",
+                    "",
+                    "Este provider usa credenciais de SDK (não uma API key tradicional).",
+                    "",
+                    "COMO RESOLVER:",
+                    "",
+                    *(f"   {line}" for line in provider_data["auth_hint"].split("\n")),
+                    "",
+                    "Verifique também se região, projeto/conta e modelo estão corretos.",
+                ],
+            )
+        return _framed_box(
+            "ERRO DE AUTENTICAÇÃO - Chave de API inválida ou não configurada",
+            [
+                f"Provider: {provider_name}",
+                "",
+                "Sua chave de API não foi aceita.",
+                "",
+                "COMO RESOLVER:",
+                "",
+                "1. Obtenha uma chave de API no site/console do provider.",
+                "",
+                "2. Configure no terminal (antes de executar seu código):",
+                *_key_env_rows(env_var),
+                "",
+                "3. OU passe diretamente no código:",
+                _API_KEY_ARGUMENT,
+            ],
+        )
 
     # === ERROS DE PERMISSÃO ===
+    # No Azure e nos providers que decidem o acesso pela IAM da nuvem, a caixa
+    # vem dos dados do provider; nos demais, é a da chave de API.
     if is_category(["permissiondenied", "forbidden"], (403,)):
-        if azure is not None:
-            return _azure_permission_box(provider_name, error)
-        return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO DE PERMISSÃO - Sua chave não tem acesso a este recurso                 ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_box_sentence(f"Sua chave de API do {provider_name} não tem permissão para usar este modelo.")}
-║                                                                              ║
-║  POSSÍVEIS CAUSAS:                                                           ║
-║  • A chave é de uma conta gratuita com acesso limitado                       ║
-║  • O modelo solicitado requer um plano pago                                  ║
-║  • A chave foi revogada ou expirou                                           ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-{_box_sentence(f"1. Verifique seu plano no site/console do {provider_name}")}
-║  2. Tente usar um modelo mais básico                                         ║
-║  3. Gere uma nova chave de API                                               ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+        permission = _AZURE_PERMISSION if azure is not None else provider_data.get("permission")
+        if permission is not None:
+            title, rows = permission
+            return _provider_box(title, provider_name, error, rows)
+        return _framed_box(
+            "ERRO DE PERMISSÃO - Sua chave não tem acesso a este recurso",
+            [
+                f"Sua chave de API do {provider_name} não tem permissão para usar este modelo.",
+                "",
+                "POSSÍVEIS CAUSAS:",
+                "• A chave é de uma conta gratuita com acesso limitado",
+                "• O modelo solicitado requer um plano pago",
+                "• A chave foi revogada ou expirou",
+                "",
+                "COMO RESOLVER:",
+                f"1. Verifique seu plano no site/console do {provider_name}",
+                "2. Tente usar um modelo mais básico",
+                "3. Gere uma nova chave de API",
+            ],
+        )
 
     # === DEPLOYMENT OU ROTA NÃO ENCONTRADOS NO AZURE ===
     # Só pelo status: o nome da classe, como o de um ModuleNotFoundError, não é
@@ -1206,69 +1217,60 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     # porque com max_retries=1 não há. No ProviderError, recuperável é o
     # ProviderTransientError, e o timeout é só o status 408 ou 504.
     if is_recoverable_error(error) and is_category(["timeout", "deadlineexceeded"], (408, 504)):
-        return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  TEMPO ESGOTADO (TIMEOUT)                                                    ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_box_sentence(f"O {provider_name} demorou muito para responder.")}
-║                                                                              ║
-║  POSSÍVEIS CAUSAS:                                                           ║
-{_box_sentence(f"• Servidor do {provider_name} sobrecarregado")}
-║  • Conexão de internet instável                                              ║
-║  • Texto muito longo para processar                                          ║
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║  1. Aumente max_retries: o timeout ganha nova tentativa até esse limite      ║
-║  2. Use resume=True para continuar de onde parou:                            ║
-║                                                                              ║
-║     df = dataframeit(df, ..., resume=True)                                   ║
-║                                                                              ║
-║  3. Tente novamente em alguns minutos                                        ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+        return _framed_box(
+            "TEMPO ESGOTADO (TIMEOUT)",
+            [
+                f"O {provider_name} demorou muito para responder.",
+                "",
+                "POSSÍVEIS CAUSAS:",
+                f"• Servidor do {provider_name} sobrecarregado",
+                "• Conexão de internet instável",
+                "• Texto muito longo para processar",
+                "",
+                "COMO RESOLVER:",
+                "1. Aumente max_retries: o timeout ganha nova tentativa até esse limite",
+                "2. Use resume=True para continuar de onde parou:",
+                "",
+                "   df = dataframeit(df, ..., resume=True)",
+                "",
+                "3. Tente novamente em alguns minutos",
+            ],
+        )
 
     # === ERROS DE CONEXÃO ===
     if is_category(["connectionerror", "connectionreset", "sslerror", "network"]):
-        return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO DE CONEXÃO                                                             ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-{_box_sentence(f"Não foi possível conectar ao {provider_name}.")}
-║                                                                              ║
-║  POSSÍVEIS CAUSAS:                                                           ║
-║  • Sem conexão com a internet                                                ║
-║  • Firewall ou proxy bloqueando a conexão                                    ║
-{_box_sentence(f"• Servidor do {provider_name} temporariamente indisponível")}
-║                                                                              ║
-║  COMO RESOLVER:                                                              ║
-║  1. Verifique sua conexão com a internet                                     ║
-║  2. Tente acessar google.com no navegador                                    ║
-║  3. Se estiver em rede corporativa, consulte o suporte de TI                 ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+        return _framed_box(
+            "ERRO DE CONEXÃO",
+            [
+                f"Não foi possível conectar ao {provider_name}.",
+                "",
+                "POSSÍVEIS CAUSAS:",
+                "• Sem conexão com a internet",
+                "• Firewall ou proxy bloqueando a conexão",
+                f"• Servidor do {provider_name} temporariamente indisponível",
+                "",
+                "COMO RESOLVER:",
+                "1. Verifique sua conexão com a internet",
+                "2. Tente acessar google.com no navegador",
+                "3. Se estiver em rede corporativa, consulte o suporte de TI",
+            ],
+        )
 
     # === ERRO GENÉRICO ===
-    return f"""
-╔══════════════════════════════════════════════════════════════════════════════╗
-║  ERRO NO PROCESSAMENTO                                                       ║
-╠══════════════════════════════════════════════════════════════════════════════╣
-║                                                                              ║
-║  Tipo: {_pad_display(error_name, 69)} ║
-║                                                                              ║
-{_generic_box_details(str(error))}
-║                                                                              ║
-║  Se este erro persistir, você pode:                                          ║
-║  1. Verificar se suas credenciais estão corretas                             ║
-║  2. Tentar novamente com resume=True                                         ║
-║  3. Reportar o problema em:                                                  ║
-║     https://github.com/bdcdo/dataframeit/issues                              ║
-║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
-""".strip()
+    return _framed_box(
+        "ERRO NO PROCESSAMENTO",
+        [
+            f"Tipo: {type(error).__name__}",
+            "",
+            *_detail_rows(str(error)),
+            "",
+            "Se este erro persistir, você pode:",
+            "1. Verificar se suas credenciais estão corretas",
+            "2. Tentar novamente com resume=True",
+            "3. Reportar o problema em:",
+            "   https://github.com/bdcdo/dataframeit/issues",
+        ],
+    )
 
 
 # Largura do texto na linha 'Detalhes' da caixa genérica, que cabe entre o
@@ -1276,11 +1278,6 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
 _GENERIC_BOX_DETAIL_WIDTH = 65
 _GENERIC_BOX_DETAIL_MAX_LINES = 3
 _GENERIC_BOX_DETAIL_LABEL = "Detalhes: "
-
-
-def _generic_box_details(message: str) -> str:
-    """Linhas 'Detalhes' da caixa genérica, com a mensagem em até três linhas."""
-    return "\n".join(map(_box_row, _detail_rows(message)))
 
 
 def _detail_rows(message: str) -> list[str]:
@@ -1309,8 +1306,9 @@ def _detail_rows(message: str) -> list[str]:
 # Colunas do texto dentro da moldura de 80: a borda, a margem de dois espaços,
 # o texto e a borda.
 _BOX_TEXT_WIDTH = 76
-# Teto de linhas da frase que leva o nome do provider, que pode ser longo.
-_BOX_SENTENCE_MAX_LINES = 3
+# Teto de linhas da linha que não cabe na largura, como a que leva o nome do
+# provider, que pode ser longo.
+_BOX_ROW_MAX_LINES = 3
 
 
 def _box_row(text: str) -> str:
@@ -1318,17 +1316,61 @@ def _box_row(text: str) -> str:
     return f"║  {_pad_display(text, _BOX_TEXT_WIDTH)}║"
 
 
-def _box_sentence(text: str, indent: str = "") -> str:
-    """Linhas da moldura com a frase quebrada na largura do texto, cada uma com o recuo."""
-    lines = _wrap_display(text, _BOX_TEXT_WIDTH - len(indent), _BOX_SENTENCE_MAX_LINES)
-    return "\n".join(_box_row(indent + line) for line in lines)
+def _fitted_rows(row: str) -> list[str]:
+    """O texto de uma linha da caixa, quebrado na largura com o recuo dela, se não couber.
+
+    O texto passa por `_box_text`, porque o nome do provider e a mensagem do
+    erro vêm de fora. A linha que cabe fica como está, com os espaços de dentro;
+    a que não cabe, ou tem quebra de linha ou outro espaço que não o ASCII, é
+    quebrada em até três linhas, com reticências no corte.
+    """
+    text = _box_text(row)
+    if text.isprintable() and _display_width(text) <= _BOX_TEXT_WIDTH:
+        return [text]
+    indent = " " * (len(text) - len(text.lstrip(" ")))
+    lines = _wrap_display(text, _BOX_TEXT_WIDTH - len(indent), _BOX_ROW_MAX_LINES)
+    return [indent + line for line in lines] or [""]
 
 
 def _framed_box(title: str, rows: Iterable[str]) -> str:
-    """Caixa de 80 colunas com o título e as linhas, entre linhas em branco."""
+    """Caixa de 80 colunas com o título e as linhas, entre linhas em branco.
+
+    Toda caixa do módulo sai daqui: cada linha cabe na moldura qualquer que seja
+    o valor interpolado (`_fitted_rows`).
+    """
     rule = "═" * (_BOX_TEXT_WIDTH + 2)
-    body = "\n".join(map(_box_row, ("", *rows, "")))
-    return f"╔{rule}╗\n{_box_row(title)}\n╠{rule}╣\n{body}\n╚{rule}╝"
+    header = "\n".join(map(_box_row, _fitted_rows(title)))
+    fitted = (line for row in ("", *rows, "") for line in _fitted_rows(row))
+    body = "\n".join(map(_box_row, fitted))
+    return f"╔{rule}╗\n{header}\n╠{rule}╣\n{body}\n╚{rule}╝"
+
+
+# A linha que passa a chave de API no código, no lugar da variável de ambiente.
+_API_KEY_ARGUMENT = '   dataframeit(..., api_key="sua-chave-aqui")'
+
+
+def _key_env_rows(env_var: str) -> list[str]:
+    """Linhas que definem a variável da chave de API no Linux/Mac e no Windows."""
+    return _env_rows(f'{env_var}="sua-chave-aqui"')
+
+
+def _env_rows(assignment: str) -> list[str]:
+    """Linhas que definem a variável de ambiente no Linux/Mac e no Windows."""
+    return [
+        "",
+        "   No Linux/Mac:",
+        f"   export {assignment}",
+        "",
+        "   No Windows (PowerShell):",
+        f"   $env:{assignment}",
+    ]
+
+
+def _provider_box(title: str, provider_name: str, error: Exception, rows: Iterable[str]) -> str:
+    """Caixa com o provider e a mensagem do erro antes das linhas."""
+    return _framed_box(
+        title, [f"Provider: {provider_name}", "", *_detail_rows(str(error)), "", *rows]
+    )
 
 
 # === AZURE ===
@@ -1411,25 +1453,6 @@ def _azure_missing_setting_box(error_str: str) -> str | None:
     return None
 
 
-def _env_rows(assignment: str) -> list[str]:
-    """Linhas que definem a variável de ambiente no Linux/Mac e no Windows."""
-    return [
-        "",
-        "   No Linux/Mac:",
-        f"   export {assignment}",
-        "",
-        "   No Windows (PowerShell):",
-        f"   $env:{assignment}",
-    ]
-
-
-def _azure_box(title: str, provider_name: str, error: Exception, rows: Iterable[str]) -> str:
-    """Caixa do Azure com o provider e a mensagem do erro antes das linhas."""
-    return _framed_box(
-        title, [f"Provider: {provider_name}", "", *_detail_rows(str(error)), "", *rows]
-    )
-
-
 # A credencial do Entra ID sem sessão, como a DefaultAzureCredential, falha ao
 # pedir o token. O número do item vem antes.
 _AZURE_LOGIN_ROWS = (
@@ -1462,7 +1485,7 @@ def _azure_auth_box(path: str, provider_name: str, env_var: str, error: Exceptio
             "   com o escopo https://ai.azure.com/.default",
             f"2. {login}",
         ]
-    return _azure_box(
+    return _provider_box(
         "ERRO DE AUTENTICAÇÃO - Credencial do Azure ausente ou não aceita",
         provider_name,
         error,
@@ -1473,10 +1496,10 @@ def _azure_auth_box(path: str, provider_name: str, env_var: str, error: Exceptio
             "   responde 401",
             "",
             "2. Configure no terminal (antes de executar seu código):",
-            *_env_rows(f'{env_var}="sua-chave-aqui"'),
+            *_key_env_rows(env_var),
             "",
             "3. OU passe diretamente no código:",
-            '   dataframeit(..., api_key="sua-chave-aqui")',
+            _API_KEY_ARGUMENT,
             "",
             "COM O MICROSOFT ENTRA ID (token no lugar da chave):",
             "",
@@ -1486,29 +1509,27 @@ def _azure_auth_box(path: str, provider_name: str, env_var: str, error: Exceptio
     )
 
 
-def _azure_permission_box(provider_name: str, error: Exception) -> str:
-    """Caixa do 403 do Azure: a chave desligada, o papel da identidade e as regras de rede."""
-    return _azure_box(
-        "ERRO DE PERMISSÃO - O Azure recusou o acesso ao recurso",
-        provider_name,
-        error,
-        [
-            "POSSÍVEIS CAUSAS:",
-            "• Com chave de API, o recurso desliga a autenticação por chave",
-            "  (AuthenticationTypeDisabled): use o Microsoft Entra ID",
-            "• Com o Microsoft Entra ID, a identidade não tem papel de inferência no",
-            "  recurso, como o Cognitive Services OpenAI User, ou a atribuição do",
-            "  papel ainda não valeu: ela leva até cinco minutos",
-            "• As regras de rede do recurso (firewall, rede virtual, endpoint",
-            "  privado) recusam a origem do pedido: o Azure responde",
-            '  "Access denied due to Virtual Network/Firewall rules"',
-            "",
-            "COMO RESOLVER:",
-            "1. Atribua o papel à identidade em Controle de acesso (IAM), no",
-            "   recurso, e tente de novo depois de cinco minutos",
-            "2. Libere nas regras de rede do recurso a rede de onde o código roda",
-        ],
-    )
+# O 403 do Azure, nos três caminhos: a chave desligada, o papel da identidade
+# e as regras de rede.
+_AZURE_PERMISSION = (
+    "ERRO DE PERMISSÃO - O Azure recusou o acesso ao recurso",
+    (
+        "POSSÍVEIS CAUSAS:",
+        "• Com chave de API, o recurso desliga a autenticação por chave",
+        "  (AuthenticationTypeDisabled): use o Microsoft Entra ID",
+        "• Com o Microsoft Entra ID, a identidade não tem papel de inferência no",
+        "  recurso, como o Cognitive Services OpenAI User, ou a atribuição do",
+        "  papel ainda não valeu: ela leva até cinco minutos",
+        "• As regras de rede do recurso (firewall, rede virtual, endpoint",
+        "  privado) recusam a origem do pedido: o Azure responde",
+        '  "Access denied due to Virtual Network/Firewall rules"',
+        "",
+        "COMO RESOLVER:",
+        "1. Atribua o papel à identidade em Controle de acesso (IAM), no",
+        "   recurso, e tente de novo depois de cinco minutos",
+        "2. Libere nas regras de rede do recurso a rede de onde o código roda",
+    ),
+)
 
 
 def _azure_not_found_box(path: str, provider_name: str, error: Exception) -> str:
@@ -1527,7 +1548,7 @@ def _azure_not_found_box(path: str, provider_name: str, error: Exception) -> str
         ]
     if path == "v1":
         causes.append("• A base_url não termina em /openai/v1/")
-    return _azure_box(
+    return _provider_box(
         "DEPLOYMENT OU ROTA NÃO ENCONTRADOS NO AZURE",
         provider_name,
         error,
