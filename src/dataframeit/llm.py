@@ -393,11 +393,12 @@ def _forces_tool_choice(llm: BaseChatModel, provider: str) -> bool:
     if provider != "anthropic":
         return True
     model = getattr(llm, "model", "")
-    # O perfil que a integração tem para o nome, e não o de `llm.profile`, que o
-    # usuário pode passar em model_kwargs sem dizer qual é o modelo.
-    if not bool(llm._resolve_model_profile()):  # noqa: SLF001 (gancho do langchain-core para o perfil do nome)
-        return False
-    if model.startswith(_ANTHROPIC_NO_FORCED_TOOL) or _integration_refuses_forced_tool(model):
+    known = bool(llm._resolve_model_profile())  # noqa: SLF001 (gancho do langchain-core para o perfil do nome)
+    if (
+        not known
+        or model.startswith(_ANTHROPIC_NO_FORCED_TOOL)
+        or _integration_refuses_forced_tool(model)
+    ):
         return False
     return not _requests_thinking(llm)
 

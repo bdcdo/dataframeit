@@ -5,6 +5,7 @@ Mythos 5.1 e 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes monta
 chamada com o langchain-anthropic, sem rede.
 """
 
+import importlib
 import json
 from enum import StrEnum
 from types import SimpleNamespace
@@ -623,6 +624,8 @@ MATRIZ_MODELOS = [
     "claude-fable-5-2",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
+    # Nome que a integração não reconhece, como o de um deployment do Foundry.
+    "meu-opus",
 ]
 MATRIZ_KWARGS = [
     None,
@@ -688,6 +691,9 @@ def test_agente_nao_forca_ferramenta_que_a_api_recusa(monkeypatch, busca, model,
         ("claude-opus-5-5", None, False),
         # Nome que a integração não reconhece, como o de um deployment do Foundry.
         ("meu-deployment", None, False),
+        # Vale o perfil que a integração tem para o nome, e não o passado em model_kwargs.
+        ("meu-opus", {"profile": {"max_output_tokens": 128000}}, False),
+        ("claude-sonnet-5", {"profile": {"max_output_tokens": 128000}}, True),
     ],
 )
 def test_caminho_por_modelo_e_configuracao(model, model_kwargs, forca):
@@ -726,33 +732,6 @@ def test_chamada_direta_sem_ferramenta_forcada_corrige_a_resposta(monkeypatch):
 FOUNDRY = "https://meu-recurso.services.ai.azure.com/anthropic/"
 
 
-@pytest.mark.parametrize("model", ["meu-opus", "claude-producao"])
-def test_deployment_com_nome_que_nao_e_o_id_nao_forca_ferramenta(monkeypatch, model):
-    """Sem reconhecer o modelo, a regra não força: o deployment pode ser um que a recusa."""
-    config = _config(model)
-    payload = _corpo_enviado(monkeypatch, build_structured_llm(ComDict, config), "oi")
-
-    assert forces_tool_choice(config) is False
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
-
-
-def test_perfil_passado_pelo_usuario_nao_identifica_o_modelo():
-    """Vale o perfil que a integração tem para o nome, e não o passado em model_kwargs."""
-    perfil = {"max_output_tokens": 128000}
-
-    assert forces_tool_choice(_config("meu-opus", model_kwargs={"profile": perfil})) is False
-    assert forces_tool_choice(_config("claude-sonnet-5", model_kwargs={"profile": perfil})) is True
-
-
-def test_agente_com_deployment_de_nome_proprio_nao_forca_ferramenta(monkeypatch, busca):
-    agente = build_search_agent(ComDict, _config_de_busca("meu-opus")).agent
-    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
-
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
-
-
 @pytest.mark.parametrize(
     ("pydantic_model", "model", "dados"),
     [
@@ -762,8 +741,11 @@ def test_agente_com_deployment_de_nome_proprio_nao_forca_ferramenta(monkeypatch,
 )
 def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, model, dados):
     """O pedido sai do AnthropicFoundry, com o token do Entra ID, e a resposta é lida."""
-    httpx2 = pytest.importorskip("httpx2")
-    from anthropic import AnthropicFoundry  # noqa: PLC0415
+    import anthropic  # noqa: PLC0415
+
+    # A biblioteca HTTP do SDK: httpx2 nas versões novas, httpx nas antigas.
+    sdk = importlib.import_module(f"{anthropic.__name__}._exceptions")
+    http = getattr(sdk, "httpx2", None) or sdk.httpx
 
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     pedidos = []
@@ -775,7 +757,7 @@ def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, m
             conteudo = [{"type": "text", "text": json.dumps(dados)}]
         else:
             conteudo = [{"type": "tool_use", "id": "t", "name": "ComDict", "input": dados}]
-        return httpx2.Response(
+        return http.Response(
             200,
             json={
                 "id": "msg",
@@ -788,22 +770,13 @@ def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, m
             },
         )
 
-    cliente = AnthropicFoundry(
+    cliente = anthropic.AnthropicFoundry(
         base_url=FOUNDRY,
         azure_ad_token_provider=lambda: "token-do-entra",
         timeout=600,
-        http_client=httpx2.Client(transport=httpx2.MockTransport(responde)),
+        http_client=http.Client(transport=http.MockTransport(responde)),
     )
-    config = LLMConfig(
-        model=model,
-        provider="anthropic",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-        model_kwargs={"client": cliente},
-    )
+    config = _config(model, model_kwargs={"client": cliente})
     resultado = call_langchain("o texto", pydantic_model, TEMPLATE, config)
 
     assert resultado["data"] == dados
