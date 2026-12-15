@@ -12,7 +12,7 @@ from typing_extensions import override
 
 from dataframeit import ProviderOverloadedError, core
 from dataframeit.core import dataframeit
-from dataframeit.errors import is_rate_limit_error
+from dataframeit.errors import error_text, is_rate_limit_error
 
 
 class SimpleModel(BaseModel):
@@ -574,8 +574,8 @@ def test_texto_do_erro_sem_str_nem_repr_fica_so_com_o_tipo():
             msg = "sem repr"
             raise RuntimeError(msg)
 
-    assert core._error_text(_ErroIlegivel()) == "_ErroIlegivel: _ErroIlegivel()"
-    assert core._error_text(_ErroMudo()) == "_ErroMudo"
+    assert error_text(_ErroIlegivel()) == "_ErroIlegivel: _ErroIlegivel()"
+    assert error_text(_ErroMudo()) == "_ErroMudo"
 
 
 def test_falha_ao_gravar_o_snapshot_nao_regrava_a_linha_ja_registrada(tmp_path):

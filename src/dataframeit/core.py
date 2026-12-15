@@ -67,6 +67,7 @@ from .errors import (
     ProviderBuildError,
     ProviderUsageLimitError,
     dump_response,
+    error_text,
     get_friendly_error_message,
     is_rate_limit_error,
     is_recoverable_error,
@@ -370,7 +371,7 @@ def _notify_row_done(on_row_done: Callable[[RowResult], None] | None, result: Ro
     try:
         on_row_done(result)
     except Exception as e:  # noqa: BLE001 (o callback é do usuário; a falha dele não para a execução)
-        msg = f"on_row_done falhou na linha {result.index}: {_error_text(e)}"
+        msg = f"on_row_done falhou na linha {result.index}: {error_text(e)}"
         _warn_at_user(msg)
 
 
@@ -3352,7 +3353,7 @@ def _write_checkpoint_signature(path: Path, meta: dict[str, Any]) -> None:
         tmp.replace(target)
     except OSError as error:
         warnings.warn(
-            f"Falha ao gravar a assinatura do checkpoint em {target}: {error}. "
+            f"Falha ao gravar a assinatura do checkpoint em {target}: {shown_error_text(error)}. "
             "O checkpoint é gravado, mas não será retomado automaticamente.",
             stacklevel=_user_stacklevel(),
         )
@@ -3966,7 +3967,7 @@ def _try_save_checkpoint(df: pd.DataFrame, checkpoint: _Checkpoint) -> bool:
         )
     except Exception as error:  # noqa: BLE001 (ver a docstring)
         warnings.warn(
-            f"Falha ao gravar o checkpoint em {checkpoint.path}: {type(error).__name__}: {error}. "
+            f"Falha ao gravar o checkpoint em {checkpoint.path}: {error_text(error)}. "
             "O processamento continua, e a próxima gravação tenta de novo.",
             stacklevel=_user_stacklevel(),
         )
@@ -4252,9 +4253,10 @@ def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução intei
     entram no resumo mesmo com a linha falhando.
     """
     # Antes da mensagem: se o texto da exceção levantar, o registro de reserva
-    # assume a linha, e o uso já está no resumo.
+    # assume a linha, e o uso já está no resumo. Do ValidationError, o texto não
+    # traz os parâmetros recebidos, que podem incluir o api_key.
     attempts = _add_failed_usage(token_stats, error)
-    error_msg = f"{type(error).__name__}: {error}"
+    error_msg = f"{type(error).__name__}: {shown_error_text(error)}"
 
     if not is_recoverable_error(error):
         error_details = f"[Erro não-recuperável] {error_msg}"
@@ -4271,24 +4273,6 @@ def _record_error(  # noqa: PLR0913 (o que a linha grava vem da execução intei
     return f"Falha ao processar linha {idx}.\n{friendly_msg}"
 
 
-def _error_text(error: BaseException) -> str:
-    """Tipo e texto da exceção, mesmo quando o `__str__` dela levanta.
-
-    O repr padrão de uma exceção vem de `args` e não passa pelo `__str__`; se
-    também ele levantar, fica só o tipo. Do ValidationError, sem os valores
-    recebidos (`shown_error_text`).
-    """
-    name = type(error).__name__
-    try:
-        text = shown_error_text(error)
-    except Exception:  # noqa: BLE001 (o texto de exceção alheia pode levantar qualquer coisa)
-        try:
-            text = repr(error)
-        except Exception:  # noqa: BLE001 (idem)
-            return name
-    return f"{name}: {text}"
-
-
 def _abort_reason(error: ProviderAbortError, provider: str) -> str:
     """Motivo da interrupção para o aviso, com o que a resolve.
 
@@ -4297,7 +4281,7 @@ def _abort_reason(error: ProviderAbortError, provider: str) -> str:
     falha de montagem, a falha original e a caixa que diz o que passar ou
     conferir, que fica de fora se o texto dela não pode ser montado.
     """
-    reason = _error_text(error)
+    reason = error_text(error)
     if isinstance(error, ProviderUsageLimitError):
         reason = (
             f"{reason.rstrip('.')}. Repetir a linha não resolve: retome quando a cota "
@@ -4306,7 +4290,7 @@ def _abort_reason(error: ProviderAbortError, provider: str) -> str:
     elif isinstance(error, ProviderBuildError):
         # `building` só converte Exception, e sempre a guarda em __cause__.
         cause = cast("Exception", error.__cause__)
-        reason = f"{reason}. {_error_text(cause)}"
+        reason = f"{reason}. {error_text(cause)}"
         # A caixa lê o texto da exceção alheia, que pode levantar qualquer coisa.
         with suppress(Exception):
             reason += f"\n{get_friendly_error_message(cause, provider)}"
@@ -4355,7 +4339,7 @@ def _record_unrecorded_error(
 
     Devolve o aviso da falha, que quem chama emite depois de contar a linha.
     """
-    error_msg = _error_text(error)
+    error_msg = error_text(error)
     _set_cell(df, idx, status_col, "error")
     _set_cell(df, idx, "_error_details", f"[Falha ao registrar o erro] {error_msg}{note}")
     return f"Falha ao processar linha {idx}."
@@ -4613,7 +4597,7 @@ class _ProgressBar:
             yield
         except Exception as e:  # noqa: BLE001 (nenhuma falha da barra interrompe a execução)
             if self._failure is None:
-                self._failure = _error_text(e)
+                self._failure = error_text(e)
 
     def update(self) -> None:
         """Avança a barra em uma linha."""
@@ -4653,7 +4637,7 @@ class _ProgressBar:
 
 def _note_on_exit(leaving: BaseException, failure: Exception) -> None:
     """Põe na exceção que sai, como nota, a falha que ocorreu na saída por ela."""
-    leaving.add_note(f"Na saída por esta exceção: {_error_text(failure)}")
+    leaving.add_note(f"Na saída por esta exceção: {error_text(failure)}")
 
 
 @contextmanager
@@ -5063,7 +5047,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                 with lock:
                     pending_warnings.append(
                         f"Erro inesperado no executor depois de registrar a linha "
-                        f"{idx}, que mantém o status gravado: {_error_text(e)}",
+                        f"{idx}, que mantém o status gravado: {error_text(e)}",
                     )
             else:
                 with lock:
@@ -5106,7 +5090,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                         )
                     except Exception as e:  # noqa: BLE001 (ver o comentário acima)
                         with lock:
-                            token_stats.setdefault("abort", _error_text(e))
+                            token_stats.setdefault("abort", error_text(e))
                         abort_event.set()
                         break
 

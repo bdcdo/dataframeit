@@ -1120,7 +1120,7 @@ def _falha(_dados):
 @pytest.mark.parametrize(
     ("condicao", "mensagem"),
     [
-        (_falha, "Erro ao avaliar condição callable para campo 'x': boom"),
+        (_falha, "Erro ao avaliar condição callable para campo 'x': RuntimeError: boom"),
         ({"equals": 1}, "Condição para campo 'x' não tem 'field' definido"),
         (
             {"field": "tipo"},

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from auxiliares_de_caixa import assert_moldura_de_80
 from langchain_core.exceptions import (
     ContextOverflowError,
     ModelAPIError,
@@ -471,23 +472,7 @@ def test_caixa_generica_sem_corte_nao_poe_reticencias(texto, linhas):
     ],
 )
 def test_caixa_generica_mantem_a_moldura_alinhada(texto):
-    linhas = _caixa_generica(texto).splitlines()
-
-    assert {_largura_exibida(linha) for linha in linhas} == {80}
-    assert all(linha.startswith(("║", "╔", "╠", "╚")) for linha in linhas)
-
-
-def _largura_exibida(texto):
-    """Colunas que o texto ocupa no terminal: largo e cheio contam 2, marca combinante 0."""
-
-    def colunas(char):
-        if unicodedata.category(char) in {"Mn", "Me", "Cf", "Cc"}:
-            return 0
-        if unicodedata.east_asian_width(char) in {"W", "F"}:
-            return 2
-        return 1
-
-    return sum(map(colunas, texto))
+    assert_moldura_de_80(_caixa_generica(texto))
 
 
 @pytest.mark.parametrize(
@@ -551,10 +536,10 @@ def test_caixa_generica_alinha_o_tipo_com_nome_largo():
     class 接続エラー(Exception):  # noqa: N801, PLC2401 (nome largo de propósito)
         pass
 
-    linhas = get_friendly_error_message(接続エラー("falhou"), "openai").splitlines()
+    caixa = get_friendly_error_message(接続エラー("falhou"), "openai")
 
-    assert "Tipo: 接続エラー" in linhas[4]
-    assert {_largura_exibida(linha) for linha in linhas} == {80}
+    assert "Tipo: 接続エラー" in caixa.splitlines()[4]
+    assert_moldura_de_80(caixa)
 
 
 # =============================================================================

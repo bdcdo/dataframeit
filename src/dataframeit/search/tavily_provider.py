@@ -35,11 +35,15 @@ def _levantar_erro(resultado: T) -> T:
     """Levanta o erro que o TavilySearch devolveu como {"error": e}."""
     if not (isinstance(resultado, dict) and isinstance(resultado.get("error"), Exception)):
         return resultado
+    # Import local: errors importa search no topo do módulo.
+    from dataframeit.errors import shown_error_text  # noqa: PLC0415
+
     erro = resultado["error"]
-    encontrado = _STATUS_NO_TEXTO.match(str(erro))
+    texto = shown_error_text(erro)
+    encontrado = _STATUS_NO_TEXTO.match(texto)
     status = int(encontrado.group(1)) if encontrado else None
-    if status in _ERROS_DO_MODELO or "can only be set during instantiation" in str(erro):
-        raise ToolException(str(erro)) from erro
+    if status in _ERROS_DO_MODELO or "can only be set during instantiation" in texto:
+        raise ToolException(texto) from erro
     raise search_failure(
         erro,
         status,

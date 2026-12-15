@@ -242,7 +242,9 @@ def test_condicao_que_falha_na_retomada_avisa_com_o_nome_do_campo(caplog):
         resultado = _validate_processed_rows(df, STATUS, ComCondicaoQueFalha, set())
 
     assert resultado == ([], {(0, "detalhe"): None})
-    assert caplog.messages == ["Erro ao avaliar condição callable para campo 'detalhe': falhou"]
+    assert caplog.messages == [
+        "Erro ao avaliar condição callable para campo 'detalhe': RuntimeError: falhou"
+    ]
 
 
 # =============================================================================

@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from auxiliares_de_caixa import ErroHttp, assert_moldura_de_80
 from pydantic import BaseModel, ValidationError, create_model
 from typing_extensions import override
 
@@ -135,7 +136,7 @@ class TestFriendlyAuthErrorWithoutEnvVar:
         assert "AZURE_API_KEY" not in msg
         assert "OPENAI_API_KEY" in msg
         # A dica cabe na caixa.
-        assert all(len(linha) == 80 for linha in msg.splitlines() if linha.startswith("║"))
+        assert_moldura_de_80(msg)
 
     def test_openai_auth_error_keeps_api_key_message(self):
 
@@ -384,10 +385,6 @@ def _erro_da_chamada(
     return falha.value
 
 
-def _moldura_de_80(msg: str) -> bool:
-    return all(len(linha) == 80 for linha in msg.splitlines())
-
-
 @pytest.mark.usefixtures("sem_ambiente_do_azure")
 class TestMensagensDoAzure:
     """Caixas do azure_openai, do endpoint v1 (provider openai) e do azure_ai."""
@@ -401,7 +398,7 @@ class TestMensagensDoAzure:
         assert "'azure_endpoint': 'https://<recurso>.openai.azure.com/'" in msg
         assert 'export AZURE_OPENAI_ENDPOINT="https://<recurso>.openai.azure.com/"' in msg
         assert "ERRO NO PROCESSAMENTO" not in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     def test_api_version_ausente_diz_o_que_passar(self):
         erro = _erro_ao_criar(api_key="k", azure_endpoint=_AZURE_OPENAI["azure_endpoint"])
@@ -410,7 +407,7 @@ class TestMensagensDoAzure:
         assert "'api_version': '<versão-da-api>'" in msg
         assert 'export OPENAI_API_VERSION="<versão-da-api>"' in msg
         assert "https://aka.ms/azure-openai-api-versions" in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     def test_parametros_recebidos_no_texto_nao_viram_erro_de_chave(self):
         # O ValidationError repete os parâmetros, e o api_key ali não decide a caixa.
@@ -425,7 +422,7 @@ class TestMensagensDoAzure:
         assert "Missing credentials" in msg
         assert 'export AZURE_OPENAI_API_KEY="sua-chave-aqui"' in msg
         assert "model_kwargs['azure_ad_token_provider']" in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     def test_401_do_azure_openai_cobre_a_chave_e_o_entra_id(self):
         erro = _erro_da_chamada(
@@ -441,7 +438,7 @@ class TestMensagensDoAzure:
         assert "model_kwargs['azure_ad_token_provider']" in msg
         assert _ESCOPO_AZURE_OPENAI in msg
         assert "subdomínio próprio" in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     @pytest.mark.parametrize(
         "base_url",
@@ -460,7 +457,7 @@ class TestMensagensDoAzure:
         assert "2. A credencial que não obtém o token pede login: az login," in msg
         assert "azure_ad_token_provider" not in msg
         assert "subdomínio" not in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     def test_401_da_openai_fica_na_caixa_da_chave(self):
         erro = _erro_da_chamada("openai", 401, _CORPO_401, api_key="k")
@@ -470,7 +467,7 @@ class TestMensagensDoAzure:
 
     def test_host_do_azure_so_muda_a_caixa_do_provider_openai(self):
         # O Claude no Foundry vai pelo provider anthropic, com a caixa dele.
-        erro = _ErroHttp(401, host="x.services.ai.azure.com")
+        erro = ErroHttp(401, host="x.services.ai.azure.com")
         msg = get_friendly_error_message(erro, provider="anthropic")
         assert "export ANTHROPIC_API_KEY" in msg
         assert "Entra ID" not in msg
@@ -496,13 +493,13 @@ class TestMensagensDoAzure:
         assert "Virtual Network/Firewall rules" in msg
         assert "AuthenticationTypeDisabled" in msg
         assert "plano pago" not in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     def test_403_da_openai_fica_na_caixa_de_permissao_da_chave(self):
         erro = _erro_da_chamada("openai", 403, _CORPO_403, api_key="k")
         msg = get_friendly_error_message(erro, provider="openai")
         assert "Sua chave não tem acesso a este recurso" in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     @pytest.mark.parametrize(
         ("provider", "model_kwargs", "presente", "ausente"),
@@ -522,7 +519,7 @@ class TestMensagensDoAzure:
         assert presente in msg
         assert ausente not in msg
         assert "criado há poucos minutos" in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     def test_404_da_openai_fica_na_caixa_generica(self):
         erro = _erro_da_chamada("openai", 404, _CORPO_404, api_key="k")
@@ -573,7 +570,7 @@ class TestMensagensDoAzure:
         assert "Credencial do Azure ausente ou não aceita" in msg
         assert "3. A credencial que não obtém o token pede login: az login," in msg
         assert "--tenant <id-do-tenant>" in msg
-        assert _moldura_de_80(msg)
+        assert_moldura_de_80(msg)
 
     @pytest.mark.parametrize("provider", ["openai", "anthropic"])
     def test_credencial_do_entra_id_fora_do_azure_mostra_o_texto(self, provider):
@@ -602,33 +599,23 @@ class TestMensagensDoAzure:
         assert "ERRO DE CONEXÃO" in msg
 
 
-class _ErroHttp(Exception):
-    """Erro de SDK com status e, com host, o pedido HTTP, como os do SDK da Anthropic."""
-
-    def __init__(self, status: int | None, texto: str = "", host: str | None = None) -> None:
-        super().__init__(texto or f"Error code: {status}")
-        self.status_code = status
-        if host is not None:
-            self.request = SimpleNamespace(url=SimpleNamespace(host=host))
-
-
 @pytest.mark.parametrize(
     "provider", ["azure_ai", "um_provider_de_nome_comprido_demais_para_uma_linha_da_caixa"]
 )
 @pytest.mark.parametrize(
     "erro",
     [
-        _ErroHttp(401),
-        _ErroHttp(429),
-        _ErroHttp(403),
-        _ErroHttp(504),
-        _ErroHttp(None, "ConnectionError: network down"),
+        ErroHttp(401),
+        ErroHttp(429),
+        ErroHttp(403),
+        ErroHttp(504),
+        ErroHttp(None, "ConnectionError: network down"),
     ],
     ids=["autenticacao", "rate-limit", "permissao", "timeout", "conexao"],
 )
 def test_caixa_com_o_nome_do_provider_tem_80_colunas(erro, provider):
     msg = get_friendly_error_message(erro, provider=provider)
-    assert _moldura_de_80(msg)
+    assert_moldura_de_80(msg)
     # O nome comprido quebra a linha, mas aparece inteiro.
     nome = _infer_provider_info(provider)["name"]
     assert nome.split()[0] in msg

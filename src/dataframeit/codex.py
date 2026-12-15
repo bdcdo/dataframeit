@@ -34,7 +34,9 @@ from .errors import (
     _http_error_status_or_none,
     _is_recoverable_http_status,
     dump_response,
+    error_text,
     retry_with_backoff,
+    shown_error_text,
     validation_error_summary,
 )
 from .llm import LLMConfig, Usage, _set_failed_usage, build_prompt
@@ -412,7 +414,7 @@ def _build_schema(pydantic_model: type[BaseModel]) -> dict[str, Any]:
     except (AttributeError, TypeError) as err:
         # Objeto que não é modelo já falha antes, em dataframeit(); aqui a
         # exceção vem de um hook de schema do próprio modelo.
-        msg = f"A geração do JSON Schema do modelo Pydantic falhou: {err}"
+        msg = f"A geração do JSON Schema do modelo Pydantic falhou: {shown_error_text(err)}"
         raise ProviderConfigurationError(msg) from err
     if not isinstance(schema, dict):
         msg = "model_json_schema() deve retornar um objeto JSON Schema"
@@ -583,7 +585,7 @@ def _write_model_catalog(workspace: Path, env: dict[str, str]) -> Path:
         TypeError,
         AttributeError,
     ) as err:
-        msg = f"Não foi possível ler o catálogo de modelos do Codex: {err}"
+        msg = f"Não foi possível ler o catálogo de modelos do Codex: {shown_error_text(err)}"
         raise ProviderConfigurationError(msg) from err
     return path
 
@@ -1179,7 +1181,7 @@ def _raise_classified_sdk_error(error: Exception) -> NoReturn:
         TransportClosedError,
     )
 
-    message = f"{type(error).__name__}: {error}"
+    message = error_text(error)
     # Com o app-server encerrado, toda linha seguinte falharia do mesmo jeito.
     if isinstance(error, (TransportClosedError, BrokenPipeError)):
         msg = f"O app-server do Codex encerrou: {message}"

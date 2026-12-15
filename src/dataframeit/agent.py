@@ -35,6 +35,7 @@ from .errors import (
     ProviderAbortError,
     ProviderOutputError,
     dump_response,
+    error_text,
     retry_with_backoff,
     validation_error_summary,
 )
@@ -1035,7 +1036,7 @@ class _FieldExtractor:
             # (`dump_response`), e a execução para, como nos outros modos.
             raise
         except Exception as error:
-            msg = f"Linha recusada pelo modelo: {type(error).__name__}: {error}"
+            msg = f"Linha recusada pelo modelo: {error_text(error)}"
             raise ProviderOutputError(msg) from error
         # Como o model_dump dos outros modos, a resposta deixa de fora o campo
         # que o dump tira, e a execução não o grava. O dump do modelo de cada
