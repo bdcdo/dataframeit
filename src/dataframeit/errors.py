@@ -1296,10 +1296,10 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     # === ERROS DE PERMISSÃO ===
     # No Azure, nos providers que decidem o acesso pela IAM da nuvem e nos que
     # se autenticam pelo login local do CLI, a caixa vem dos dados do provider;
-    # nos demais, é a da chave de API. O ClientError
-    # do botocore, que o langchain-aws repassa no bedrock e no bedrock_converse,
-    # não tem status estruturado, e o 403 dele se reconhece pelo código
-    # AccessDeniedException no texto.
+    # nos demais, é a da chave de API. O ClientError do botocore, que o
+    # langchain-aws repassa no bedrock e no bedrock_converse, não tem status
+    # estruturado, e o 403 dele se reconhece pelo código AccessDeniedException
+    # no texto.
     if is_category(["permissiondenied", "forbidden", "accessdenied"], (403,)):
         permission = _AZURE_PERMISSION if azure is not None else provider_data.get("permission")
         if permission is not None:

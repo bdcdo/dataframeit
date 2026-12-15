@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError, model_validator
 
 import dataframeit as pacote
 from dataframeit import dataframeit
+from dataframeit.errors import is_rate_limit_error, is_recoverable_error
 
 SEGREDO = "sk-segredo"
 
@@ -83,6 +84,17 @@ def test_validation_error_na_chamada_nao_grava_nem_mostra_a_chave(parallel_reque
         assert "input_value" not in texto
 
 
+@pytest.mark.parametrize("chave", ["sk-403-x", "sk-429-x"])
+def test_chave_nos_parametros_nao_decide_repetir_nem_reduzir_workers(chave):
+    """Um '403' ou '429' no api_key repetido em input_value não é status do provider."""
+    with pytest.raises(ValidationError) as falha:
+        _ClienteSemEndpoint(api_key=chave)
+    assert chave in str(falha.value)
+
+    assert is_recoverable_error(falha.value) is True
+    assert is_rate_limit_error(falha.value) is False
+
+
 # Nomes que o código dá à exceção que vira texto.
 _NOMES_DE_EXCECAO = {"e", "err", "error", "erro", "exc", "exception", "cause", "failure"}
 
@@ -91,7 +103,7 @@ _NOMES_DE_EXCECAO = {"e", "err", "error", "erro", "exc", "exception", "cause", "
 _PERMITIDOS = {
     ("errors.py", "shown_error_text"),  # o montador
     ("errors.py", "error_text"),  # o repr, quando o __str__ levanta
-    ("errors.py", "_is_unhashable"),  # só TypeError
+    ("errors.py", "_is_unhashable"),  # procura um trecho no texto, que não é mostrado
     ("utils.py", "parse_json"),  # só JSONDecodeError
     ("utils.py", "_alias_value"),  # só NameError
 }

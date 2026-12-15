@@ -191,7 +191,7 @@ Definição de pronto:
 - [x] O 403 do `bedrock`, `bedrock_converse`, `anthropic_bedrock`, `bedrock_mantle_anthropic`, `google_vertexai` e `google_anthropic_vertex` aponta a permissão IAM, com a mensagem do erro, que nomeia a identidade e a ação negadas.
 - [x] O `tests/test_caixas_de_erro.py` percorre todos os providers de `_PROVIDER_OVERRIDES`, um nome desconhecido comprido e um com quebra de linha, cada categoria (401, 403, 404, 429, 504, conexão, genérica, cota, busca) e mensagens com CJK, acento decomposto e 500 caracteres, e confere 80 colunas exibidas em toda linha. Caixa nova entra nessa varredura.
 - [x] O `api_key` repetido nos parâmetros de um `ValidationError` não escolhe a caixa de chave nem aparece na caixa.
-- [x] Nenhum texto gravado ou exibido traz o `input_value` de um `ValidationError`: o `ValidationError` levantado na chamada não leva o `api_key` ao `_error_details`, ao aviso nem ao `on_row_done`, e o `tests/test_texto_do_erro_sem_input_value.py` reprova a exceção posta em texto em `src/` sem `shown_error_text` ou `error_text`.
+- [x] Nenhum texto gravado ou exibido traz o `input_value` de um `ValidationError`: o `ValidationError` levantado na chamada não leva o `api_key` ao `_error_details`, ao aviso nem ao `on_row_done`, e o `tests/test_texto_do_erro_sem_input_value.py` reprova, em `src/`, a exceção posta num f-string, num `str()` ou `repr()` ou num log sem `shown_error_text` ou `error_text`. As decisões de repetir a linha e de reduzir os workers também não leem o `input_value`.
 - [x] O 403 do `claude_code`, do `codex` e do `antigravity` sai na caixa de permissão de cada CLI, e não na da chave de API.
 - [x] Os testes das caixas medem a largura exibida, e não `len()`, com os auxiliares de `tests/auxiliares_de_caixa.py`.
 
