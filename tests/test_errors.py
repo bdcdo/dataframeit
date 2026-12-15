@@ -133,6 +133,7 @@ class TestFriendlyAuthErrorWithoutEnvVar:
         assert "services.ai.azure.com/openai/v1" in msg
         assert "DefaultAzureCredential()" in msg
         assert "AZURE_API_KEY" not in msg
+        assert "OPENAI_API_KEY" in msg
         # A dica cabe na caixa.
         assert all(len(linha) == 80 for linha in msg.splitlines() if linha.startswith("║"))
 

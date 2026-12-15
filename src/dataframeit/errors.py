@@ -603,8 +603,9 @@ _PROVIDER_OVERRIDES = {
         "env_var": "AZURE_OPENAI_API_KEY",
         "name": "Azure OpenAI",
     },
-    # O AzureAIOpenAIApiChatModel não lê chave de variável de ambiente própria:
-    # a credencial vem em model_kwargs, ou em api_key.
+    # O AzureAIOpenAIApiChatModel não tem variável de ambiente própria: a
+    # credencial vem em model_kwargs, ou em api_key. Sem ela, como ChatOpenAI,
+    # ele lê a OPENAI_API_KEY e a manda ao Azure.
     "azure_ai": {
         "package": "langchain_azure_ai",
         "install": "langchain-azure-ai",
@@ -614,7 +615,8 @@ _PROVIDER_OVERRIDES = {
             "Passe em model_kwargs o endpoint e a credencial:\n"
             "'endpoint': 'https://<recurso>.services.ai.azure.com/openai/v1'\n"
             "'credential': '<chave>' ou DefaultAzureCredential()\n"
-            "OU dataframeit(..., api_key='<chave>')"
+            "OU dataframeit(..., api_key='<chave>')\n"
+            "Sem credencial, a integração manda a OPENAI_API_KEY ao Azure."
         ),
     },
 }

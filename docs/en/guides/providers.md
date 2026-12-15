@@ -344,7 +344,7 @@ With Microsoft Entra ID, without a key, pass the function that returns the token
 ```python
 from azure.identity import DefaultAzureCredential, get_bearer_token_provider  # pip install azure-identity
 
-token = get_bearer_token_provider(DefaultAzureCredential(), 'https://ai.azure.com/.default')
+token = get_bearer_token_provider(DefaultAzureCredential(), 'https://cognitiveservices.azure.com/.default')
 
 result = dataframeit(
     df, Model, PROMPT,
@@ -420,7 +420,7 @@ result = dataframeit(
 )
 ```
 
-With `project_endpoint` instead of `endpoint`, or with `api_version`, the integration turns on the Responses API by default; for a model that does not accept it, pass `use_responses_api=False`.
+With an Entra ID credential (such as `DefaultAzureCredential()`), with `project_endpoint` instead of `endpoint` or with `api_version`, the integration turns on the Responses API by default; for a model that does not accept it, such as those outside OpenAI, pass `use_responses_api=False`. Without `credential` or `api_key`, it uses `OPENAI_API_KEY` from the environment and sends it to the Azure endpoint.
 
 ### Prompt cache and usage
 

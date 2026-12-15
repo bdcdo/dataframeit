@@ -296,17 +296,19 @@ def _with_azure_deployment_as_model(llm: BaseChatModel) -> BaseChatModel:
 
     Na Responses API do Azure, o ``model`` do corpo escolhe o deployment, e o
     langchain-openai manda nele o ``model`` da configuração. Com um deployment
-    de outro nome, a chamada não acharia o deployment. O ``model`` continua com
-    o ID do modelo, de que dependem o perfil e a escolha entre Chat Completions
-    e Responses API. Na Chat Completions, o deployment já vai no caminho da URL.
+    de outro nome, a chamada não acharia o deployment. O deployment vai em
+    ``extra_body``, que o SDK da OpenAI aplica sobre o corpo já montado: o
+    langchain-openai monta o corpo com o ID do modelo, de que dependem o
+    perfil, a escolha entre Chat Completions e Responses API e os parâmetros
+    que ele tira para cada modelo. Na Chat Completions, o deployment já vai no
+    caminho da URL. O ``model`` que o usuário passa em ``extra_body`` prevalece.
     """
     deployment = getattr(llm, "deployment_name", None)
-    model_kwargs = getattr(llm, "model_kwargs", None)
-    if not deployment or not isinstance(model_kwargs, dict):
+    if not deployment:
         return llm
-    # model_copy mantém os clientes HTTP já criados; model_kwargs vai ao corpo
-    # de cada chamada, depois do model da configuração.
-    return llm.model_copy(update={"model_kwargs": {**model_kwargs, "model": deployment}})
+    extra_body = getattr(llm, "extra_body", None) or {}
+    # model_copy mantém os clientes HTTP já criados.
+    return llm.model_copy(update={"extra_body": {"model": deployment, **extra_body}})
 
 
 def _with_openai_cache_key(llm: BaseChatModel, key: str) -> BaseChatModel:

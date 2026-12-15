@@ -290,6 +290,32 @@ def test_responses_api_pedida_na_chamada_direta_leva_o_deployment(servidor):
     assert corpo["text"]["format"]["type"] == "json_schema"
 
 
+def test_deployment_no_corpo_nao_muda_o_que_o_langchain_tira_pelo_modelo(servidor):
+    # O langchain-openai tira temperature do GPT-5 na Responses API olhando o
+    # model do corpo; com o deployment no lugar do ID, ela iria ao Azure.
+    config = _config(
+        "azure_openai", "gpt-5.5", _azure(servidor, CHAVE, use_responses_api=True, temperature=1)
+    )
+
+    assert _extrai(config)["data"] == DADOS
+
+    ((_, _, corpo),) = servidor.pedidos
+    assert corpo["model"] == "meu-deployment"
+    assert "temperature" not in corpo
+
+
+def test_extra_body_do_usuario_continua_no_corpo_com_o_deployment(servidor):
+    model_kwargs = _azure(servidor, CHAVE, use_responses_api=True, extra_body={"store": False})
+    config = _config("azure_openai", "gpt-6-luna", model_kwargs)
+
+    assert _extrai(config)["data"] == DADOS
+
+    ((_, _, corpo),) = servidor.pedidos
+    assert corpo["model"] == "meu-deployment"
+    assert corpo["store"] is False
+    assert model_kwargs["extra_body"] == {"store": False}
+
+
 def test_sem_azure_deployment_o_model_e_o_deployment(servidor):
     """Sem ``azure_deployment``, o SDK usa o ``model`` como deployment, e nada muda."""
     model_kwargs = _azure(servidor, CHAVE, use_responses_api=True)
