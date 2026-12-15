@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dataframeit"
-version = "0.13.0"
+version = "0.14.0"
 description = "Enrich DataFrames with LLM-based text analysis. Extract structured information from text with Pydantic."
 readme = "README.md"
 license = "MIT"
@@ -277,8 +277,10 @@ DEP002 = [
 ]
 # O runtime empacotado chega pelo `openai-codex`, que fixa a versão exata dele;
 # declarar o pacote à parte no extra `codex` duplicaria esse pin. O numpy chega
-# pelo pandas, que o exige em toda versão e fixa o piso compatível com ela.
-DEP003 = ["codex_cli_bin", "numpy"]
+# pelo pandas, que o exige em toda versão e fixa o piso compatível com ela. O
+# SDK da Anthropic chega pelo langchain-anthropic e pelo langchain-aws[anthropic],
+# e o Claude pelo Converse só o importa quando ele está instalado.
+DEP003 = ["codex_cli_bin", "numpy", "anthropic"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

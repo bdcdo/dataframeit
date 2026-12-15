@@ -27,8 +27,8 @@ from dataframeit.llm import (
     call_langchain,
     chat_model,
     forces_tool_choice,
-    marks_prompt_cache,
     native_structured_output,
+    prompt_cache_marker,
     prompt_content,
 )
 
@@ -96,7 +96,7 @@ def _config_de_busca(model="claude-opus-5-5", max_retries=1):
 
 @pytest.mark.parametrize("model", MODELOS)
 def test_chamada_direta_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, model):
-    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=True)
+    blocos = prompt_content(TEMPLATE, "o texto", cache="cache_control")
     payload = _corpo_enviado(
         monkeypatch, build_structured_llm(Resposta, _config(model)), [("human", blocos)]
     )
@@ -123,7 +123,7 @@ def test_agente_de_busca_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, b
 
 def test_ferramenta_sem_forcar_mantem_o_cache_do_prompt(monkeypatch):
     """Com a mensagem de sistema na frente, o bloco fixo do prompt continua com o marcador."""
-    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=True)
+    blocos = prompt_content(TEMPLATE, "o texto", cache="cache_control")
     payload = _corpo_enviado(
         monkeypatch,
         build_structured_llm(ComDict, _config("claude-sonnet-5")),
@@ -385,6 +385,56 @@ def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
         assert chave not in enviado
 
 
+# Os modelos sem a saída estruturada estão aposentados na API da Anthropic e no
+# Foundry; um gateway compatível com a Messages API ainda pode servi-los.
+APOSENTADOS_SEM_SAIDA_NATIVA = [
+    "claude-3-5-haiku-latest",
+    "claude-3-7-sonnet-20250219",
+    "claude-3-opus-20240229",
+    "anthropic/claude-3.5-sonnet",
+    "claude-2.1",
+    "claude-instant-1.2",
+    "claude-sonnet-4-20250514",
+    "claude-sonnet-4-0",
+    "claude-opus-4-20250514",
+]
+# Os modelos com a saída estruturada, servidos ou não, e o nome que a lista não
+# conhece, como um deployment do Foundry.
+MODELOS_COM_SAIDA_NATIVA = [
+    "claude-sonnet-4-5",
+    "claude-sonnet-4-5-20250929",
+    "anthropic/claude-sonnet-4.5",
+    "claude-opus-4-1",
+    "claude-opus-4-1-20250805",
+    "claude-1",
+    "claude-2",
+    "meu-deploy-claude-3",
+    "claude-opus-5-5",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-opus-4-5-20251101",
+    "claude-haiku-4-5",
+    "claude-haiku-4-5-20251001",
+    "claude-opus-4-8",
+    "meu-deployment",
+]
+
+
+@pytest.mark.parametrize("model", APOSENTADOS_SEM_SAIDA_NATIVA)
+def test_modelo_sem_saida_estruturada_responde_pela_ferramenta(monkeypatch, model):
+    """Esses modelos recusariam o output_config.format com 400 em toda linha."""
+    payload = _corpo_enviado(monkeypatch, build_structured_llm(Resposta, _config(model)), "oi")
+
+    assert "output_config" not in payload
+    assert [ferramenta["name"] for ferramenta in payload["tools"]] == ["Resposta"]
+    assert "tool_choice" not in payload
+
+
+@pytest.mark.parametrize("model", MODELOS_COM_SAIDA_NATIVA)
+def test_modelo_servido_usa_a_saida_nativa(model):
+    assert native_structured_output(Resposta, chat_model(_config(model))) is True
+
+
 # =============================================================================
 # Agente com esquema fora da saída nativa
 # =============================================================================
@@ -555,7 +605,7 @@ def test_duracao_do_trace_e_a_da_tentativa_que_respondeu(monkeypatch):
     provedor.name = "tavily"
     provedor.calculate_credits.return_value = 0
     built = SimpleNamespace(
-        agent=Agente(), provider=provedor, tool_name="busca", final_answer=None, marks_cache=False
+        agent=Agente(), provider=provedor, tool_name="busca", final_answer=None, cache_marker=None
     )
     monkeypatch.setattr("dataframeit.agent.build_search_agent", lambda *a, **k: built)
     with pytest.warns(UserWarning, match="Tentativa 1/2"):
@@ -634,7 +684,7 @@ def test_modelo_com_campos_configuraveis_segue_a_regra_do_claude(monkeypatch, sc
     # O modelo da configuração padrão, sem o invólucro, que o dataframeit não configura.
     assert type(llm) is ChatAnthropic
     assert forces_tool_choice(llm) is False
-    assert marks_prompt_cache(llm) is True
+    assert prompt_cache_marker(llm) == "cache_control"
     assert ("format" in payload.get("output_config", {})) is nativa
     assert "tool_choice" not in payload
 

@@ -532,7 +532,7 @@ def test_call_agent_sem_resposta_estruturada_conta_uso_na_falha():
         provider=provider,
         tool_name="busca_web",
         final_answer=None,
-        marks_cache=False,
+        cache_marker=None,
     )
 
     with (
@@ -597,7 +597,7 @@ def test_call_agent_preserva_uso_quando_invoke_levanta(busca_concluida):
         provider=provider,
         tool_name="busca_web",
         final_answer=None,
-        marks_cache=False,
+        cache_marker=None,
     )
 
     with (

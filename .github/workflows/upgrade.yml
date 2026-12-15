@@ -39,6 +39,7 @@ jobs:
       # pipefail reprova o passo quando o uv lock falha, em vez de seguir com o
       # status do tee e testar o lock antigo.
       - name: Upgrade lock
+        id: upgrade
         run: |
           set -o pipefail
           uv lock --upgrade 2>&1 | tee "$RUNNER_TEMP/upgrade.txt"
@@ -51,11 +52,15 @@ jobs:
       - name: ty
         run: uv run --python "${{ matrix.python-version }}" $EXTRAS ty check
 
+      # Cada verificação roda mesmo com a falha da anterior, para a execução
+      # mostrar todas as quebras da semana, e só com o lock novo.
       - name: Run tests
+        if: ${{ !cancelled() && steps.upgrade.outcome == 'success' }}
         run: uv run --python "${{ matrix.python-version }}" $EXTRAS pytest
 
       # O grupo claude-cloud é resolvido à parte dos extras google e all.
       - name: Run Bedrock and Vertex AI tests
+        if: ${{ !cancelled() && steps.upgrade.outcome == 'success' }}
         run: >-
           uv run --python "${{ matrix.python-version }}"
           --extra dev --extra search --group claude-cloud
