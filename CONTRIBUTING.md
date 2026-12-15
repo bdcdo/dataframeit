@@ -83,10 +83,10 @@ Estado-alvo:
 - Fora da saída nativa, a ferramenta da resposta nunca é forçada (`forces_tool_choice` é falso com `provider="anthropic"`), na chamada direta e no agente. Vários modelos recusam a ferramenta forçada com erro 400, e nos que a aceitam a resposta forçada sai sem raciocínio, inclusive nos que pensam por padrão. A regra não depende de lista de modelos, do perfil do modelo na integração nem do thinking no corpo da chamada.
 - A chamada direta monta a ferramenta sem `tool_choice` (`_unforced_tool_output`), com uma mensagem de sistema que a nomeia, como a Anthropic recomenda para `tool_choice` `auto`. O agente só busca, e a resposta sai de uma chamada final, que usa o mesmo modelo. A resposta sem a ferramenta volta ao modelo com o pedido de correção.
 
-| Schema | Modelo e configuração | Chamada direta | Agente de busca |
-|---|---|---|---|
-| Cabe na saída nativa | Qualquer | Saída nativa | Saída nativa (`ProviderStrategy`) |
-| Fora da saída nativa | Qualquer | Ferramenta sem forçar, nomeada na mensagem de sistema | Chamada final |
+| Schema | Chamada direta | Agente de busca |
+|---|---|---|
+| Cabe na saída nativa | Saída nativa | Saída nativa (`ProviderStrategy`) |
+| Fora da saída nativa | Ferramenta sem forçar, nomeada na mensagem de sistema | Chamada final |
 
 Definição de pronto:
 

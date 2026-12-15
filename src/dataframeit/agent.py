@@ -47,7 +47,6 @@ from .llm import (
     _BuildOnce,
     _clear_failed_usage,
     _messages,
-    _model_title,
     _parse_usage_metadata,
     _ParserUsageCapture,
     _rejected_output,
@@ -671,11 +670,10 @@ def _run_agent(
     return result
 
 
-# Pedido da chamada final, depois das buscas do agente. A ferramenta não é
-# forçada, e o pedido a nomeia.
+# Pedido da chamada final, depois das buscas do agente. A mensagem de sistema
+# de build_structured_llm nomeia a ferramenta da resposta.
 _FINAL_ANSWER_REQUEST = (
-    "Com base no pedido original e nos resultados das buscas acima, registre a "
-    "resposta completa chamando a ferramenta `{tool}`."
+    "Com base no pedido original e nos resultados das buscas acima, registre a resposta completa."
 )
 # Blocos de raciocínio da Anthropic numa mensagem do modelo.
 _THINKING_BLOCKS = frozenset({"thinking", "redacted_thinking"})
@@ -697,8 +695,7 @@ def _final_answer(
     """
     from langchain_core.messages import convert_to_messages  # noqa: PLC0415
 
-    request = _FINAL_ANSWER_REQUEST.format(tool=_model_title(pydantic_model))
-    sent = convert_to_messages(_messages(request, correction, searched))
+    sent = convert_to_messages(_messages(_FINAL_ANSWER_REQUEST, correction, searched))
     parsed, raw_message = structured_attempt(model, pydantic_model, sent, correction, usage_total)
     return parsed, [*sent, raw_message]
 

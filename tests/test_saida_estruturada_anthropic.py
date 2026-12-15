@@ -34,7 +34,7 @@ ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
 
 TEMPLATE = "Instruções fixas.\n\nTexto a analisar:\n{texto}"
 MARCA = {"type": "ephemeral"}
-# Um modelo que aceita a ferramenta forçada e um que a recusa.
+# Um modelo que aceita a ferramenta forçada e um que a recusa: a saída nativa vale para os dois.
 MODELOS = ["claude-sonnet-5", "claude-opus-5-5"]
 
 
@@ -119,8 +119,8 @@ def test_agente_de_busca_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, b
     assert payload["output_config"]["format"]["type"] == "json_schema"
 
 
-def test_esquema_fora_da_saida_nativa_usa_a_ferramenta_sem_forcar(monkeypatch):
-    """Com dict de chaves livres, a saída nativa só devolveria {}; vai a ferramenta, nomeada."""
+def test_ferramenta_sem_forcar_mantem_o_cache_do_prompt(monkeypatch):
+    """Com a mensagem de sistema na frente, o bloco fixo do prompt continua com o marcador."""
     blocos = prompt_content(TEMPLATE, "o texto", "anthropic")
     payload = _corpo_enviado(
         monkeypatch,
@@ -128,20 +128,7 @@ def test_esquema_fora_da_saida_nativa_usa_a_ferramenta_sem_forcar(monkeypatch):
         [("human", blocos)],
     )
 
-    assert "output_config" not in payload
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
-    assert "ferramenta `ComDict`" in json.dumps(payload["system"], ensure_ascii=False)
     assert payload["messages"][0]["content"][0]["cache_control"] == MARCA
-
-
-def test_agente_com_esquema_fora_da_saida_nativa_so_busca(monkeypatch, busca):
-    agente = build_search_agent(ComDict, _config_de_busca("claude-sonnet-5")).agent
-    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
-
-    assert "output_config" not in payload
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
 
 
 @pytest.mark.parametrize("provider", ["openai", "google_genai", "groq"])
@@ -405,17 +392,6 @@ def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
 # com a ferramenta do esquema, sem forçá-la.
 
 
-def test_agente_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch, busca):
-    agente = build_search_agent(ComDict, _config_de_busca("claude-opus-5-5")).agent
-    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
-
-    assert "tool_choice" not in payload
-    assert "output_config" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
-    # Sem a ferramenta da resposta, o esquema vai no system prompt, para guiar as buscas.
-    assert '"contagem"' in payload["system"]
-
-
 _PENSAMENTO = {"type": "thinking", "thinking": "", "signature": "s"}
 
 
@@ -478,8 +454,8 @@ def test_agente_responde_por_chamada_final_sem_forcar_ferramenta(monkeypatch, ta
     assert "Há dois itens do tipo x." in enviado
     assert '"thinking"' not in enviado
     assert final["messages"][-1]["role"] == "user"
-    assert "ComDict" in final["messages"][-1]["content"]
-    assert "ferramenta `ComDict`" in json.dumps(final["system"], ensure_ascii=False)
+    assert "registre a resposta completa" in final["messages"][-1]["content"]
+    assert final["system"].count("`ComDict`") == 1
 
     tipos = [mensagem["type"] for mensagem in resultado["trace"]["messages"]]
     assert tipos == ["human", "ai", "tool", "ai", "human", "ai"]
@@ -513,7 +489,7 @@ def test_chamada_final_corrige_sem_refazer_as_buscas(monkeypatch, tavily_sem_red
     mensagens = corpos[3]["messages"]
     assert [bloco["type"] for bloco in mensagens[-5]["content"]] == ["tool_result"]
     assert mensagens[-4] == {"role": "assistant", "content": "Buscas concluídas."}
-    assert "ComDict" in mensagens[-3]["content"]
+    assert "registre a resposta completa" in mensagens[-3]["content"]
     assert mensagens[-2] == {"role": "assistant", "content": "contagem: x=2"}
     assert "não veio no formato estruturado" in mensagens[-1]["content"]
     assert all(mensagem["role"] != "assistant" or mensagem["content"] for mensagem in mensagens)
@@ -623,8 +599,9 @@ def test_chamada_direta_nunca_forca_a_ferramenta(monkeypatch, model, model_kwarg
     payload = _corpo_enviado(monkeypatch, build_structured_llm(ComDict, config), "oi")
 
     assert "tool_choice" not in payload
+    assert "format" not in payload.get("output_config", {})
     assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
-    assert "ferramenta `ComDict`" in json.dumps(payload["system"], ensure_ascii=False)
+    assert payload["system"].count("`ComDict`") == 1
 
 
 @pytest.mark.parametrize("model_kwargs", MATRIZ_KWARGS)
@@ -635,9 +612,12 @@ def test_agente_nunca_forca_a_ferramenta(monkeypatch, busca, model, model_kwargs
     payload = _corpo_enviado(monkeypatch, built.agent, {"messages": [("human", "oi")]})
 
     assert "tool_choice" not in payload
+    assert "format" not in payload.get("output_config", {})
     # O agente só busca; a resposta sai da chamada final.
     assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
     assert built.final_answer is not None
+    # Sem a ferramenta da resposta, o esquema vai no system prompt, para guiar as buscas.
+    assert '"contagem"' in payload["system"]
 
 
 @pytest.mark.parametrize(

@@ -393,9 +393,10 @@ def native_structured_output(pydantic_model: type[BaseModel], config: LLMConfig)
     """Se a resposta vem pela saída estruturada nativa da Anthropic (``output_config.format``).
 
     A saída nativa restringe a geração ao esquema, sem a ferramenta da
-    resposta, e garante o formato. Ela aceita só parte do JSON Schema: objeto de chaves livres (``dict``,
-    ``extra="allow"``) só pode sair vazio, ``Any`` e esquema recursivo são
-    recusados, e há teto de campos opcionais e de uniões. Com esse esquema, a
+    resposta, e garante o formato. Ela aceita só parte do JSON Schema: objeto
+    de chaves livres (``dict``, ``extra="allow"``) só pode sair vazio, ``Any``
+    e esquema recursivo são recusados, e há teto de campos opcionais e de
+    uniões. Com esse esquema, a
     resposta vem por tool calling, que aceita o esquema inteiro. As restrições
     de valor que a API não aceita, como ``ge`` e ``max_length``, saem do
     esquema enviado, e o modelo Pydantic continua a validá-las.
