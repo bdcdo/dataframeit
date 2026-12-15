@@ -172,7 +172,7 @@ CLAUDE = [
 ]
 CASOS = [pytest.param(*caso, id=f"{caso[0]}-{caso[1]}-{sorted(caso[2])}") for caso in CLAUDE]
 # Classes com a saída nativa: os derivados do ChatAnthropic e o Converse.
-COM_SAIDA_NATIVA = {"anthropic_bedrock", "bedrock_mantle_anthropic", "bedrock_converse"}
+PROVIDERS_COM_SAIDA_NATIVA = {"anthropic_bedrock", "bedrock_mantle_anthropic", "bedrock_converse"}
 # A saída nativa depende do perfil que o langchain-aws dá ao ID, que não tem o
 # Mythos 5.1. O ARN só tem perfil no Converse, pelo base_model_id.
 SEM_PERFIL_NO_LANGCHAIN_AWS = {"mythos-5-1", "arn:aws"}
@@ -238,7 +238,7 @@ def test_saida_nativa_onde_a_classe_e_o_modelo_a_aceitam(
     config = _config(provider, model, model_kwargs)
     corpo = _corpo(monkeypatch, build_structured_llm(Resposta, config), "oi")
 
-    if provider in COM_SAIDA_NATIVA and _tem_perfil(provider, model):
+    if provider in PROVIDERS_COM_SAIDA_NATIVA and _tem_perfil(provider, model):
         assert _saida_nativa(corpo)["properties"]["campo"]["type"] == "string"
         assert "tools" not in corpo
         assert "toolConfig" not in corpo
@@ -258,7 +258,7 @@ class Restrito(BaseModel):
     sigla: str = Field(max_length=3)
 
 
-@pytest.mark.parametrize("provider", sorted(COM_SAIDA_NATIVA))
+@pytest.mark.parametrize("provider", sorted(PROVIDERS_COM_SAIDA_NATIVA))
 def test_agente_usa_a_saida_nativa(monkeypatch, provider):
     pytest.importorskip("langchain_tavily")
     config = _config(provider, "us.anthropic.claude-opus-5-5", search=True)
@@ -269,10 +269,13 @@ def test_agente_usa_a_saida_nativa(monkeypatch, provider):
     assert _ferramentas(corpo) == ["tavily_search"]
     assert _escolha(corpo) is None
     # O Converse recebe o esquema saneado, como o ChatAnthropic o manda.
-    assert _saida_nativa(corpo)["properties"]["nota"]["type"] == "integer"
-    assert not {"minimum", "maximum", "maxLength"} & set(
-        json.dumps(_saida_nativa(corpo)).split('"')
-    )
+    esquema = _saida_nativa(corpo)
+    assert esquema["properties"]["nota"]["type"] == "integer"
+    assert _sem_restricoes_de_valor(esquema)
+
+
+def _sem_restricoes_de_valor(esquema):
+    return not {"minimum", "maximum", "maxLength"} & set(json.dumps(esquema).split('"'))
 
 
 def test_converse_manda_o_esquema_sem_as_restricoes_de_valor(monkeypatch):
@@ -283,7 +286,7 @@ def test_converse_manda_o_esquema_sem_as_restricoes_de_valor(monkeypatch):
     esquema = _saida_nativa(corpo)
     assert esquema["additionalProperties"] is False
     assert set(esquema["properties"]) == {"nota", "sigla"}
-    assert not {"minimum", "maximum", "maxLength"} & set(json.dumps(esquema).split('"'))
+    assert _sem_restricoes_de_valor(esquema)
     assert corpo["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["name"] == "Restrito"
 
 
@@ -323,17 +326,18 @@ def test_agente_no_converse_le_a_saida_nativa(monkeypatch):
     assert len(corpos) == 1
 
 
-def test_converse_sem_o_sdk_da_anthropic_responde_pela_ferramenta(monkeypatch):
-    """O esquema saneado vem do SDK, que o langchain-aws sem o extra anthropic não instala."""
-    monkeypatch.setitem(sys.modules, "anthropic", None)
-    llm = chat_model(_config("bedrock_converse", "us.anthropic.claude-opus-5-5"))
-
-    assert native_structured_output(Resposta, llm) is False
-
-
-def test_converse_com_o_sdk_sem_transform_schema_responde_pela_ferramenta(monkeypatch):
-    """Um SDK da Anthropic antigo, instalado por outro pacote, não tem a função."""
-    monkeypatch.setitem(sys.modules, "anthropic", type(sys)("anthropic"))
+@pytest.mark.parametrize(
+    "sdk",
+    [
+        # O langchain-aws sem o extra anthropic não instala o SDK.
+        pytest.param(None, id="sem_o_sdk"),
+        # Um SDK antigo, instalado por outro pacote, não tem o transform_schema.
+        pytest.param(type(sys)("anthropic"), id="sem_transform_schema"),
+    ],
+)
+def test_converse_sem_o_esquema_saneado_responde_pela_ferramenta(monkeypatch, sdk):
+    """O esquema saneado da saída nativa vem do transform_schema do SDK da Anthropic."""
+    monkeypatch.setitem(sys.modules, "anthropic", sdk)
     llm = chat_model(_config("bedrock_converse", "us.anthropic.claude-opus-5-5"))
 
     assert native_structured_output(Resposta, llm) is False
@@ -357,7 +361,7 @@ def _opcionais(n):
     )
 
 
-@pytest.mark.parametrize("provider", sorted(COM_SAIDA_NATIVA))
+@pytest.mark.parametrize("provider", sorted(PROVIDERS_COM_SAIDA_NATIVA))
 def test_bedrock_aceita_ate_doze_campos_opcionais(provider):
     llm = chat_model(_config(provider, "us.anthropic.claude-opus-5-5"))
 

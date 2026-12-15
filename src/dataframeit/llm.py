@@ -378,7 +378,7 @@ def native_output_settings(pydantic_model: type[BaseModel], llm: BaseChatModel) 
         return {}
     from anthropic import transform_schema  # noqa: PLC0415
 
-    name = pydantic_model.__name__
+    name = _model_title(pydantic_model)
     json_schema = {
         "schema": json.dumps(transform_schema(pydantic_model), ensure_ascii=False),
         "name": name,
@@ -538,12 +538,16 @@ def _native_output_supported(llm: BaseChatModel) -> bool:
     integração.
     """
     if _is_instance(llm, _BEDROCK_CONVERSE):
-        if not _is_claude(llm) or not _has_transform_schema():
-            return False
-    elif not _is_instance(llm, _CHAT_ANTHROPIC):
+        return _is_claude(llm) and _has_transform_schema() and _profile_allows_native(llm)
+    if not _is_instance(llm, _CHAT_ANTHROPIC):
         return False
-    elif not _is_instance(llm, *_BEDROCK_ANTHROPIC):
-        return not _WITHOUT_NATIVE_OUTPUT.search(cast("Any", llm).model)
+    if _is_instance(llm, *_BEDROCK_ANTHROPIC):
+        return _profile_allows_native(llm)
+    return not _WITHOUT_NATIVE_OUTPUT.search(cast("Any", llm).model)
+
+
+def _profile_allows_native(llm: BaseChatModel) -> bool:
+    """Se o perfil que o langchain-aws dá ao modelo marca a saída estruturada."""
     return bool((llm.profile or {}).get("structured_output"))
 
 

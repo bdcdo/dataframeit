@@ -400,7 +400,7 @@ APOSENTADOS_SEM_SAIDA_NATIVA = [
 ]
 # Os modelos com a saída estruturada, servidos ou não, e o nome que a lista não
 # conhece, como um deployment do Foundry.
-COM_SAIDA_NATIVA = [
+MODELOS_COM_SAIDA_NATIVA = [
     "claude-sonnet-4-5",
     "claude-sonnet-4-5-20250929",
     "anthropic/claude-sonnet-4.5",
@@ -430,7 +430,7 @@ def test_modelo_sem_saida_estruturada_responde_pela_ferramenta(monkeypatch, mode
     assert "tool_choice" not in payload
 
 
-@pytest.mark.parametrize("model", COM_SAIDA_NATIVA)
+@pytest.mark.parametrize("model", MODELOS_COM_SAIDA_NATIVA)
 def test_modelo_servido_usa_a_saida_nativa(model):
     assert native_structured_output(Resposta, chat_model(_config(model))) is True
 
