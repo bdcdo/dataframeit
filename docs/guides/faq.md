@@ -16,7 +16,7 @@ O extra do provider, como `dataframeit[anthropic]`, instala o mesmo pacote. O `a
 
 ### Erro de autenticação (401 ou 403)
 
-A chave de API não foi encontrada ou foi recusada. Confira a variável de ambiente do provider (`OPENAI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`) no mesmo processo que roda o Python; num notebook, defina-a antes de chamar `dataframeit()`. Erro de autenticação não ganha nova tentativa: todas as linhas terminam com status `'error'`.
+A chave de API não foi encontrada ou foi recusada. Confira a variável de ambiente do provider (`OPENAI_API_KEY`, `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`) no mesmo processo que roda o Python; num notebook, defina-a antes de chamar `dataframeit()`. Erro de autenticação não ganha nova tentativa. A chave ausente, quando o modelo do provider a exige ao ser criado (como no `openai`, no `google_genai` e no `groq`), interrompe a execução na primeira linha, e as linhas ficam sem status para a retomada; a chave recusada pela API termina todas as linhas com status `'error'`.
 
 Os providers `claude_code`, `codex` e `antigravity` usam a autenticação local das ferramentas. O `codex` e o `antigravity` recusam `api_key` com `ProviderConfigurationError`, e o `claude_code` a ignora; ver [Provedores](providers.md).
 

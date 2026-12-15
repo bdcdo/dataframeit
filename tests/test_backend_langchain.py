@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 from pydantic import BaseModel, Field
+from typing_extensions import override
 
 from dataframeit import llm as llm_module
 from dataframeit.core import dataframeit
@@ -279,6 +280,38 @@ def test_build_once_guarda_a_falha():
         unico()
     assert segunda.value is primeira.value
     assert len(tentativas) == 1
+
+
+class _ErroSemTexto(Exception):
+    @override
+    def __str__(self):
+        msg = "str quebrado"
+        raise RuntimeError(msg)
+
+
+@pytest.mark.parametrize("parallel_requests", [1, 3])
+def test_falha_de_montagem_sem_texto_tambem_interrompe(parallel_requests):
+    """A exceção cujo __str__ levanta para a execução, com o tipo dela no aviso."""
+    with (
+        patch("dataframeit.llm._create_langchain_llm", side_effect=_ErroSemTexto()) as criar,
+        patch("dataframeit.core.validate_provider_dependencies"),
+        warnings.catch_warnings(record=True) as avisos,
+    ):
+        warnings.simplefilter("always")
+        resultado = dataframeit(
+            pd.DataFrame({"texto": ["a", "b", "c"]}),
+            Resposta,
+            "Responda {texto}",
+            parallel_requests=parallel_requests,
+        )
+
+    assert criar.call_count == 1
+    assert resultado["_dataframeit_status"].isna().all()
+    [aviso] = [str(a.message) for a in avisos]
+    assert aviso.startswith(
+        "Execução interrompida: ProviderBuildError: A montagem do modelo falhou, e a mesma "
+        "configuração falharia em toda linha. _ErroSemTexto. 3 linha(s) ficaram sem status."
+    )
 
 
 def test_abort_levantado_na_montagem_segue_como_veio():

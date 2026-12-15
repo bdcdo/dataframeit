@@ -7,7 +7,7 @@ import json
 import re
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Generic, Literal, NoReturn, TypedDict, TypeVar, cast
@@ -79,19 +79,21 @@ def building(what: str, provider: str) -> Generator[None, None, None]:
 
     A montagem acontece antes do laço de tentativas e depende só da
     configuração da execução, então falharia igual em toda linha, e a execução
-    para. A mensagem diz o que passar ou conferir (get_friendly_error_message).
-    O ProviderAbortError levantado na montagem segue como veio.
+    para. A mensagem diz o que passar ou conferir (get_friendly_error_message);
+    se o texto da exceção não pode ser montado, ela traz só o tipo, e a execução
+    para do mesmo jeito. O ProviderAbortError levantado na montagem segue como
+    veio.
     """
     try:
         yield
     except ProviderAbortError:
         raise
     except Exception as error:
-        msg = (
-            f"A montagem {what} falhou, e a mesma configuração falharia em toda linha. "
-            f"{type(error).__name__}: {shown_error_text(error)}\n"
-            f"{get_friendly_error_message(error, provider)}"
-        )
+        detail = type(error).__name__
+        # O texto de exceção alheia pode levantar qualquer coisa.
+        with suppress(Exception):
+            detail += f": {shown_error_text(error)}\n{get_friendly_error_message(error, provider)}"
+        msg = f"A montagem {what} falhou, e a mesma configuração falharia em toda linha. {detail}"
         raise ProviderBuildError(msg) from error
 
 
