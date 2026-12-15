@@ -2175,8 +2175,9 @@ class TestClassificacaoDoTurnoQueFalhou:
         ):
             backend.invoke("texto")
 
-        assert registro_da_falha(erro.value).usage["input_tokens"] == 200
-        assert registro_da_falha(erro.value).usage["total_tokens"] == 260
+        uso = registro_da_falha(erro.value).usage
+        assert uso["input_tokens"] == 200
+        assert uso["total_tokens"] == 260
 
     def test_turno_sem_uso_informado_nao_inventa_tokens(self, codex_sdk, tmp_path):
         _, _, generated = codex_sdk

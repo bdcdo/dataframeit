@@ -608,8 +608,9 @@ def test_linha_que_falha_leva_o_custo_no_registro_da_falha(sdk_falso, registro_d
         pytest.raises(ProviderError) as erro,
     ):
         _chamar()
-    assert registro_da_falha(erro.value).cost_usd == pytest.approx(0.5)
-    assert registro_da_falha(erro.value).usage["total_tokens"] == 5
+    uso = registro_da_falha(erro.value).usage
+    assert uso["cost_usd"] == pytest.approx(0.5)
+    assert uso["total_tokens"] == 5
 
 
 @pytest.mark.parametrize("parallel_requests", [1, 2])
@@ -618,7 +619,7 @@ def test_resumo_soma_o_custo_das_linhas_e_das_falhas(caplog, parallel_requests):
     def call_claude_code(text, *args, **kwargs):
         if text.endswith("falha"):
             erro = ProviderError("orçamento estourado")
-            _set_failed_usage(erro, {}, 0.5)
+            _set_failed_usage(erro, {"cost_usd": 0.5})
             raise erro
         return {
             "data": {"sentimento": "positivo", "confianca": 0.9},
@@ -892,7 +893,7 @@ def test_linha_recusada_pela_api_leva_o_custo_no_registro_da_falha(sdk_falso, re
         with pytest.raises(ProviderError) as erro:
             _chamar(_config_com_tentativas(3))
 
-    assert registro_da_falha(erro.value).cost_usd == pytest.approx(0.05)
+    assert registro_da_falha(erro.value).usage["cost_usd"] == pytest.approx(0.05)
 
 
 def test_rate_limit_da_api_reduz_os_workers(sdk_falso, monkeypatch):
@@ -1028,7 +1029,7 @@ def test_sdk_real_classifica_pelo_resultado_de_erro_e_soma_o_custo(monkeypatch, 
     """Laço de leitura do SDK instalado sobre um transporte falso, sem processo nem rede."""
     erro, chamadas = _chamar_pelo_sdk_real(monkeypatch)
 
-    assert registro_da_falha(erro).cost_usd == pytest.approx(0.05 * chamadas)
+    assert registro_da_falha(erro).usage["cost_usd"] == pytest.approx(0.05 * chamadas)
 
 
 def test_sdk_real_nao_repete_o_401(monkeypatch):

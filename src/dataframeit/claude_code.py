@@ -313,7 +313,7 @@ def call_claude_code(
         return {"data": dump_response(validated), "usage": usage}
 
     def _on_failure(error: Exception, attempts: int) -> None:
-        _set_failed_usage(error, usage_total, spent, attempts)
+        _set_failed_usage(error, {**usage_total, "cost_usd": spent}, attempts)
 
     return retry_with_backoff(
         _call,

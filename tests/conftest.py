@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 import pytest
 
-from dataframeit.llm import _failed_call_usage, _FailedCallUsage
+from dataframeit.llm import _FailedCallUsage, _take_failed_usage
 
 
 def pytest_configure() -> None:
@@ -37,12 +37,11 @@ def sem_ambiente_do_azure(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def registro_da_falha() -> Callable[[BaseException], _FailedCallUsage]:
-    """Lê, sem limpar, o registro que o backend gravou para a exceção da linha que falhou."""
+    """Lê e limpa o registro que o backend gravou para a exceção da linha que falhou."""
 
     def ler(erro: BaseException) -> _FailedCallUsage:
-        registro = getattr(_failed_call_usage, "value", None)
-        assert registro is not None, "a falha não deixou registro"
-        assert registro.error is erro, "o registro é de outra exceção"
+        registro = _take_failed_usage(erro)
+        assert registro is not None, "a falha não deixou registro desta exceção"
         return registro
 
     return ler

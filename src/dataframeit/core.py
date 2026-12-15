@@ -4225,7 +4225,6 @@ def _add_failed_usage(token_stats: TokenStats, error: BaseException) -> int | No
     if failed is None:
         return None
     _add_usage_stats(token_stats, failed.usage)
-    token_stats["cost_usd"] += failed.cost_usd
     return failed.attempts
 
 

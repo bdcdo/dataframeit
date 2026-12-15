@@ -183,7 +183,6 @@ class Usage(TypedDict, total=False):
 class _FailedCallUsage:
     error: BaseException
     usage: Usage
-    cost_usd: float = 0.0
     # Tentativas do laço de retry_with_backoff; None na falha levantada fora dele.
     attempts: int | None = None
 
@@ -195,13 +194,9 @@ def _clear_failed_usage() -> None:
     _failed_call_usage.value = None
 
 
-def _set_failed_usage(
-    error: BaseException, usage: Usage, cost_usd: float = 0.0, attempts: int | None = None
-) -> None:
+def _set_failed_usage(error: BaseException, usage: Usage, attempts: int | None = None) -> None:
     """Guarda o gasto e as tentativas no worker, separados de exceções que um SDK pode reutilizar."""
-    _failed_call_usage.value = _FailedCallUsage(
-        error, cast("Usage", dict(usage)), cost_usd, attempts
-    )
+    _failed_call_usage.value = _FailedCallUsage(error, cast("Usage", dict(usage)), attempts)
 
 
 def _take_failed_usage(error: BaseException) -> _FailedCallUsage | None:

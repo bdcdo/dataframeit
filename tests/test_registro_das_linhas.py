@@ -85,7 +85,7 @@ def _gravacoes(monkeypatch, falhar=False):
 def test_custo_do_erro_entra_no_resumo_so_quando_informado(custo, esperado):
     erro = ValueError("falhou")
     if custo is not None:
-        _set_failed_usage(erro, {}, custo)
+        _set_failed_usage(erro, {"cost_usd": custo})
     estatisticas = core._empty_token_stats()
     df = pd.DataFrame({"s": [None], "_error_details": [None]}, dtype=object)
 
@@ -114,9 +114,8 @@ def test_uso_das_chamadas_feitas_pela_linha_em_erro_entra_no_resumo(classe):
             "total_tokens": 15,
             "search_credits": 2,
             "search_count": 1,
-            "cost_usd": 0.5,
+            "cost_usd": 0.75,
         },
-        0.25,
     )
     estatisticas = core._empty_token_stats()
     df = pd.DataFrame({"s": [None], "_error_details": [None]}, dtype=object)

@@ -541,9 +541,10 @@ def test_call_agent_sem_resposta_estruturada_conta_uso_na_falha(registro_da_falh
     ):
         call_agent("texto", SampleModel, "Responda {texto}", config)
 
-    assert registro_da_falha(erro.value).usage["input_tokens"] == 12
-    assert registro_da_falha(erro.value).usage["search_count"] == 1
-    assert registro_da_falha(erro.value).usage["search_credits"] == 1
+    uso = registro_da_falha(erro.value).usage
+    assert uso["input_tokens"] == 12
+    assert uso["search_count"] == 1
+    assert uso["search_credits"] == 1
 
 
 @pytest.mark.parametrize("busca_concluida", [False, True])
@@ -606,8 +607,9 @@ def test_call_agent_preserva_uso_quando_invoke_levanta(busca_concluida, registro
     ):
         call_agent("texto", SampleModel, "Responda {texto}", config)
 
-    assert registro_da_falha(erro.value).usage["total_tokens"] == 11
-    assert registro_da_falha(erro.value).usage.get("search_credits", 0) == int(busca_concluida)
+    uso = registro_da_falha(erro.value).usage
+    assert uso["total_tokens"] == 11
+    assert uso.get("search_credits", 0) == int(busca_concluida)
 
 
 def test_call_agent_conta_so_chamadas_da_ferramenta_de_busca(monkeypatch):

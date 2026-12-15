@@ -678,6 +678,34 @@ class TestUsoDaLinhaQueFalha:
         ]
         assert "Total de tokens: 10\n" in caplog.text
 
+    def test_registro_que_sobrou_de_chamada_fora_da_execucao_nao_entra_na_linha(self, caplog):
+        """O backend chamado direto deixa o registro da falha, e a linha recebe a mesma exceção."""
+        erro = ConnectionError("conexão recusada")
+        llm, structured = _llm_falso([])
+        structured.invoke.side_effect = _cobra_e_levanta(erro)
+        with llm, pytest.raises(ConnectionError):
+            call_langchain("TEXTO", ComEvidencia, "Leia: {texto}", _config(max_retries=1))
+
+        with (
+            patch("dataframeit.core.call_langchain", side_effect=erro),
+            patch("dataframeit.core.validate_provider_dependencies"),
+            caplog.at_level(logging.INFO, logger="dataframeit.stats"),
+            pytest.warns(UserWarning, match="Falha ao processar linha"),
+        ):
+            resultado = dataframeit(
+                pd.DataFrame({"texto": ["a"]}),
+                questions=ComEvidencia,
+                prompt="Leia: {texto}",
+                provider="google_genai",
+                model="m",
+                max_retries=1,
+            )
+
+        assert resultado["_error_details"].tolist() == [
+            "[Falhou sem nova tentativa] ConnectionError: conexão recusada"
+        ]
+        assert "Total de tokens" not in caplog.text
+
     def test_excecao_que_recusa_atributo_chega_ao_registro_da_linha(self, caplog):
         class ErroSemAtributo(Exception):
             @override

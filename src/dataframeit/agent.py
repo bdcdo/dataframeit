@@ -973,12 +973,7 @@ class _FieldExtractor:
             failed = _take_failed_usage(error)
             if failed is not None:
                 _add_usage(row.usage, failed.usage)
-            _set_failed_usage(
-                error,
-                row.usage,
-                failed.cost_usd if failed is not None else 0,
-                failed.attempts if failed is not None else None,
-            )
+            _set_failed_usage(error, row.usage, failed.attempts if failed is not None else None)
             raise
         response = {
             "data": data,
