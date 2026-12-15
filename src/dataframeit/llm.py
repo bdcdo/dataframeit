@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import sys
 import threading
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
@@ -312,19 +314,25 @@ def _with_openai_cache_key(llm: BaseChatModel, key: str) -> BaseChatModel:
 _OPENAI_API_HOST = "api.openai.com"
 
 
-def build_structured_llm(pydantic_model: type[BaseModel], config: LLMConfig) -> Runnable[Any, Any]:
+def build_structured_llm(
+    pydantic_model: type[BaseModel], config: LLMConfig, llm: BaseChatModel | None = None
+) -> Runnable[Any, Any]:
     """Modelo com structured output para ``pydantic_model``.
 
-    Na Anthropic, o método é a saída estruturada nativa (json_schema) quando o
-    esquema cabe nela (ver ``native_structured_output``); fora dela, a resposta
-    vem pela ferramenta do esquema, forçada só quando ``forces_tool_choice``
-    permite. Nos demais providers, o padrão de cada integração LangChain.
-    ``include_raw=True`` mantém a mensagem crua, de onde sai o ``usage_metadata``.
+    No Claude pelo ``ChatAnthropic`` e pelos derivados dele, o método é a saída
+    estruturada nativa (json_schema) quando o esquema cabe nela (ver
+    ``native_structured_output``). Fora dela, e no Claude pelas demais
+    integrações, a resposta vem pela ferramenta do esquema, forçada só quando
+    ``forces_tool_choice`` permite. Nos demais modelos, o padrão de cada
+    integração LangChain. ``include_raw=True`` mantém a mensagem crua, de onde
+    sai o ``usage_metadata``. ``llm`` é o modelo já criado; sem ele, vale o de
+    ``chat_model(config)``.
     """
-    llm = chat_model(config)
-    if native_structured_output(pydantic_model, config):
+    if llm is None:
+        llm = chat_model(config)
+    if native_structured_output(pydantic_model, llm):
         return llm.with_structured_output(pydantic_model, include_raw=True, method="json_schema")
-    if not _forces_tool_choice(llm, config.provider):
+    if not _forces_tool_choice(llm):
         return _unforced_tool_output(llm, pydantic_model)
     return llm.with_structured_output(pydantic_model, include_raw=True)
 
@@ -334,8 +342,8 @@ def _unforced_tool_output(
 ) -> Runnable[Any, Any]:
     """A ferramenta do esquema sem ``tool_choice``, com a saída do ``include_raw=True``.
 
-    O ``with_structured_output`` do langchain-anthropic decide sozinho se força
-    a ferramenta, e a força em casos que ``forces_tool_choice`` recusa. A
+    O ``with_structured_output`` de cada integração decide sozinho se força a
+    ferramenta, e a força em casos que ``forces_tool_choice`` recusa. A
     resposta que vem sem a ferramenta sai com ``parsed`` None, e
     ``structured_attempt`` pede a correção levando o texto dela.
     """
@@ -365,16 +373,18 @@ def forces_tool_choice(config: LLMConfig) -> bool:
     """Se a resposta por ferramenta pode forçá-la (``tool_choice`` "any" ou "tool").
 
     É a regra da chamada direta (``build_structured_llm``) e do agente de busca
-    (``build_search_agent``). Na Anthropic, a ferramenta não é forçada:
+    (``build_search_agent``), que a leem em ``_forces_tool_choice`` com o modelo
+    já criado. Ela vale para o Claude em todas as integrações LangChain que o
+    chamam (ver ``_claude_model_id``), e a ferramenta não é forçada:
 
     - no modelo que recusa a ferramenta forçada com erro 400, da lista
       ``_ANTHROPIC_NO_FORCED_TOOL`` ou da que o langchain-anthropic mantém;
-    - no nome de modelo que o langchain-anthropic não reconhece, sem perfil na
-      integração: o nome de um deployment do Microsoft Foundry, que não precisa
-      ser o ID do modelo, ou um modelo lançado depois da versão instalada. Vale o
-      perfil que a integração tem para o nome, e não o passado em
-      ``model_kwargs``, que não diz qual é o modelo. Sem saber o modelo, não
-      forçar é o que todo modelo aceita;
+    - no nome de modelo sem perfil na integração nem no langchain-anthropic: o
+      nome de um deployment do Microsoft Foundry, que não precisa ser o ID do
+      modelo, o ARN de um perfil de inferência do Bedrock, ou um modelo lançado
+      depois da versão instalada. Vale o perfil que as integrações têm para o
+      nome, e não o passado em ``model_kwargs``, que não diz qual é o modelo.
+      Sem saber o modelo, não forçar é o que todo modelo aceita;
     - quando a chamada pede raciocínio: ``thinking`` ligado, ou
       ``reasoning_effort`` (``effort``) sem ``thinking``, com que o
       langchain-anthropic liga o thinking adaptive no corpo da chamada dos
@@ -384,16 +394,17 @@ def forces_tool_choice(config: LLMConfig) -> bool:
 
     O modelo que pensa por padrão, como o Claude Opus 5 e o Haiku 5.5, sem
     ``thinking`` nem esforço na configuração, segue com a ferramenta forçada,
-    que a API aceita, e responde sem raciocinar.
+    que a API aceita, e responde sem raciocinar. Nos modelos que não são o
+    Claude, vale o padrão da integração.
     """
-    return _forces_tool_choice(chat_model(config), config.provider)
+    return _forces_tool_choice(chat_model(config))
 
 
-def _forces_tool_choice(llm: BaseChatModel, provider: str) -> bool:
-    if provider != "anthropic":
+def _forces_tool_choice(llm: BaseChatModel) -> bool:
+    model = _claude_model_id(llm)
+    if model is None:
         return True
-    model = getattr(llm, "model", "")
-    known = bool(llm._resolve_model_profile())  # noqa: SLF001 (gancho do langchain-core para o perfil do nome)
+    known = bool(llm._resolve_model_profile()) or _anthropic_profile_known(model)  # noqa: SLF001 (gancho do langchain-core para o perfil do nome)
     if (
         not known
         or model.startswith(_ANTHROPIC_NO_FORCED_TOOL)
@@ -403,11 +414,80 @@ def _forces_tool_choice(llm: BaseChatModel, provider: str) -> bool:
     return not _requests_thinking(llm)
 
 
+# Classes LangChain que chamam a Messages API da Anthropic, em que todo nome de
+# modelo é de um Claude: o ChatAnthropic, de que derivam o ChatAnthropicBedrock
+# e o ChatAnthropicMantle do langchain-aws, e o ChatAnthropicVertex.
+_CHAT_ANTHROPIC = ("langchain_anthropic.chat_models", "ChatAnthropic")
+_MESSAGES_API_CLASSES = (
+    _CHAT_ANTHROPIC,
+    ("langchain_google_vertexai.model_garden", "ChatAnthropicVertex"),
+)
+# Classes do Bedrock que chamam modelos de vários fornecedores; o Claude é o ID
+# com "anthropic.claude-".
+_BEDROCK_CLASSES = (
+    ("langchain_aws.chat_models.bedrock_converse", "ChatBedrockConverse"),
+    ("langchain_aws.chat_models.bedrock", "ChatBedrock"),
+)
+# Prefixo de região e do fornecedor no ID do Bedrock (``global.anthropic.``),
+# versão no fim dele (``-v1:0``) e data depois de ``@`` no ID do Vertex.
+_PLATFORM_ID = re.compile(r"^(?:[a-z-]+\.)?anthropic\.|-v\d+(?::\d+)?$|@.*$")
+
+
+def _is_instance(llm: object, classes: Sequence[tuple[str, str]]) -> bool:
+    """Se ``llm`` é instância de uma das classes, sem importar a integração.
+
+    O módulo da classe de um objeto já criado está carregado; a integração que
+    não está carregada não tem instância.
+    """
+    for module, name in classes:
+        cls = getattr(sys.modules.get(module), name, None)
+        if isinstance(cls, type) and isinstance(llm, cls):
+            return True
+    return False
+
+
+def _claude_model_id(llm: BaseChatModel) -> str | None:
+    """O ID do Claude que ``llm`` chama, na forma da API da Anthropic, ou None se não é o Claude.
+
+    Nas classes da Messages API, qualquer nome é de um Claude, inclusive o do
+    deployment do Foundry. No ChatBedrockConverse e no ChatBedrock, vale o
+    ``base_model_id`` do perfil de inferência de aplicação, quando há. O ID
+    perde o prefixo e a versão do Bedrock e a data do Vertex:
+    ``global.anthropic.claude-sonnet-5`` e ``claude-sonnet-5@20260101`` viram
+    ``claude-sonnet-5``.
+    """
+    if _is_instance(llm, _MESSAGES_API_CLASSES):
+        raw = getattr(llm, "model", None) or getattr(llm, "model_name", None) or ""
+    elif _is_instance(llm, _BEDROCK_CLASSES):
+        raw = getattr(llm, "base_model_id", None) or getattr(llm, "model_id", "")
+        if "anthropic.claude-" not in raw:
+            return None
+    else:
+        return None
+    return _PLATFORM_ID.sub("", raw)
+
+
+def _anthropic_profile_known(model: str) -> bool:
+    """Se o langchain-anthropic tem perfil para o ID do modelo na forma da API da Anthropic.
+
+    O ChatAnthropicBedrock e o ChatAnthropicMantle herdam do ChatAnthropic a
+    busca do perfil, que não reconhece o ID com o prefixo do Bedrock; o
+    ChatBedrockConverse e o ChatAnthropicVertex têm perfis próprios, que podem
+    não ter um modelo que o langchain-anthropic já tem.
+    """
+    try:
+        from langchain_anthropic import ChatAnthropic  # noqa: PLC0415
+    except ImportError:
+        return False
+    return bool(ChatAnthropic.model_construct(model=model)._resolve_model_profile())  # noqa: SLF001 (gancho do langchain-core para o perfil do nome)
+
+
 def _integration_refuses_forced_tool(model: str) -> bool:
     """Se o langchain-anthropic marca o modelo como sem ferramenta forçada.
 
     A lista é privada na integração, que a atualiza a cada lançamento. Se ela
-    sumir, vale só ``_ANTHROPIC_NO_FORCED_TOOL``.
+    sumir, ou o langchain-anthropic não estiver instalado, vale só
+    ``_ANTHROPIC_NO_FORCED_TOOL``.
     """
     try:
         from langchain_anthropic.chat_models import _supports_forced_tool_choice  # noqa: PLC0415
@@ -417,16 +497,33 @@ def _integration_refuses_forced_tool(model: str) -> bool:
 
 
 def _requests_thinking(llm: BaseChatModel) -> bool:
-    """Se o corpo da chamada que o langchain-anthropic monta leva thinking ligado.
+    """Se o corpo da chamada que a integração monta leva thinking ligado.
 
-    Sem ``thinking`` explícito, a integração o liga (adaptive) quando há
-    ``reasoning_effort`` e o perfil do modelo lista o esforço ``xhigh``.
+    O ``thinking`` fica no campo do ``ChatAnthropic``, em
+    ``additional_model_request_fields`` no ChatBedrockConverse (que o põe ali
+    também a partir de ``reasoning_effort``) e em ``model_kwargs`` no
+    ChatAnthropicVertex e no ChatBedrock. Sem ``thinking`` explícito, o
+    langchain-anthropic o liga (adaptive) quando há ``reasoning_effort`` e o
+    perfil do modelo lista o esforço ``xhigh``.
     """
     thinking = getattr(llm, "thinking", None)
+    for fields in ("additional_model_request_fields", "model_kwargs"):
+        if thinking is None:
+            thinking = (getattr(llm, fields, None) or {}).get("thinking")
     if thinking is not None:
         return thinking.get("type") in {"enabled", "adaptive"}
     levels = (getattr(llm, "profile", None) or {}).get("reasoning_effort_levels") or ()
     return bool(getattr(llm, "reasoning_effort", None)) and "xhigh" in levels
+
+
+def marks_prompt_cache(llm: BaseChatModel) -> bool:
+    """Se o prompt da linha vai com a parte fixa marcada para o cache (``prompt_content``).
+
+    O marcador ``cache_control`` é da Messages API da Anthropic, que o
+    ChatAnthropic, os derivados dele e o ChatAnthropicVertex mandam no corpo. O
+    ChatBedrockConverse o descarta (o Converse marca o cache com ``cachePoint``).
+    """
+    return _is_instance(llm, _MESSAGES_API_CLASSES)
 
 
 # Tetos da saída estruturada nativa da Anthropic, somados no esquema inteiro:
@@ -438,8 +535,11 @@ _ANTHROPIC_MAX_UNIONS = 16
 _SCHEMA_KINDS = frozenset({"type", "anyOf", "oneOf", "allOf", "const", "enum"})
 
 
-def native_structured_output(pydantic_model: type[BaseModel], config: LLMConfig) -> bool:
+def native_structured_output(pydantic_model: type[BaseModel], llm: BaseChatModel) -> bool:
     """Se a resposta vem pela saída estruturada nativa da Anthropic (``output_config.format``).
+
+    Vale para o ``ChatAnthropic`` e os derivados dele (Bedrock e Mantle), que
+    montam o ``output_config`` pelo langchain-anthropic.
 
     A saída nativa restringe a geração ao esquema e dispensa forçar a
     ferramenta, que os modelos atuais da Anthropic recusam com erro 400. Ela
@@ -450,7 +550,7 @@ def native_structured_output(pydantic_model: type[BaseModel], config: LLMConfig)
     de valor que a API não aceita, como ``ge`` e ``max_length``, saem do
     esquema enviado, e o modelo Pydantic continua a validá-las.
     """
-    if config.provider != "anthropic":
+    if not _is_instance(llm, (_CHAT_ANTHROPIC,)):
         return False
     schema = pydantic_model.model_json_schema()
     counts = {"optional": 0, "union": 0}
@@ -519,12 +619,13 @@ def call_langchain(
     Returns:
         Dicionário com 'data' (dados extraídos) e 'usage' (metadata de uso de tokens).
     """
+    llm = chat_model(config)
     if structured_llm is not None:
         model = structured_llm()
     else:
-        model = build_structured_llm(pydantic_model, config)
+        model = build_structured_llm(pydantic_model, config, llm)
 
-    prompt = prompt_content(user_prompt, text, config.provider)
+    prompt = prompt_content(user_prompt, text, marks_cache=marks_prompt_cache(llm))
     # Estado entre tentativas: depois de uma resposta recusada, a tentativa
     # seguinte leva ao modelo a resposta e o erro, porque repetir o mesmo prompt
     # tende a repetir o mesmo erro. O uso soma as tentativas cuja resposta chegou,
@@ -673,7 +774,7 @@ _ANTHROPIC_CACHE_CONTROL = {"type": "ephemeral"}
 PromptContent = str | list[str | dict[Any, Any]]
 
 
-def prompt_content(user_prompt: str, text: str, provider: str) -> PromptContent:
+def prompt_content(user_prompt: str, text: str, *, marks_cache: bool) -> PromptContent:
     """O prompt da linha, com a parte fixa marcada para o cache da Anthropic.
 
     O cache de prompt dos providers casa o prefixo da chamada: schema (tools ou
@@ -682,10 +783,10 @@ def prompt_content(user_prompt: str, text: str, provider: str) -> PromptContent:
     marcador ``cache_control``, que aqui fecha o bloco da parte fixa; o texto da
     linha vai em outro bloco, depois dele. Sem parte fixa antes de ``{texto}``,
     não há o que marcar. Prefixo abaixo do mínimo do modelo não entra no cache,
-    sem erro.
+    sem erro. ``marks_cache`` vem de ``marks_prompt_cache``.
     """
     prompt = build_prompt(user_prompt, text)
-    if provider != "anthropic":
+    if not marks_cache:
         return prompt
     prefix, placeholder, _ = user_prompt.partition("{texto}")
     if not placeholder or not prefix.strip():

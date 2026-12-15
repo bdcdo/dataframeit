@@ -240,6 +240,28 @@ Com chave de API, troque `azure_ad_token_provider` por `api_key` (ou exporte `AN
 
 A saída estruturada segue as regras da seção acima: o Foundry aceita a saída nativa (`output_config.format`) do Claude.
 
+### Claude no Bedrock e no Vertex AI
+
+O Claude também chega pela AWS e pelo Google Cloud, e a saída estruturada segue as regras acima conforme a integração LangChain do provider:
+
+| `provider` | Integração | Saída nativa | Ferramenta forçada | Cache da parte fixa do prompt |
+|---|---|---|---|---|
+| `anthropic_bedrock` (`bedrock-runtime`) e `bedrock_mantle_anthropic` (Mantle) | `ChatAnthropicBedrock` e `ChatAnthropicMantle`, do `langchain-aws[anthropic]` | Sim, quando o schema cabe | Pelas regras acima | Sim |
+| `bedrock_converse` e `bedrock` | `ChatBedrockConverse` e `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling | Pelas regras acima | Não |
+| `google_anthropic_vertex` | `ChatAnthropicVertex`, do `langchain-google-vertexai` | Não: a resposta vem por tool calling | Pelas regras acima | Sim |
+
+O modelo é reconhecido pelo ID da plataforma: `global.anthropic.claude-opus-5-5` no Bedrock e `claude-opus-5-5` no Vertex AI. Com um perfil de inferência de aplicação do Bedrock (ARN), informe o modelo em `base_model_id` no `bedrock_converse` e no `bedrock`; no `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o ARN não diz qual é o modelo, e a ferramenta não é forçada. O `provider='google_vertexai'` serve só o Gemini.
+
+```python
+# pip install "langchain-aws[anthropic]"
+resultado = dataframeit(
+    df, Model, PROMPT,
+    provider='anthropic_bedrock',
+    model='global.anthropic.claude-sonnet-5',
+    model_kwargs={'region_name': 'sa-east-1'},
+)
+```
+
 ## Groq
 
 ```bash
@@ -372,6 +394,8 @@ resultado = dataframeit(
 No Bedrock, a Converse API só aceita o Claude Sonnet 5 por perfil de inferência, e em `sa-east-1` o único perfil oferecido é o global (`global.`), que pode processar a requisição fora do Brasil. Se residência de dados for exigência, confira no console Bedrock quais modelos a região oferece com perfil regional.
 
 Para a API Bedrock legada (não-converse), troque por `provider='bedrock'` mantendo o mesmo `model_kwargs`. A nova API (`bedrock_converse`) é recomendada para novos projetos.
+
+Com o Claude, o `provider='anthropic_bedrock'` usa a saída estruturada nativa e o cache de prompt, que o `bedrock_converse` não usa; ver [Claude no Bedrock e no Vertex AI](#claude-no-bedrock-e-no-vertex-ai).
 
 ### Azure OpenAI (Brazil South)
 

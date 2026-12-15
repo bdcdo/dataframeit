@@ -332,3 +332,20 @@ process_isolation = "forkserver"
 # o mutmut que o `uv run --with` instala, e o import do trampolim fica sem tipo.
 type_check_command = ["ty", "check", "--output-format", "gitlab", "--ignore", "unresolved-import"]
 also_copy = ["example/", "docs/", "README.md", "README.pt-BR.md", "README.es.md", ".github/"]
+
+[dependency-groups]
+# O Claude pelo Bedrock e pelo Vertex AI, só nos testes de
+# tests/test_claude_em_outros_providers.py, que montam o corpo real dessas
+# integrações. O langchain-google-vertexai limita o google-genai abaixo do que
+# o langchain-google-genai usa, e por isso o grupo é resolvido à parte dos
+# extras google e all ([tool.uv] conflicts) e roda num job próprio.
+claude-cloud = [
+    "langchain-aws[anthropic]>=1.10.3",
+    "langchain-google-vertexai[anthropic]>=3.3.0",
+]
+
+[tool.uv]
+conflicts = [
+    [{ group = "claude-cloud" }, { extra = "google" }],
+    [{ group = "claude-cloud" }, { extra = "all" }],
+]

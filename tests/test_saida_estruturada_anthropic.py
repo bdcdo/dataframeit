@@ -24,6 +24,7 @@ from dataframeit.llm import (
     SearchConfig,
     build_structured_llm,
     call_langchain,
+    chat_model,
     forces_tool_choice,
     native_structured_output,
     prompt_content,
@@ -93,7 +94,7 @@ def _config_de_busca(model="claude-opus-5-5", max_retries=1):
 
 @pytest.mark.parametrize("model", MODELOS)
 def test_chamada_direta_usa_a_saida_nativa_sem_forcar_ferramenta(monkeypatch, model):
-    blocos = prompt_content(TEMPLATE, "o texto", "anthropic")
+    blocos = prompt_content(TEMPLATE, "o texto", marks_cache=True)
     payload = _corpo_enviado(
         monkeypatch, build_structured_llm(Resposta, _config(model)), [("human", blocos)]
     )
@@ -142,7 +143,7 @@ def test_outros_providers_seguem_o_metodo_padrao(monkeypatch, provider):
     monkeypatch.setattr("dataframeit.llm._create_langchain_llm", lambda *a, **k: base_llm)
     build_structured_llm(Resposta, _config("m", provider))
 
-    assert native_structured_output(Resposta, _config("m", provider)) is False
+    assert native_structured_output(Resposta, base_llm) is False
     base_llm.with_structured_output.assert_called_once_with(Resposta, include_raw=True)
 
 
@@ -376,7 +377,7 @@ Sub13 = _opcionais(13)
     ],
 )
 def test_esquema_cabe_na_saida_nativa(pydantic_model, cabe):
-    assert native_structured_output(pydantic_model, _config()) is cabe
+    assert native_structured_output(pydantic_model, chat_model(_config())) is cabe
 
 
 def test_esquema_que_cabe_chega_a_api_sem_restricao_de_valor(monkeypatch):
@@ -568,7 +569,9 @@ def test_duracao_do_trace_e_a_da_tentativa_que_respondeu(monkeypatch):
     provedor = MagicMock()
     provedor.name = "tavily"
     provedor.calculate_credits.return_value = 0
-    built = SimpleNamespace(agent=Agente(), provider=provedor, tool_name="busca", final_answer=None)
+    built = SimpleNamespace(
+        agent=Agente(), provider=provedor, tool_name="busca", final_answer=None, marks_cache=False
+    )
     monkeypatch.setattr("dataframeit.agent.build_search_agent", lambda *a, **k: built)
     with pytest.warns(UserWarning, match="Tentativa 1/2"):
         resultado = call_agent(
@@ -788,3 +791,56 @@ def test_cliente_do_foundry_com_token_do_entra_id(monkeypatch, pydantic_model, m
     assert corpo["model"] == model
     assert "tool_choice" not in corpo
     assert ("output_config" in corpo) is (pydantic_model is Resposta)
+
+
+# =============================================================================
+# Um modelo por execução
+# =============================================================================
+
+
+def _contar_modelos_criados(monkeypatch):
+    from dataframeit import llm as modulo  # noqa: PLC0415
+
+    criados = []
+    original = modulo._create_langchain_llm
+
+    def criar(*args, **kwargs):
+        criados.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(modulo, "_create_langchain_llm", criar)
+    return criados
+
+
+@pytest.mark.parametrize("pydantic_model", [Resposta, ComDict], ids=["nativa", "chamada_final"])
+def test_agente_cria_um_modelo_so(monkeypatch, busca, pydantic_model):
+    """A regra, o agente e a chamada final usam o mesmo modelo, sem o compartilhado."""
+    criados = _contar_modelos_criados(monkeypatch)
+    built = build_search_agent(pydantic_model, _config_de_busca("claude-opus-5-5"))
+
+    assert len(criados) == 1
+    assert (built.final_answer is None) is (pydantic_model is Resposta)
+
+
+def test_execucao_sem_busca_cria_um_modelo_para_todas_as_linhas(monkeypatch):
+    from dataframeit import dataframeit  # noqa: PLC0415
+
+    criados = _contar_modelos_criados(monkeypatch)
+    monkeypatch.setattr(
+        ChatAnthropic,
+        "_generate",
+        lambda self, *a, **k: ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content='{"campo": "x"}'))]
+        ),
+    )
+    resultado = dataframeit(
+        ["a", "b", "c"],
+        Resposta,
+        TEMPLATE,
+        provider="anthropic",
+        model="claude-opus-5-5",
+        api_key="chave-falsa",
+    )
+
+    assert list(resultado["campo"]) == ["x", "x", "x"]
+    assert len(criados) == 1
