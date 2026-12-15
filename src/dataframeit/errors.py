@@ -1074,12 +1074,14 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     # como 400 INVALID_ARGUMENT, que o status sozinho não distingue. No
     # ProviderError, o texto vazio deixa a decisão só para o 401.
     invalid_key = any(marker in error_str for marker in _INVALID_KEY_MARKERS)
-    # O CredentialUnavailableError do azure-identity é a credencial do Entra ID
-    # que não obteve o token, como o AzureCliCredential sem az login.
-    if invalid_key or is_category(
-        ["authenticationerror", "invalidapikey", "api_key", "api key", "credentialunavailable"],
-        (401,),
-    ):
+    # No Azure, o CredentialUnavailableError do azure-identity é a credencial do
+    # Entra ID que não obteve o token, como o AzureCliCredential sem az login.
+    # Fora dele, o erro não diz qual provider o levantou, e a caixa genérica
+    # mostra o texto, que pede o login.
+    auth_patterns = ["authenticationerror", "invalidapikey", "api_key", "api key"]
+    if azure is not None:
+        auth_patterns.append("credentialunavailable")
+    if invalid_key or is_category(auth_patterns, (401,)):
         # O azure_ai tem env_var None e a dica própria na caixa de credenciais.
         if azure in {"azure_openai", "v1"}:
             return _azure_auth_box(azure, provider_name, env_var, error)
@@ -1088,13 +1090,13 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
             # provider sem env_var traz em _PROVIDER_OVERRIDES a dica de como
             # se autenticar.
             auth_hint = provider_data["auth_hint"]
-            hint_lines = "\n".join(f"║     {line:<73}║" for line in auth_hint.split("\n"))
+            hint_lines = "\n".join(_box_sentence(line, "   ") for line in auth_hint.split("\n"))
             msg = f"""
 ╔══════════════════════════════════════════════════════════════════════════════╗
 ║  ERRO DE AUTENTICAÇÃO - Credenciais não configuradas                         ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Provider: {provider_name:<66}║
+{_box_sentence(f"Provider: {provider_name}")}
 ║                                                                              ║
 ║  Este provider usa credenciais de SDK (não uma API key tradicional).         ║
 ║                                                                              ║
@@ -1114,7 +1116,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
 ║  ERRO DE AUTENTICAÇÃO - Chave de API inválida ou não configurada             ║
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
-║  Provider: {provider_name:<66}║
+{_box_sentence(f"Provider: {provider_name}")}
 ║                                                                              ║
 ║  Sua chave de API não foi aceita.                                            ║
 ║                                                                              ║
@@ -1125,10 +1127,10 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
 ║  2. Configure no terminal (antes de executar seu código):                    ║
 ║                                                                              ║
 ║     No Linux/Mac:                                                            ║
-║     {export_linux:<73}║
+{_box_sentence(export_linux, "   ")}
 ║                                                                              ║
 ║     No Windows (PowerShell):                                                 ║
-║     {export_win:<73}║
+{_box_sentence(export_win, "   ")}
 ║                                                                              ║
 ║  3. OU passe diretamente no código:                                          ║
 ║     dataframeit(..., api_key="sua-chave-aqui")                               ║
@@ -1287,9 +1289,10 @@ def _box_row(text: str) -> str:
     return f"║  {_pad_display(text, _BOX_TEXT_WIDTH)}║"
 
 
-def _box_sentence(text: str) -> str:
-    """Linhas da moldura com a frase quebrada na largura do texto."""
-    return "\n".join(map(_box_row, _wrap_display(text, _BOX_TEXT_WIDTH, _BOX_SENTENCE_MAX_LINES)))
+def _box_sentence(text: str, indent: str = "") -> str:
+    """Linhas da moldura com a frase quebrada na largura do texto, cada uma com o recuo."""
+    lines = _wrap_display(text, _BOX_TEXT_WIDTH - len(indent), _BOX_SENTENCE_MAX_LINES)
+    return "\n".join(_box_row(indent + line) for line in lines)
 
 
 def _framed_box(title: str, rows: Iterable[str]) -> str:

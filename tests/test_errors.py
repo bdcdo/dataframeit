@@ -557,7 +557,7 @@ class TestMensagensDoAzure:
         class CredentialUnavailableError(Exception):
             pass
 
-        texto = "DefaultAzureCredential failed to retrieve a token from the included credentials."
+        texto = "AzureCliCredential.get_token failed: Please run 'az login' to set up an account"
 
         def sem_token() -> str:
             raise CredentialUnavailableError(texto)
@@ -572,6 +572,17 @@ class TestMensagensDoAzure:
         assert "3. A credencial que não obtém o token pede login: az login," in msg
         assert "--tenant <id-do-tenant>" in msg
         assert _moldura_de_80(msg)
+
+    @pytest.mark.parametrize("provider", ["openai", "anthropic"])
+    def test_credencial_do_entra_id_fora_do_azure_mostra_o_texto(self, provider):
+        # Sem o pedido, o erro não diz o provider: a caixa genérica mostra o login.
+        class CredentialUnavailableError(Exception):
+            pass
+
+        erro = CredentialUnavailableError("Please run 'az login' to set up an account")
+        msg = get_friendly_error_message(erro, provider=provider)
+        assert "ERRO NO PROCESSAMENTO" in msg
+        assert "az login" in msg
 
     def test_erro_da_busca_com_azure_fica_na_caixa_da_busca(self):
         from dataframeit.search import SearchToolError  # noqa: PLC0415
@@ -605,12 +616,13 @@ class _ErroHttp(Exception):
 @pytest.mark.parametrize(
     "erro",
     [
+        _ErroHttp(401),
         _ErroHttp(429),
         _ErroHttp(403),
         _ErroHttp(504),
         _ErroHttp(None, "ConnectionError: network down"),
     ],
-    ids=["rate-limit", "permissao", "timeout", "conexao"],
+    ids=["autenticacao", "rate-limit", "permissao", "timeout", "conexao"],
 )
 def test_caixa_com_o_nome_do_provider_tem_80_colunas(erro, provider):
     msg = get_friendly_error_message(erro, provider=provider)
