@@ -16,7 +16,12 @@ from pydantic import BaseModel, Field
 
 from dataframeit import dataframeit
 from dataframeit.agent import build_search_agent
-from dataframeit.errors import get_friendly_error_message, validate_provider_dependencies
+from dataframeit.errors import (
+    get_friendly_error_message,
+    is_rate_limit_error,
+    is_recoverable_error,
+    validate_provider_dependencies,
+)
 from dataframeit.llm import (
     LLMConfig,
     SearchConfig,
@@ -606,3 +611,26 @@ def test_403_do_boto_sai_na_caixa_da_iam_da_aws(provider):
 
     assert "A AWS recusou o acesso ao modelo" in caixa
     assert "bedrock:InvokeModel" in caixa
+
+
+@pytest.mark.parametrize(
+    ("codigo", "status", "recuperavel", "limite"),
+    [
+        ("AccessDeniedException", 403, False, False),
+        ("ValidationException", 400, False, False),
+        ("ThrottlingException", 429, True, True),
+        ("ModelTimeoutException", 408, True, False),
+        ("ServiceUnavailableException", 503, True, False),
+    ],
+)
+def test_status_do_client_error_decide_a_tentativa(codigo, status, recuperavel, limite):
+    """O 403 e o 400 do Bedrock não se repetem, e o 429 reduz os workers."""
+    ClientError = pytest.importorskip("botocore.exceptions").ClientError  # noqa: N806
+
+    erro = ClientError(
+        {"Error": {"Code": codigo, "Message": "x"}, "ResponseMetadata": {"HTTPStatusCode": status}},
+        "Converse",
+    )
+
+    assert is_recoverable_error(erro) is recuperavel
+    assert is_rate_limit_error(erro) is limite

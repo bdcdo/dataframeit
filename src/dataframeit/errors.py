@@ -1211,11 +1211,8 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
 
     # === ERROS DE PERMISSÃO ===
     # No Azure e nos providers que decidem o acesso pela IAM da nuvem, a caixa
-    # vem dos dados do provider; nos demais, é a da chave de API. O ClientError
-    # do botocore, que o langchain-aws repassa no bedrock e no bedrock_converse,
-    # não tem status estruturado, e o 403 dele se reconhece pelo código
-    # AccessDeniedException no texto.
-    if is_category(["permissiondenied", "forbidden", "accessdenied"], (403,)):
+    # vem dos dados do provider; nos demais, é a da chave de API.
+    if is_category(["permissiondenied", "forbidden"], (403,)):
         permission = _AZURE_PERMISSION if azure is not None else provider_data.get("permission")
         if permission is not None:
             return _provider_box(
@@ -1719,17 +1716,29 @@ def _is_recoverable_http_status(status: int) -> bool:
     return status >= _HTTP_SERVER_ERROR_MIN or status in _RECOVERABLE_CLIENT_STATUSES
 
 
-# Atributos em que SDKs e clientes HTTP expõem o status da resposta:
-# status_code (openai, anthropic, groq, mistral, cohere), code (google.genai,
-# google.api_core, urllib) e http_status. O `code` do openai é textual e é
-# descartado pela checagem de tipo em _own_http_status.
+# Atributos em que SDKs e clientes HTTP expõem o status da resposta: o
+# `status_code` do openai, do anthropic, do groq, do mistral, do cohere, do
+# ollama e do azure-core, o `code` do google.genai, do google.api_core e do
+# urllib, e o `http_status`. O `code` do openai é textual e é descartado pela
+# checagem de tipo em _own_http_status.
 _HTTP_STATUS_ATTRIBUTES = ("status_code", "code", "http_status")
 
 
 def _own_http_status(error: BaseException) -> int | None:
-    """Status HTTP de erro (400-599) declarado pela própria exceção, se houver."""
+    """Status HTTP de erro (400-599) declarado pela própria exceção, se houver.
+
+    Além dos atributos de _HTTP_STATUS_ATTRIBUTES, a resposta que a exceção
+    guarda: o objeto com `status_code` (httpx, requests) ou o dict do
+    ClientError do botocore, que o langchain-aws repassa no bedrock e no
+    bedrock_converse, com o status em ResponseMetadata.HTTPStatusCode.
+    """
     candidates = [getattr(error, name, None) for name in _HTTP_STATUS_ATTRIBUTES]
-    candidates.append(getattr(getattr(error, "response", None), "status_code", None))
+    response = getattr(error, "response", None)
+    if isinstance(response, Mapping):
+        metadata = response.get("ResponseMetadata")
+        candidates.append(metadata.get("HTTPStatusCode") if isinstance(metadata, Mapping) else None)
+    else:
+        candidates.append(getattr(response, "status_code", None))
     for value in candidates:
         # A faixa descarta códigos que não são status HTTP de erro, inclusive bool.
         status = _http_error_status_or_none(value)
