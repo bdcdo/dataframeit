@@ -1,7 +1,7 @@
 """Saída estruturada da Anthropic: nativa quando o esquema cabe, ferramenta quando não cabe.
 
 Os modelos atuais da Anthropic (Claude Opus 5.5, Sonnet 5.5, Fable 5.1 e 5.2 e
-Mythos 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes montam o corpo real da
+Mythos 5.1 e 5.2) recusam ``tool_choice`` forçado com erro 400. Os testes montam o corpo real da
 chamada com o langchain-anthropic, sem rede.
 """
 

@@ -103,7 +103,7 @@ Limites conhecidos:
 - A lista de modelos que recusam a ferramenta forçada é mantida à mão. Um modelo novo que a recuse e que não esteja nela nem na lista privada do langchain-anthropic falha com erro 400 até entrar.
 - O thinking ligado a partir do esforço segue a regra do langchain-anthropic 1.9.1: só com `xhigh` no perfil do modelo. Se a integração mudar a regra, os testes da matriz reprovam no `upgrade.yml`.
 - Pela documentação da Anthropic, o thinking adaptive não impede a ferramenta forçada: a API a aceita, e a resposta forçada sai sem raciocínio. O Opus 5 e o Haiku 5.5, que pensam por padrão, seguem com a ferramenta forçada e respondem sem raciocinar quando a configuração não pede thinking nem esforço. A documentação não diz se o Sonnet 5, o Fable 5 e o Mythos 5 aceitam a ferramenta forçada; eles não estão na lista dos que a recusam e seguem forçando, sem confirmação por chamada real.
-- O Haiku 5.5 e o Mythos 5 não têm perfil no langchain-anthropic 1.9.1, e com esforço a integração não liga o thinking: a ferramenta continua forçada.
+- O Haiku 5.5 e o Mythos 5 não têm níveis de esforço (`reasoning_effort_levels`) no perfil do langchain-anthropic 1.9.1, e com esforço a integração não liga o thinking: a ferramenta continua forçada.
 - O Claude por outros providers (`bedrock`, `bedrock_converse`, `google_vertexai`) usa outras integrações LangChain, que decidem sozinhas se forçam a ferramenta; a regra acima não se aplica a elas.
 
 ## Exemplos
