@@ -20,6 +20,7 @@ from typing_extensions import override
 from dataframeit import ProviderAbortError, ProviderOverloadedError, core
 from dataframeit.core import dataframeit
 from dataframeit.errors import get_friendly_error_message
+from dataframeit.llm import _set_failed_usage
 
 
 class Modelo(BaseModel):
@@ -57,10 +58,6 @@ def _roda(textos, llm, **kwargs):
         return dataframeit(df, questions=Modelo, prompt="{texto}", **kwargs)
 
 
-class _ErroComCusto(Exception):
-    cost_usd: float = 0
-
-
 def _config(provider="openai"):
     return SimpleNamespace(max_retries=3, provider=provider)
 
@@ -86,9 +83,9 @@ def _gravacoes(monkeypatch, falhar=False):
 
 @pytest.mark.parametrize(("custo", "esperado"), [(None, 0), (0, 0), (0.25, 0.25)])
 def test_custo_do_erro_entra_no_resumo_so_quando_informado(custo, esperado):
-    erro = _ErroComCusto("falhou") if custo is not None else ValueError("falhou")
-    if isinstance(erro, _ErroComCusto):
-        erro.cost_usd = custo
+    erro = ValueError("falhou")
+    if custo is not None:
+        _set_failed_usage(erro, {"cost_usd": custo})
     estatisticas = core._empty_token_stats()
     df = pd.DataFrame({"s": [None], "_error_details": [None]}, dtype=object)
 
@@ -106,24 +103,20 @@ def test_custo_do_erro_entra_no_resumo_so_quando_informado(custo, esperado):
     assert estatisticas["cost_usd"] == esperado
 
 
-class _ErroIlegivelComCusto(_ErroIlegivel, _ErroComCusto):
-    pass
-
-
-@pytest.mark.parametrize(
-    "classe", [_ErroComCusto, _ErroIlegivelComCusto], ids=["normal", "reserva"]
-)
+@pytest.mark.parametrize("classe", [ValueError, _ErroIlegivel], ids=["normal", "reserva"])
 def test_uso_das_chamadas_feitas_pela_linha_em_erro_entra_no_resumo(classe):
     erro = classe()
-    erro.cost_usd = 0.25
-    erro.row_usage = {
-        "input_tokens": 10,
-        "output_tokens": 5,
-        "total_tokens": 15,
-        "search_credits": 2,
-        "search_count": 1,
-        "cost_usd": 0.5,
-    }
+    _set_failed_usage(
+        erro,
+        {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "search_credits": 2,
+            "search_count": 1,
+            "cost_usd": 0.75,
+        },
+    )
     estatisticas = core._empty_token_stats()
     df = pd.DataFrame({"s": [None], "_error_details": [None]}, dtype=object)
 

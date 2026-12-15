@@ -222,7 +222,7 @@ def test_agente_corrige_a_resposta_nativa_sem_refazer_a_linha(monkeypatch, busca
     assert tipos == ["human", "ai", "human", "ai"]
 
 
-def test_agente_esgota_as_correcoes_sem_refazer_a_linha(monkeypatch, busca):
+def test_agente_esgota_as_correcoes_sem_refazer_a_linha(monkeypatch, busca, registro_da_falha):
     """Depois de max_retries respostas recusadas, o erro é definitivo: as buscas não se repetem."""
     chamadas = _respostas_do_modelo(monkeypatch, ['{"campo": "a"}', '{"campo": "valor-secreto"}'])
     with (
@@ -234,7 +234,7 @@ def test_agente_esgota_as_correcoes_sem_refazer_a_linha(monkeypatch, busca):
     assert len(chamadas) == 2
     assert "campo" in str(info.value)
     assert "valor-secreto" not in str(info.value)
-    assert info.value.row_usage["input_tokens"] == 20  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(info.value).usage["input_tokens"] == 20
 
 
 def test_agente_soma_as_recusas_com_buscas_entre_elas(monkeypatch, busca):
@@ -547,7 +547,7 @@ def test_chamada_final_corrige_sem_refazer_as_buscas(monkeypatch, tavily_sem_red
     assert all(mensagem["role"] != "assistant" or mensagem["content"] for mensagem in mensagens)
 
 
-def test_chamada_final_esgota_o_teto_da_linha(monkeypatch, tavily_sem_rede):
+def test_chamada_final_esgota_o_teto_da_linha(monkeypatch, tavily_sem_rede, registro_da_falha):
     """max_retries conta a execução do agente e as chamadas finais da linha."""
     chamadas = _respostas_do_modelo(
         monkeypatch, ["resposta do agente", "sem ferramenta", "de novo sem ferramenta"]
@@ -559,7 +559,7 @@ def test_chamada_final_esgota_o_teto_da_linha(monkeypatch, tavily_sem_rede):
         call_agent("o texto", ComDict, TEMPLATE, _config_de_busca(max_retries=2))
 
     assert len(chamadas) == 3
-    assert info.value.row_usage["input_tokens"] == 30  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(info.value).usage["input_tokens"] == 30
 
 
 def test_falha_do_agente_refaz_a_execucao(monkeypatch, tavily_sem_rede):

@@ -317,13 +317,13 @@ def test_falha_de_validacao_diz_o_campo(cli):
         _invocar()
 
 
-def test_linha_que_falha_leva_o_uso_na_excecao(cli):
+def test_linha_que_falha_leva_o_uso_no_registro_da_falha(cli, registro_da_falha):
     cli((_sucesso(structured=None), "", 0))
 
     with pytest.raises(ProviderRejectedOutputError) as info:
         _invocar()
 
-    assert info.value.row_usage["input_tokens"] == 1000  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(info.value).usage["input_tokens"] == 1000
 
 
 # --- Erros do CLI ------------------------------------------------------------

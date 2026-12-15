@@ -1,8 +1,11 @@
 """Configuração comum da suíte."""
 
 import signal
+from collections.abc import Callable
 
 import pytest
+
+from dataframeit.llm import _FailedCallUsage, _take_failed_usage
 
 
 def pytest_configure() -> None:
@@ -30,3 +33,15 @@ def sem_ambiente_do_azure(monkeypatch: pytest.MonkeyPatch) -> None:
         "OPENAI_BASE_URL",
     ):
         monkeypatch.delenv(nome, raising=False)
+
+
+@pytest.fixture
+def registro_da_falha() -> Callable[[BaseException], _FailedCallUsage]:
+    """Lê e limpa o registro que o backend gravou para a exceção da linha que falhou."""
+
+    def ler(erro: BaseException) -> _FailedCallUsage:
+        registro = _take_failed_usage(erro)
+        assert registro is not None, "a falha não deixou registro desta exceção"
+        return registro
+
+    return ler

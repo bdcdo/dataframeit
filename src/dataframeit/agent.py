@@ -46,7 +46,6 @@ from .llm import (
     SearchGroupConfig,
     Usage,
     _BuildOnce,
-    _clear_failed_usage,
     _messages,
     _parse_usage_metadata,
     _ParserUsageCapture,
@@ -638,7 +637,6 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         return response
 
     def _on_failure(error: Exception, attempts: int) -> None:
-        error.row_usage = usage_total  # ty: ignore[unresolved-attribute]
         _set_failed_usage(error, usage_total, attempts=attempts)
 
     return retry_with_backoff(
@@ -962,7 +960,6 @@ class _FieldExtractor:
     def __call__(
         self, text: str, only_fields: set[str] | None = None, known: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        _clear_failed_usage()
         row = _Row(text, only_fields, known or {}, traces={} if bool(self.save_trace) else None)
         try:
             self._search_nested_fields(row)
@@ -972,17 +969,11 @@ class _FieldExtractor:
             self._check_skipped(row, data)
         except Exception as error:
             # A linha falhou, mas as chamadas já feitas foram cobradas; o core
-            # soma esse uso ao resumo. Atributo dinâmico, lido com getattr.
+            # soma esse uso ao resumo.
             failed = _take_failed_usage(error)
             if failed is not None:
                 _add_usage(row.usage, failed.usage)
-            _set_failed_usage(
-                error,
-                row.usage,
-                failed.cost_usd if failed is not None else 0,
-                failed.attempts if failed is not None else None,
-            )
-            error.row_usage = row.usage  # ty: ignore[unresolved-attribute]
+            _set_failed_usage(error, row.usage, failed.attempts if failed is not None else None)
             raise
         response = {
             "data": data,

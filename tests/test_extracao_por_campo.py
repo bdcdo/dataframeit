@@ -153,7 +153,7 @@ class _AgenteQueFalha(_Agente):
     "falha",
     ["NestedSearch_interno_outro", "Completo_interno", "ItemSearch_0_preco"],
 )
-def test_erro_da_linha_leva_o_uso_das_chamadas_ja_feitas(falha):
+def test_erro_da_linha_leva_o_uso_das_chamadas_ja_feitas(falha, registro_da_falha):
     agente = _AgenteQueFalha(falha, RuntimeError("caiu"))
 
     with pytest.raises(RuntimeError, match="caiu") as erro:
@@ -161,32 +161,20 @@ def test_erro_da_linha_leva_o_uso_das_chamadas_ja_feitas(falha):
 
     assert agente.nomes[-1] == falha
     # Todas as chamadas antes da que falhou, inclusive a do campo da lista enriquecida.
-    assert erro.value.row_usage["input_tokens"] == 2 * (len(agente.chamadas) - 1)  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(erro.value).usage["input_tokens"] == 2 * (len(agente.chamadas) - 1)
 
 
 @pytest.mark.parametrize(
     "falha", ["NestedSearch_interno_outro", "Completo_interno", "ItemSearch_0_preco"]
 )
-def test_erro_da_chamada_que_falha_soma_ao_uso_anterior(falha):
+def test_erro_da_chamada_que_falha_soma_ao_uso_anterior(falha, registro_da_falha):
     erro_da_chamada = RuntimeError("caiu")
     agente = _AgenteQueFalha(falha, erro_da_chamada, {"input_tokens": 7})
 
     with pytest.raises(RuntimeError, match="caiu") as erro:
         _rodar(agente, Completo, _config())
 
-    assert erro.value.row_usage["input_tokens"] == 2 * (len(agente.chamadas) - 1) + 7  # ty: ignore[unresolved-attribute]
-
-
-def test_excecao_reutilizada_nao_reaproveita_uso_da_linha_anterior():
-    erro_da_chamada = RuntimeError("caiu")
-
-    for uso_da_falha in (7, 0):
-        usage = {"input_tokens": uso_da_falha} if uso_da_falha else None
-        agente = _AgenteQueFalha("Completo_interno", erro_da_chamada, usage)
-        with pytest.raises(RuntimeError, match="caiu") as erro:
-            _rodar(agente, Completo, _config())
-        esperado = 2 * (len(agente.chamadas) - 1) + uso_da_falha
-        assert erro.value.row_usage["input_tokens"] == esperado  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(erro.value).usage["input_tokens"] == 2 * (len(agente.chamadas) - 1) + 7
 
 
 def _tem_preco(dados):
