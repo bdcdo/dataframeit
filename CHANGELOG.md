@@ -16,7 +16,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 - No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o schema com mais de 12 campos opcionais responde pela ferramenta, sem forçar: o Bedrock recusa na saída nativa mais de 12, e não 24, como a API da Anthropic.
 - Com `provider="anthropic"`, os modelos sem a saída estruturada (Claude 1, Instant, 2 e 3.x, Sonnet 4 e Opus 4) respondem pela ferramenta, sem forçar, em vez de receber o `output_config.format`, que recusariam com erro 400 num gateway compatível com a Messages API que ainda os sirva.
-- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia `[Falhou após 3 tentativa(s)]` com uma tentativa só. (#PR)
+- O `_error_details` da linha que falhou grava o número de tentativas feitas, contado pelo laço de tentativas (no modo por campo, o da chamada que falhou), no lugar do `max_retries` da execução. A falha levantada fora do laço, como a da criação do modelo LangChain ou da ferramenta de busca (credencial ou endpoint ausente) e a da gravação do resultado, grava `[Falhou sem nova tentativa]`; antes, dizia o `max_retries` da execução, com uma tentativa só. (#438)
 
 ## [0.13.0] - 2026-12-15
 
