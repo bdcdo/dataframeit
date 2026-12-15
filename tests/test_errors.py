@@ -58,7 +58,14 @@ class TestInferProviderInfoOverrides:
         assert info["install"] == "langchain-openai"
         assert info["env_var"] == "AZURE_OPENAI_API_KEY"
         assert info["name"] == "Azure OpenAI"
-        assert "AZURE_OPENAI_ENDPOINT" in info["auth_hint"]
+
+    def test_azure_ai(self):
+        info = _infer_provider_info("azure_ai")
+        assert info["package"] == "langchain_azure_ai"
+        assert info["install"] == "langchain-azure-ai"
+        # O langchain-azure-ai não lê chave de variável de ambiente própria.
+        assert info["env_var"] is None
+        assert info["name"] == "Microsoft Foundry (azure_ai)"
 
 
 class TestInferProviderInfoHeuristic:
@@ -116,6 +123,18 @@ class TestFriendlyAuthErrorWithoutEnvVar:
         )
         assert "aws configure" in msg.lower() or "AWS_ACCESS_KEY_ID" in msg
         assert "BEDROCK_CONVERSE_API_KEY" not in msg
+
+    def test_azure_ai_auth_error_pede_endpoint_e_credencial(self):
+        # O erro do ChatOpenAI sem chave, com que o langchain-azure-ai falha.
+        msg = get_friendly_error_message(
+            Exception("The api_key client option must be set"), provider="azure_ai"
+        )
+        assert "Microsoft Foundry (azure_ai)" in msg
+        assert "services.ai.azure.com/openai/v1" in msg
+        assert "DefaultAzureCredential()" in msg
+        assert "AZURE_API_KEY" not in msg
+        # A dica cabe na caixa.
+        assert all(len(linha) == 80 for linha in msg.splitlines() if linha.startswith("║"))
 
     def test_openai_auth_error_keeps_api_key_message(self):
 

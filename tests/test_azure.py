@@ -1,0 +1,403 @@
+"""Azure (exceto Claude): Azure OpenAI, endpoint v1 e outros modelos do Foundry.
+
+Os testes montam os pedidos reais do SDK da OpenAI, sem rede: o cliente HTTP
+de ``model_kwargs`` responde por um transporte interceptado e guarda a URL, os
+cabeçalhos e o corpo de cada pedido. O Claude no Foundry está em
+``test_saida_estruturada_anthropic.py``.
+"""
+
+import importlib
+import json
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from dataframeit.agent import call_agent
+from dataframeit.llm import LLMConfig, SearchConfig, call_langchain, with_shared_chat_model
+
+pytest.importorskip("langchain_openai")
+
+# A biblioteca HTTP do SDK: httpx2 nas versões novas, httpx nas antigas.
+_sdk = importlib.import_module("openai._base_client")
+http = getattr(_sdk, "httpx2", None) or importlib.import_module("httpx")
+
+TEMPLATE = "Instruções fixas.\n\nTexto a analisar:\n{texto}"
+RECURSO = "https://meu-recurso.openai.azure.com/"
+V1 = RECURSO + "openai/v1/"
+V1_FOUNDRY = "https://meu-recurso.services.ai.azure.com/openai/v1/"
+VERSAO = "2025-03-01-preview"
+DADOS = {"campo": "x"}
+
+
+class Resposta(BaseModel):
+    campo: str
+
+
+@pytest.fixture(autouse=True)
+def sem_ambiente(monkeypatch):
+    """Nada do ambiente decide o endpoint, a versão ou a chave."""
+    for nome in (
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_AD_TOKEN",
+        "AZURE_OPENAI_ENDPOINT",
+        "OPENAI_API_VERSION",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+    ):
+        monkeypatch.delenv(nome, raising=False)
+
+
+class _Servidor:
+    """Responde como a Chat Completions e a Responses API, e guarda os pedidos.
+
+    Com a busca entre as ferramentas e sem resultado de busca na conversa, o
+    modelo busca; senão, responde pelo formato pedido: o esquema da saída
+    estruturada (``response_format`` ou ``text.format``) ou a ferramenta dele.
+    """
+
+    def __init__(self) -> None:
+        self.pedidos: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
+    def cliente(self):
+        return http.Client(transport=http.MockTransport(self._responde))
+
+    def _responde(self, request):
+        corpo = json.loads(request.content)
+        self.pedidos.append((str(request.url), dict(request.headers), corpo))
+        numero = len(self.pedidos)
+        if request.url.path.endswith("/responses"):
+            return http.Response(200, json=self._responses(corpo, numero))
+        return http.Response(200, json=self._chat(corpo, numero))
+
+    @staticmethod
+    def _responses(corpo, numero):
+        buscou = any(
+            isinstance(item, dict) and item.get("type") == "function_call_output"
+            for item in corpo["input"]
+        )
+        nomes = [tool.get("name") for tool in corpo.get("tools", [])]
+        if "text" in corpo:
+            saida = {
+                "type": "message",
+                "id": f"msg_{numero}",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": json.dumps(DADOS), "annotations": []}],
+            }
+        else:
+            nome, argumentos = (
+                ("tavily_search", {"query": "q"})
+                if "tavily_search" in nomes and not buscou
+                else ("Resposta", DADOS)
+            )
+            saida = {
+                "type": "function_call",
+                "id": f"fc_{numero}",
+                "call_id": f"call_{numero}",
+                "name": nome,
+                "arguments": json.dumps(argumentos),
+                "status": "completed",
+            }
+        return {
+            "id": f"resp_{numero}",
+            "object": "response",
+            "created_at": 1,
+            "model": corpo["model"],
+            "status": "completed",
+            "output": [saida],
+            "parallel_tool_calls": True,
+            "tool_choice": corpo.get("tool_choice", "auto"),
+            "tools": [],
+            "usage": {
+                "input_tokens": 5,
+                "output_tokens": 2,
+                "total_tokens": 7,
+                "input_tokens_details": {"cached_tokens": 3},
+                "output_tokens_details": {"reasoning_tokens": 1},
+            },
+        }
+
+    @staticmethod
+    def _chat(corpo, numero):
+        buscou = any(mensagem["role"] == "tool" for mensagem in corpo["messages"])
+        nomes = [tool["function"]["name"] for tool in corpo.get("tools", [])]
+        if "response_format" in corpo:
+            mensagem = {"role": "assistant", "content": json.dumps(DADOS)}
+        else:
+            nome, argumentos = (
+                ("tavily_search", {"query": "q"})
+                if "tavily_search" in nomes and not buscou
+                else ("Resposta", DADOS)
+            )
+            mensagem = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"call_{numero}",
+                        "type": "function",
+                        "function": {"name": nome, "arguments": json.dumps(argumentos)},
+                    }
+                ],
+            }
+        return {
+            "id": f"chat_{numero}",
+            "object": "chat.completion",
+            "created": 1,
+            "model": corpo["model"],
+            "choices": [{"index": 0, "message": mensagem, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 5,
+                "completion_tokens": 2,
+                "total_tokens": 7,
+                "prompt_tokens_details": {"cached_tokens": 3},
+                "completion_tokens_details": {"reasoning_tokens": 1},
+            },
+        }
+
+
+@pytest.fixture
+def servidor():
+    return _Servidor()
+
+
+@pytest.fixture
+def busca(monkeypatch):
+    """Tavily sem rede, com um resultado."""
+    tavily = pytest.importorskip("langchain_tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "chave-falsa")
+    monkeypatch.setattr(
+        tavily.TavilySearch,
+        "_run",
+        lambda self, *a, **k: {"results": [{"title": "t", "url": "u", "content": "c"}]},
+    )
+
+
+def _config(provider, model, model_kwargs, *, busca=False, api_key=None):
+    config = LLMConfig(
+        model=model,
+        provider=provider,
+        api_key=api_key,
+        max_retries=1,
+        base_delay=0.0,
+        max_delay=0.0,
+        rate_limit_delay=0.0,
+        model_kwargs=model_kwargs,
+        search_config=SearchConfig(enabled=True) if busca else None,
+        # A chave que o core calcula para toda execução.
+        prompt_cache_key="dataframeit-chave",
+    )
+    return with_shared_chat_model(config)
+
+
+def _extrai(config, *, busca=False):
+    """A extração da linha: pelo agente de busca, ou pela chamada direta."""
+    if busca:
+        return call_agent("o texto", Resposta, TEMPLATE, config)
+    return call_langchain("o texto", Resposta, TEMPLATE, config)
+
+
+def _azure(servidor, credencial, **extra):
+    return {
+        "azure_endpoint": RECURSO,
+        "azure_deployment": "meu-deployment",
+        "api_version": VERSAO,
+        "http_client": servidor.cliente(),
+        **credencial,
+        **extra,
+    }
+
+
+CHAVE = {"api_key": "chave-azure"}
+ENTRA = {"azure_ad_token_provider": lambda: "token-do-entra"}
+CABECALHOS = {
+    "chave": ("api-key", "chave-azure"),
+    "entra": ("authorization", "Bearer token-do-entra"),
+}
+
+
+# =============================================================================
+# Azure OpenAI (provider="azure_openai")
+# =============================================================================
+
+
+@pytest.mark.parametrize(("credencial", "cabecalho"), [(CHAVE, "chave"), (ENTRA, "entra")])
+def test_chamada_direta_vai_ao_deployment_com_json_schema(servidor, credencial, cabecalho):
+    config = _config("azure_openai", "gpt-6-luna", _azure(servidor, credencial))
+
+    resultado = _extrai(config)
+
+    assert resultado["data"] == DADOS
+    assert resultado["usage"] == {
+        "input_tokens": 5,
+        "cached_input_tokens": 3,
+        "output_tokens": 2,
+        "total_tokens": 7,
+        "reasoning_tokens": 1,
+    }
+    ((url, cabecalhos, corpo),) = servidor.pedidos
+    assert url == (
+        f"{RECURSO}openai/deployments/meu-deployment/chat/completions?api-version={VERSAO}"
+    )
+    nome, valor = CABECALHOS[cabecalho]
+    assert cabecalhos[nome] == valor
+    assert corpo["response_format"]["type"] == "json_schema"
+    # O Azure fica sem a chave de roteamento do cache (ver CONTRIBUTING).
+    assert "prompt_cache_key" not in corpo
+
+
+@pytest.mark.parametrize(("credencial", "cabecalho"), [(CHAVE, "chave"), (ENTRA, "entra")])
+def test_agente_vai_pela_responses_api_com_o_deployment_no_model(
+    servidor, busca, credencial, cabecalho
+):
+    """O langchain-openai 1.8 manda o GPT-6 com ferramentas à Responses API.
+
+    Nela o ``model`` do corpo escolhe o deployment, e o nome do modelo não o
+    acharia. ``use_responses_api`` fixa a API em todas as versões da integração.
+    """
+    model_kwargs = _azure(servidor, credencial, use_responses_api=True)
+    config = _config("azure_openai", "gpt-6-luna", model_kwargs, busca=True)
+
+    resultado = _extrai(config, busca=True)
+
+    assert resultado["data"] == DADOS
+    assert resultado["usage"]["input_tokens"] == 10
+    assert resultado["usage"]["cached_input_tokens"] == 6
+    assert resultado["usage"]["search_count"] == 1
+    assert len(servidor.pedidos) == 2
+    nome, valor = CABECALHOS[cabecalho]
+    for url, cabecalhos, corpo in servidor.pedidos:
+        assert url == f"{RECURSO}openai/responses?api-version={VERSAO}"
+        assert cabecalhos[nome] == valor
+        assert corpo["model"] == "meu-deployment"
+        assert corpo["tool_choice"] == "required"
+        assert "prompt_cache_key" not in corpo
+    assert [tool["name"] for tool in servidor.pedidos[0][2]["tools"]] == [
+        "tavily_search",
+        "Resposta",
+    ]
+
+
+def test_responses_api_pedida_na_chamada_direta_leva_o_deployment(servidor):
+    config = _config("azure_openai", "gpt-6-luna", _azure(servidor, CHAVE, use_responses_api=True))
+
+    assert _extrai(config)["data"] == DADOS
+
+    ((url, _, corpo),) = servidor.pedidos
+    assert url == f"{RECURSO}openai/responses?api-version={VERSAO}"
+    assert corpo["model"] == "meu-deployment"
+    assert corpo["text"]["format"]["type"] == "json_schema"
+
+
+def test_sem_azure_deployment_o_model_e_o_deployment(servidor):
+    """Sem ``azure_deployment``, o SDK usa o ``model`` como deployment, e nada muda."""
+    model_kwargs = _azure(servidor, CHAVE, use_responses_api=True)
+    del model_kwargs["azure_deployment"]
+    config = _config("azure_openai", "meu-deployment", model_kwargs)
+
+    _extrai(config)
+
+    ((_, _, corpo),) = servidor.pedidos
+    assert corpo["model"] == "meu-deployment"
+
+
+# =============================================================================
+# Endpoint v1 (provider="openai" com base_url do Azure)
+# =============================================================================
+
+
+@pytest.mark.parametrize("base_url", [V1, V1_FOUNDRY])
+@pytest.mark.parametrize("com_busca", [False, True])
+@pytest.mark.parametrize("responses", [False, True])
+def test_endpoint_v1_com_chave_vai_sem_versao_e_com_bearer(
+    servidor, request, base_url, com_busca, responses
+):
+    if com_busca:
+        request.getfixturevalue("busca")
+    model_kwargs = {
+        "base_url": base_url,
+        "use_responses_api": responses,
+        "http_client": servidor.cliente(),
+    }
+    config = _config("openai", "gpt-6-luna", model_kwargs, busca=com_busca, api_key="chave-azure")
+
+    resultado = _extrai(config, busca=com_busca)
+
+    assert resultado["data"] == DADOS
+    caminho = "responses" if responses else "chat/completions"
+    for url, cabecalhos, corpo in servidor.pedidos:
+        assert url == base_url + caminho
+        assert cabecalhos["authorization"] == "Bearer chave-azure"
+        assert corpo["model"] == "gpt-6-luna"
+        # A chave de roteamento do cache só vai a api.openai.com.
+        assert "prompt_cache_key" not in corpo
+
+
+def test_endpoint_v1_com_token_do_entra_id_em_api_key(servidor):
+    """O SDK da OpenAI aceita em ``api_key`` a função que devolve o token."""
+    model_kwargs = {
+        "base_url": V1,
+        "api_key": lambda: "token-do-entra",
+        "http_client": servidor.cliente(),
+    }
+    config = _config("openai", "gpt-6-luna", model_kwargs)
+
+    assert _extrai(config)["data"] == DADOS
+
+    ((_, cabecalhos, _),) = servidor.pedidos
+    assert cabecalhos["authorization"] == "Bearer token-do-entra"
+
+
+@pytest.mark.parametrize("com_busca", [False, True])
+def test_outro_modelo_do_foundry_vai_pela_chat_completions_com_o_deployment(
+    servidor, request, com_busca
+):
+    """DeepSeek, Grok, Llama e Mistral do Foundry: o ``model`` é o nome do deployment."""
+    if com_busca:
+        request.getfixturevalue("busca")
+    model_kwargs = {"base_url": V1_FOUNDRY, "http_client": servidor.cliente()}
+    config = _config("openai", "DeepSeek-V4", model_kwargs, busca=com_busca, api_key="chave")
+
+    resultado = _extrai(config, busca=com_busca)
+
+    assert resultado["data"] == DADOS
+    for url, _, corpo in servidor.pedidos:
+        assert url == V1_FOUNDRY + "chat/completions"
+        assert corpo["model"] == "DeepSeek-V4"
+    if com_busca:
+        assert resultado["usage"]["search_count"] == 1
+        assert all(corpo["tool_choice"] == "required" for _, _, corpo in servidor.pedidos)
+    else:
+        assert servidor.pedidos[0][2]["response_format"]["type"] == "json_schema"
+
+
+# =============================================================================
+# Outros modelos do Foundry pelo langchain-azure-ai (provider="azure_ai")
+# =============================================================================
+
+
+@pytest.mark.parametrize("com_busca", [False, True])
+def test_azure_ai_vai_ao_endpoint_v1_com_a_credencial(servidor, request, com_busca):
+    """O ``AzureAIOpenAIApiChatModel`` é um ``ChatOpenAI`` no endpoint v1 do Foundry.
+
+    O langchain-azure-ai não está nos extras: o teste roda onde ele está instalado.
+    """
+    pytest.importorskip("langchain_azure_ai")
+    if com_busca:
+        request.getfixturevalue("busca")
+    model_kwargs = {
+        "endpoint": V1_FOUNDRY.rstrip("/"),
+        "credential": "chave-azure",
+        "http_client": servidor.cliente(),
+    }
+    config = _config("azure_ai", "DeepSeek-V4", model_kwargs, busca=com_busca)
+
+    resultado = _extrai(config, busca=com_busca)
+
+    assert resultado["data"] == DADOS
+    for url, cabecalhos, corpo in servidor.pedidos:
+        assert url == V1_FOUNDRY + "chat/completions"
+        assert cabecalhos["authorization"] == "Bearer chave-azure"
+        assert corpo["model"] == "DeepSeek-V4"
+        assert "prompt_cache_key" not in corpo

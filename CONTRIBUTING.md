@@ -114,6 +114,47 @@ Limites conhecidos:
 - O Claude por outros providers usa outras integrações LangChain, que decidem sozinhas se forçam a ferramenta; a regra acima não se aplica a elas. O `bedrock_converse` (langchain-aws 1.10.3) tem a própria lista de modelos que recusam a ferramenta forçada, sem o Mythos 5.1 e 5.2, e a reconhece pelo trecho do ID (`us.anthropic.claude-opus-5-5-...`). O `ChatAnthropicVertex` (langchain-google-vertexai 3.3.0, provider `google_anthropic_vertex`) força a ferramenta em qualquer modelo. O `anthropic_bedrock` e o `bedrock_mantle_anthropic` derivam do `ChatAnthropic`, mas o dataframeit só aplica a saída nativa e a regra com `provider="anthropic"`.
 - O provider `azure_ai` do `init_chat_model` (langchain-azure-ai) vai pela API compatível com a da OpenAI do Foundry, e não pela Messages API; a classe do langchain-azure-ai para o Claude (`AzureAIAnthropicChatModel`) não tem provider no `init_chat_model`.
 
+### Azure (exceto o Claude)
+
+O Azure serve os modelos da OpenAI e os outros modelos do Microsoft Foundry por três caminhos, todos pelas integrações da OpenAI do LangChain: `provider="azure_openai"` (o `AzureChatOpenAI` do langchain-openai), `provider="openai"` com a `base_url` do endpoint v1 do recurso e `provider="azure_ai"` (o `AzureAIOpenAIApiChatModel` do langchain-azure-ai, um `ChatOpenAI` no mesmo endpoint v1). O `dataframeit` repassa o `model_kwargs` ao `init_chat_model`, e o código próprio da Azure é só `_with_azure_deployment_as_model`, em `llm.py`, e as entradas `azure_openai` e `azure_ai` de `_PROVIDER_OVERRIDES`, em `errors.py`. O Claude no Foundry vai pela Messages API e está na seção acima.
+
+Estado-alvo:
+
+- A chamada direta e o agente de busca funcionam nos três caminhos, com chave de API e com o token do Microsoft Entra ID, e leem a resposta estruturada e o uso (tokens, tokens lidos do cache, de raciocínio e buscas).
+- Na Responses API do Azure OpenAI, o `model` do corpo leva o nome do deployment, e o `model` da configuração continua com o ID do modelo, de que dependem o perfil e a escolha entre Chat Completions e Responses API no langchain-openai.
+- Nenhum pedido ao Azure leva o `prompt_cache_key` (ver os limites).
+- A mensagem de pacote ausente e a de autenticação nomeiam o pacote e a credencial de cada provider.
+- A assinatura da retomada não muda de um processo a outro com o token do Entra ID em `model_kwargs`.
+
+| Caminho | Configuração | Chamada direta | Agente de busca | Credencial |
+|---|---|---|---|---|
+| Azure OpenAI | `azure_openai`, `azure_endpoint`, `azure_deployment`, `api_version` | Chat Completions em `/openai/deployments/<deployment>/chat/completions?api-version=...`, com `response_format` `json_schema` | Chat Completions, ou Responses API (`/openai/responses?api-version=...`) quando o langchain-openai a escolhe (GPT-6 com ferramentas, desde a 1.8) ou com `use_responses_api=True`; ferramenta da resposta forçada (`ToolStrategy`, `tool_choice` `required`) | Chave em `api-key`; `azure_ad_token_provider` em `Authorization: Bearer` |
+| Azure OpenAI, Responses API pedida | O mesmo, com `use_responses_api=True` | Responses API, com `text.format` `json_schema` e o deployment no `model` | Responses API, com o deployment no `model` | Como acima |
+| Endpoint v1 | `openai`, `base_url` `https://<recurso>.openai.azure.com/openai/v1/` ou `https://<recurso>.services.ai.azure.com/openai/v1/`, `model` = deployment | Chat Completions ou Responses API em `<base_url>chat/completions` ou `<base_url>responses`, sem `api-version` | O mesmo, com a ferramenta da resposta forçada | Chave ou função do token em `api_key`, em `Authorization: Bearer` |
+| Outros modelos do Foundry (DeepSeek, Grok, Llama, Mistral) | Endpoint v1 com `provider="openai"`, ou `azure_ai` com `endpoint` e `credential` | Chat Completions, com `response_format` `json_schema` | Chat Completions, com a ferramenta da resposta forçada | `Authorization: Bearer` |
+
+Definição de pronto:
+
+- [x] A chamada direta com `azure_openai`, com chave e com o token do Entra ID, sai para o deployment com o cabeçalho de cada credencial e o `json_schema`, e a resposta e o uso são lidos.
+- [x] O agente de busca com `azure_openai` pela Responses API leva o deployment no `model`, e a resposta do `ToolStrategy`, o uso e o `search_count` são lidos; a chamada direta com `use_responses_api=True` também leva o deployment.
+- [x] O endpoint v1 com `provider="openai"`, nos dois hosts, com chave e com a função do token em `api_key`, funciona na chamada direta e no agente, pela Chat Completions e pela Responses API.
+- [x] O modelo do Foundry fora da OpenAI, com o nome do deployment, funciona na chamada direta e no agente pela Chat Completions.
+- [x] O `azure_ai` com `endpoint` e chave funciona na chamada direta e no agente (teste com `pytest.importorskip`, que roda onde o langchain-azure-ai está instalado: `uv run --no-sync --with langchain-azure-ai pytest tests/test_azure.py`).
+- [x] Nenhum pedido ao Azure leva `prompt_cache_key`.
+- [x] A mensagem do `azure_ai` sem credencial pede o `endpoint` e a `credential`, e a de pacote ausente nomeia o `langchain-azure-ai`.
+- [x] A assinatura da retomada é a mesma em dois processos com o token do Entra ID em `model_kwargs`, no `azure_openai` e no endpoint v1.
+- [x] Os testes de `tests/test_azure.py` montam os pedidos do SDK da OpenAI sem rede, com o transporte do `http_client` interceptado, e passam no piso do langchain-openai (1.5).
+
+Limites conhecidos:
+
+- Nenhuma chamada real confirmou o Azure. O que os testes não cobrem vem da documentação da Microsoft: na Responses API, o `model` é o nome do deployment; o endpoint v1 dispensa o `api-version` e aceita a chave em `Authorization: Bearer`, como o cliente `OpenAI` a manda; e o token do Entra ID vai no `api_key` do cliente `OpenAI`.
+- O `prompt_cache_key` não vai ao Azure. A Microsoft o documenta para os modelos anteriores ao GPT-5.6 e não diz se os posteriores, como o GPT-6, o aceitam; o Azure responde 400 a parâmetros de cache que o modelo não aceita, como o `prompt_cache_breakpoint` antes do GPT-5.6. O cache de prefixo do Azure é automático, e os tokens lidos dele contam em `cached_input_tokens`. Quem quiser a chave a passa em `model_kwargs={"model_kwargs": {"prompt_cache_key": "..."}}`.
+- O `azure_openai` com `api_version="v1"` não chega ao endpoint v1: o `AzureOpenAI` do SDK monta `/openai/deployments/<model>/...?api-version=v1`. A v1 vai pelo `provider="openai"` com a `base_url`.
+- A escolha entre Chat Completions e Responses API é do langchain-openai, pelo nome do modelo e pelos parâmetros (`use_responses_api`, `reasoning`, `include` e outros). Com o endpoint v1, o modelo fora da OpenAI que não aceita a Responses API responde 400 "Model not supported" quando a integração a escolhe; `use_responses_api=False` força a Chat Completions.
+- Não há confirmação de que cada modelo do Foundry fora da OpenAI aceita o `response_format` `json_schema` da chamada direta e a ferramenta forçada (`tool_choice` `required`) do agente. O modelo que os recusa falha com erro 400 em toda linha.
+- O langchain-azure-ai não está nos extras, e o teste do `azure_ai` é pulado no CI. O caminho com `project_endpoint` (que precisa do `azure-ai-projects`) ou com `api_version`, em que a integração monta os próprios clientes e liga a Responses API por padrão, não tem teste.
+- A mensagem de autenticação do `azure_openai` é a de chave de API (`AZURE_OPENAI_API_KEY`), também para quem usa o Entra ID. O endpoint ausente sai como erro genérico, com o texto do langchain-openai ("Must provide one of the `base_url` or `azure_endpoint` arguments").
+
 ## Exemplos
 
 Os notebooks de `example/` são versionados sem saídas. O teste `tests/test_exemplos.py` confere que eles usam só parâmetros que existem em `dataframeit()`. O `ruff check` confere os exemplos só com as regras de correção, listadas em `example/ruff.toml`, sem as de estilo de biblioteca, como docstring e anotação de tipo.
