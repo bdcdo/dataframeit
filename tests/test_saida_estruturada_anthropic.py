@@ -127,16 +127,6 @@ def test_esquema_fora_da_saida_nativa_usa_a_ferramenta(monkeypatch):
     assert payload["tool_choice"] == {"type": "tool", "name": "ComDict"}
 
 
-def test_esquema_fora_da_saida_nativa_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch):
-    """O tool_choice fica livre; a falta da ferramenta vira correção."""
-    payload = _corpo_enviado(
-        monkeypatch, build_structured_llm(ComDict, _config("claude-opus-5-5")), "oi"
-    )
-
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
-
-
 def test_agente_com_esquema_fora_da_saida_nativa_usa_a_ferramenta(monkeypatch, busca):
     agente = build_search_agent(ComDict, _config_de_busca("claude-sonnet-5")).agent
     payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
@@ -418,20 +408,6 @@ def test_agente_nao_forca_ferramenta_no_modelo_que_recusa(monkeypatch, busca):
     assert '"contagem"' in payload["system"]
 
 
-def test_agente_nao_forca_ferramenta_com_thinking_ligado(monkeypatch, busca):
-    """Com thinking, a resposta forçada sairia sem raciocínio, e o manual (enabled) daria 400."""
-    config = _config(
-        "claude-sonnet-5",
-        model_kwargs={"thinking": {"type": "adaptive"}},
-        search_config=SearchConfig(enabled=True),
-    )
-    agente = build_search_agent(ComDict, config).agent
-    payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})
-
-    assert "tool_choice" not in payload
-    assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
-
-
 _PENSAMENTO = {"type": "thinking", "thinking": "", "signature": "s"}
 
 
@@ -687,6 +663,9 @@ def test_agente_nao_forca_ferramenta_que_a_api_recusa(monkeypatch, busca, model,
 
     _confere_corpo(model, payload)
     assert _forcada(payload) is forces_tool_choice(config)
+    if not _forcada(payload):
+        # Sem a ferramenta da resposta, o agente só busca.
+        assert [tool["name"] for tool in payload["tools"]] == ["tavily_search"]
 
 
 @pytest.mark.parametrize(

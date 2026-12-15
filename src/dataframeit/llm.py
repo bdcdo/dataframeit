@@ -343,9 +343,7 @@ def _unforced_tool_output(
     from langchain_core.runnables import RunnableMap, RunnablePassthrough  # noqa: PLC0415
 
     parser = PydanticToolsParser(tools=[pydantic_model], first_tool_only=True)
-    parse = RunnablePassthrough.assign(
-        parsed=itemgetter("raw") | parser, parsing_error=lambda _: None
-    ).with_fallbacks(
+    parse = RunnablePassthrough.assign(parsed=itemgetter("raw") | parser).with_fallbacks(
         [RunnablePassthrough.assign(parsed=lambda _: None)], exception_key="parsing_error"
     )
     return RunnableMap(raw=llm.bind_tools([pydantic_model])) | parse
@@ -361,7 +359,6 @@ _ANTHROPIC_NO_FORCED_TOOL = (
     "claude-opus-5-5",
     "claude-sonnet-5-5",
 )
-_THINKING_ON = frozenset({"enabled", "adaptive"})
 
 
 def forces_tool_choice(config: LLMConfig) -> bool:
@@ -416,7 +413,7 @@ def _requests_thinking(llm: BaseChatModel) -> bool:
     """
     thinking = getattr(llm, "thinking", None)
     if thinking is not None:
-        return thinking.get("type") in _THINKING_ON
+        return thinking.get("type") in {"enabled", "adaptive"}
     levels = (getattr(llm, "profile", None) or {}).get("reasoning_effort_levels") or ()
     return bool(getattr(llm, "reasoning_effort", None)) and "xhigh" in levels
 
