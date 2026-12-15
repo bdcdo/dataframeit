@@ -91,7 +91,7 @@ Estado-alvo:
 Definição de pronto:
 
 - [x] Nenhum corpo de chamada com `provider="anthropic"` leva `tool_choice` `any` ou `tool`, em nenhum modelo nem configuração de thinking ou esforço, na chamada direta e no agente.
-- [x] A chamada direta e a chamada final do agente levam a mensagem de sistema que nomeia a ferramenta da resposta, uma vez por tentativa.
+- [x] A chamada direta e a chamada final do agente levam a mensagem de sistema que nomeia a ferramenta da resposta, uma vez por tentativa, salvo com `system` em `model_kwargs` (ver os limites).
 - [x] O pedido pelo `AnthropicFoundry`, com o token do Entra ID, sai para o endpoint `/anthropic/v1/messages` do recurso com a saída nativa ou a ferramenta sem forçar, e a resposta é lida (teste sem rede, com o transporte do cliente interceptado).
 - [x] A chamada direta e o agente decidem pela mesma função, `forces_tool_choice`.
 - [x] A resposta que vem sem a ferramenta volta ao modelo com o texto dela e o pedido de correção, nos dois caminhos, e conta no teto de `max_retries`.
@@ -101,7 +101,8 @@ Limites conhecidos:
 
 - Sem `tool_choice`, nada garante que o modelo chame a ferramenta. A resposta em texto custa uma rodada de correção (a entrada de novo e a saída) e, no limite de `max_retries`, a linha. Nenhuma chamada real mediu a taxa de respostas sem a ferramenta.
 - Os modelos que pensam por padrão (Sonnet 5, Opus 5, Haiku 5.5) raciocinam antes de chamar a ferramenta, e os tokens do raciocínio entram na saída cobrada da linha.
-- No agente de busca, o schema fora da saída nativa paga uma chamada a mais por linha, a final, com o histórico das buscas na entrada e sem cache, porque o conjunto de ferramentas muda.
+- No agente de busca, o schema fora da saída nativa paga uma chamada a mais por linha, a final. O prefixo dela (a ferramenta do esquema, a mensagem de sistema e a parte fixa do template) vem do cache entre as linhas, mas o histórico das buscas entra como entrada nova, porque a chamada final leva outro conjunto de ferramentas que as do agente.
+- Um `system` em `model_kwargs` vai no corpo no lugar da mensagem de sistema que nomeia a ferramenta: o langchain-anthropic monta o corpo com os `model_kwargs` por cima. A resposta continua pela ferramenta sem forçar, sem a instrução.
 - O schema fora da saída nativa também não tem `strict: true` na ferramenta, que segue os mesmos limites de JSON Schema: o formato só é garantido pela validação do Pydantic e pelo pedido de correção.
 - No Foundry, o caminho com o `AnthropicFoundry` foi conferido só sem rede, com o corpo e os cabeçalhos do SDK. Nenhuma chamada real confirmou o Foundry: que ele aceita a saída nativa vem da documentação da Microsoft, e que ele recusa a chave em `Authorization: Bearer` (o `ChatAnthropic` com `base_url` e `api_key`) vem do SDK da Anthropic, que a manda em `x-api-key` para o Foundry.
 - O Claude por outros providers usa outras integrações LangChain, que decidem sozinhas se forçam a ferramenta; a regra acima não se aplica a elas. O `bedrock_converse` (langchain-aws 1.10.3) tem a própria lista de modelos que recusam a ferramenta forçada, sem o Mythos 5.1 e 5.2, e a reconhece pelo trecho do ID (`us.anthropic.claude-opus-5-5-...`). O `ChatAnthropicVertex` (langchain-google-vertexai 3.3.0, provider `google_anthropic_vertex`) força a ferramenta em qualquer modelo. O `anthropic_bedrock` e o `bedrock_mantle_anthropic` derivam do `ChatAnthropic`, mas o dataframeit só aplica a saída nativa e a regra com `provider="anthropic"`.
