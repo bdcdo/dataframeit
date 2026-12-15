@@ -28,5 +28,6 @@ def sem_ambiente_do_azure(monkeypatch: pytest.MonkeyPatch) -> None:
         "OPENAI_API_VERSION",
         "OPENAI_API_KEY",
         "OPENAI_BASE_URL",
+        "OPENAI_API_BASE",
     ):
         monkeypatch.delenv(nome, raising=False)

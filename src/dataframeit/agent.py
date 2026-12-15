@@ -589,7 +589,7 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
         Dicionário com 'data' (dados extraídos), 'usage' (metadata incluindo
         search_credits e search_count) e 'trace' (se save_trace habilitado).
     """
-    with building("do agente de busca", config.provider):
+    with building("do agente de busca"):
         if search_agent is not None:
             built = search_agent()
         else:

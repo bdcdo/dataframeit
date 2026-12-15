@@ -64,11 +64,13 @@ from .conditional import (
 )
 from .errors import (
     ProviderAbortError,
+    ProviderBuildError,
     ProviderUsageLimitError,
     dump_response,
     get_friendly_error_message,
     is_rate_limit_error,
     is_recoverable_error,
+    shown_error_text,
     validate_provider_dependencies,
     validate_search_dependencies,
 )
@@ -4269,11 +4271,12 @@ def _error_text(error: BaseException) -> str:
     """Tipo e texto da exceção, mesmo quando o `__str__` dela levanta.
 
     O repr padrão de uma exceção vem de `args` e não passa pelo `__str__`; se
-    também ele levantar, fica só o tipo.
+    também ele levantar, fica só o tipo. Do ValidationError, sem os valores
+    recebidos (`shown_error_text`).
     """
     name = type(error).__name__
     try:
-        text = str(error)
+        text = shown_error_text(error)
     except Exception:  # noqa: BLE001 (o texto de exceção alheia pode levantar qualquer coisa)
         try:
             text = repr(error)
@@ -4282,11 +4285,13 @@ def _error_text(error: BaseException) -> str:
     return f"{name}: {text}"
 
 
-def _abort_reason(error: ProviderAbortError) -> str:
-    """Motivo da interrupção para o aviso; na cota esgotada, com o que a resolve.
+def _abort_reason(error: ProviderAbortError, provider: str) -> str:
+    """Motivo da interrupção para o aviso, com o que a resolve.
 
-    O que vale só para uma origem da cota, como a dica da busca web, vem na
-    mensagem do próprio erro.
+    Na cota esgotada, a orientação da retomada; o que vale só para uma origem
+    da cota, como a dica da busca web, vem na mensagem do próprio erro. Na
+    falha de montagem, a falha original e a caixa que diz o que passar ou
+    conferir, que fica de fora se o texto dela não pode ser montado.
     """
     reason = _error_text(error)
     if isinstance(error, ProviderUsageLimitError):
@@ -4294,6 +4299,13 @@ def _abort_reason(error: ProviderAbortError) -> str:
             f"{reason.rstrip('.')}. Repetir a linha não resolve: retome quando a cota "
             "voltar, com crédito, mudança de plano ou renovação do período na conta do serviço"
         )
+    elif isinstance(error, ProviderBuildError):
+        # `building` só converte Exception, e sempre a guarda em __cause__.
+        cause = cast("Exception", error.__cause__)
+        reason = f"{reason}. {_error_text(cause)}"
+        # A caixa lê o texto da exceção alheia, que pode levantar qualquer coisa.
+        with suppress(Exception):
+            reason += f"\n{get_friendly_error_message(cause, provider)}"
     return reason
 
 
@@ -4486,7 +4498,7 @@ def _process_rows(  # noqa: C901, PLR0913, PLR0915 (estado da execução repassa
                 )
                 success = True
             except ProviderAbortError as e:
-                token_stats["abort"] = _abort_reason(e)
+                token_stats["abort"] = _abort_reason(e, config.provider)
                 _add_failed_usage(token_stats, e)
                 mark_unreached(registered)
             except Exception as e:  # noqa: BLE001 (qualquer falha da linha vira status 'error')
@@ -4875,7 +4887,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
         nonlocal quota_abort
         with lock:
             quota = isinstance(error, ProviderUsageLimitError)
-            reason = _abort_reason(error)
+            reason = _abort_reason(error, config.provider)
             if "abort" not in token_stats:
                 token_stats["abort"] = reason
                 quota_abort = quota

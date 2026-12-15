@@ -7,7 +7,7 @@ import json
 import re
 import sys
 import threading
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from typing import TYPE_CHECKING, Any, Generic, Literal, NoReturn, TypedDict, TypeVar, cast
@@ -23,9 +23,7 @@ from .errors import (
     ProviderBuildError,
     ProviderRejectedOutputError,
     dump_response,
-    get_friendly_error_message,
     retry_with_backoff,
-    shown_error_text,
     validation_error_summary,
 )
 
@@ -44,10 +42,10 @@ class _BuildOnce(Generic[T]):
     """Constrói o valor na primeira chamada e o reusa nas seguintes.
 
     A construção acontece na primeira linha processada, e não na entrada do
-    backend. A falha também fica guardada, e as chamadas seguintes a levantam
-    sem construir de novo, porque a mesma configuração falharia igual; quem
-    chama a converte em ProviderBuildError (``building``), que para a execução.
-    O lock impede que threads do modo paralelo construam duas vezes.
+    backend. Quem chama converte a falha em ProviderBuildError (``building``),
+    que para a execução; a falha não fica guardada, e no modo paralelo só as
+    linhas já em andamento tentam construir de novo. O lock impede que threads
+    do modo paralelo construam duas vezes.
     """
 
     def __init__(self, build: Callable[[], T]) -> None:
@@ -55,45 +53,32 @@ class _BuildOnce(Generic[T]):
         self._lock = threading.Lock()
         self._built = False
         self._value: T | None = None
-        self._error: Exception | None = None
 
     def __call__(self) -> T:
         if not self._built:
             with self._lock:
-                if self._error is not None:
-                    raise self._error
                 if not self._built:
-                    try:
-                        self._value = self._build()
-                    except Exception as error:
-                        self._error = error
-                        raise
+                    self._value = self._build()
                     self._built = True
         # Depois de _built, _value guarda o valor construído, do tipo T.
         return cast("T", self._value)
 
 
 @contextmanager
-def building(what: str, provider: str) -> Generator[None, None, None]:
-    """Converte a falha ao montar ``what`` em ProviderBuildError.
+def building(what: str) -> Generator[None, None, None]:
+    """Converte a falha ao montar ``what`` em ProviderBuildError, com ela em ``__cause__``.
 
     A montagem acontece antes do laço de tentativas e depende só da
     configuração da execução, então falharia igual em toda linha, e a execução
-    para. A mensagem diz o que passar ou conferir (get_friendly_error_message);
-    se o texto da exceção não pode ser montado, ela traz só o tipo, e a execução
-    para do mesmo jeito. O ProviderAbortError levantado na montagem segue como
-    veio.
+    para; o aviso dela diz o que passar ou conferir (``core._abort_reason``).
+    O ProviderAbortError levantado na montagem segue como veio.
     """
     try:
         yield
     except ProviderAbortError:
         raise
     except Exception as error:
-        detail = type(error).__name__
-        # O texto de exceção alheia pode levantar qualquer coisa.
-        with suppress(Exception):
-            detail += f": {shown_error_text(error)}\n{get_friendly_error_message(error, provider)}"
-        msg = f"A montagem {what} falhou, e a mesma configuração falharia em toda linha. {detail}"
+        msg = f"A montagem {what} falhou, e a mesma configuração falharia em toda linha"
         raise ProviderBuildError(msg) from error
 
 
@@ -727,7 +712,7 @@ def call_langchain(
     Returns:
         Dicionário com 'data' (dados extraídos) e 'usage' (metadata de uso de tokens).
     """
-    with building("do modelo", config.provider):
+    with building("do modelo"):
         llm = chat_model(config)
         if structured_llm is not None:
             model = structured_llm()

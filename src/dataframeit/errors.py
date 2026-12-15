@@ -957,22 +957,16 @@ def _get_missing_search_api_key_message(provider: SearchProvider) -> str:
     )
 
 
-def _error_text(error: Exception) -> str:
-    """Texto da exceção que os padrões das caixas leem."""
-    if isinstance(error, ValidationError):
-        return validation_error_summary(error)
-    return str(error)
-
-
-def shown_error_text(error: Exception) -> str:
-    """Texto da exceção que o usuário vê, sem os valores recebidos pelo ``ValidationError``.
+def shown_error_text(error: BaseException, whole: str | None = None) -> str:
+    """Texto da exceção, sem os valores recebidos pelo ``ValidationError``.
 
     O ``ValidationError`` repete em ``input_value`` os parâmetros recebidos, e
-    no que vem ao criar o modelo LangChain eles incluem o ``api_key``. O erro do
-    validador do modelo inteiro sai com o nome do modelo validado.
+    no que vem ao criar o modelo LangChain eles incluem o ``api_key``. Dele
+    sai o caminho e a regra de cada erro; `whole` nomeia o erro do validador
+    do modelo inteiro, e sem ele vale o nome do modelo validado.
     """
     if isinstance(error, ValidationError):
-        return validation_error_summary(error, whole=error.title)
+        return validation_error_summary(error, whole=whole or error.title)
     return str(error)
 
 
@@ -1052,7 +1046,8 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     error_str = (
         ""  # pragma: no mutate
         if isinstance(error, ProviderError)
-        else f"{type(error).__name__}: {_error_text(error)}".lower()
+        # O rótulo fixo, e não o nome do modelo validado, no erro sem caminho.
+        else f"{type(error).__name__}: {shown_error_text(error, '(resposta inteira)')}".lower()
     )
     status = _http_error_status(error)
     # O erro da ferramenta de busca diz o serviço pela classe, e os demais, pelo
