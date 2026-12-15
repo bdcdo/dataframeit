@@ -737,6 +737,14 @@ def test_deployment_com_nome_que_nao_e_o_id_nao_forca_ferramenta(monkeypatch, mo
     assert [tool["name"] for tool in payload["tools"]] == ["ComDict"]
 
 
+def test_perfil_passado_pelo_usuario_nao_identifica_o_modelo():
+    """Vale o perfil que a integração tem para o nome, e não o passado em model_kwargs."""
+    perfil = {"max_output_tokens": 128000}
+
+    assert forces_tool_choice(_config("meu-opus", model_kwargs={"profile": perfil})) is False
+    assert forces_tool_choice(_config("claude-sonnet-5", model_kwargs={"profile": perfil})) is True
+
+
 def test_agente_com_deployment_de_nome_proprio_nao_forca_ferramenta(monkeypatch, busca):
     agente = build_search_agent(ComDict, _config_de_busca("meu-opus")).agent
     payload = _corpo_enviado(monkeypatch, agente, {"messages": [("human", "oi")]})

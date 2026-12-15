@@ -236,7 +236,7 @@ Com chave de API, troque `azure_ad_token_provider` por `api_key` (ou exporte `AN
 - `resource` monta o endpoint `https://<seu-recurso>.services.ai.azure.com/anthropic/`; para outro endpoint, passe `base_url` no lugar dele.
 - Passe `timeout` ao cliente. Sem ele, o SDK recusa a chamada sem streaming quando o `max_tokens` do modelo é alto, com o erro "Streaming is required for operations that may take longer than 10 minutes".
 - Use o cliente, e não `base_url` com `api_key` direto em `model_kwargs`: só o `AnthropicFoundry` manda a chave no cabeçalho `x-api-key`, com que o Foundry a autentica; o `ChatAnthropic` a mandaria como `Authorization: Bearer`.
-- Dê ao deployment o ID do modelo, que é o nome que o portal sugere. Com outro nome, o langchain-anthropic não reconhece o modelo: o `max_tokens` padrão cai para 4096 (passe `max_tokens` em `model_kwargs`), o `reasoning_effort` não liga o thinking e, quando o schema não cabe na saída nativa, a ferramenta da resposta vai sem ser forçada, porque o dataframeit não sabe se o modelo a aceita.
+- Dê ao deployment o ID do modelo, que é o nome que o portal sugere. Com outro nome, inclusive um derivado do ID que o langchain-anthropic não lista (como uma variante com sufixo `-fast`), a integração não reconhece o modelo: o `max_tokens` padrão cai para 4096 (passe `max_tokens` em `model_kwargs`), o `reasoning_effort` não liga o thinking e, quando o schema não cabe na saída nativa, a ferramenta da resposta vai sem ser forçada, porque o dataframeit não sabe se o modelo a aceita.
 
 A saída estruturada segue as regras da seção acima: o Foundry aceita a saída nativa (`output_config.format`) do Claude.
 
@@ -311,7 +311,7 @@ resultado = dataframeit(
 
 ## Servidor no Brasil (São Paulo)
 
-Os providers acima usam endpoints públicos globais. Para servir do Brasil, por latência, residência de dados ou exigência regulatória, use um dos três caminhos abaixo. O Claude no Azure está em [Claude no Microsoft Foundry](#claude-no-microsoft-foundry-azure). Em todos eles, o `dataframeit` repassa o que vier em `model_kwargs` direto para o LangChain.
+Os providers acima usam endpoints públicos globais. Para servir do Brasil, por latência, residência de dados ou exigência regulatória, use um dos três caminhos abaixo. Em todos eles, o `dataframeit` repassa o que vier em `model_kwargs` direto para o LangChain. O Claude no Azure está em [Claude no Microsoft Foundry](#claude-no-microsoft-foundry-azure).
 
 ### Vertex AI (Gemini em `southamerica-east1`)
 
