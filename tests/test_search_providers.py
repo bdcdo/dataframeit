@@ -495,7 +495,7 @@ def test_call_agent_uses_provider_factory(monkeypatch):
         assert len(captured_tools) == 1
 
 
-def test_call_agent_sem_resposta_estruturada_conta_uso_na_falha():
+def test_call_agent_sem_resposta_estruturada_conta_uso_na_falha(registro_da_falha):
     """A resposta sem dados ainda consumiu tokens e créditos da busca."""
 
     class AgenteSemResposta:
@@ -541,13 +541,14 @@ def test_call_agent_sem_resposta_estruturada_conta_uso_na_falha():
     ):
         call_agent("texto", SampleModel, "Responda {texto}", config)
 
-    assert erro.value.row_usage["input_tokens"] == 12  # ty: ignore[unresolved-attribute]
-    assert erro.value.row_usage["search_count"] == 1  # ty: ignore[unresolved-attribute]
-    assert erro.value.row_usage["search_credits"] == 1  # ty: ignore[unresolved-attribute]
+    uso = registro_da_falha(erro.value).usage
+    assert uso["input_tokens"] == 12
+    assert uso["search_count"] == 1
+    assert uso["search_credits"] == 1
 
 
 @pytest.mark.parametrize("busca_concluida", [False, True])
-def test_call_agent_preserva_uso_quando_invoke_levanta(busca_concluida):
+def test_call_agent_preserva_uso_quando_invoke_levanta(busca_concluida, registro_da_falha):
     """O agente pode levantar depois de concluir chamadas já cobradas."""
 
     class AgenteQueFalha:
@@ -606,8 +607,9 @@ def test_call_agent_preserva_uso_quando_invoke_levanta(busca_concluida):
     ):
         call_agent("texto", SampleModel, "Responda {texto}", config)
 
-    assert erro.value.row_usage["total_tokens"] == 11  # ty: ignore[unresolved-attribute]
-    assert erro.value.row_usage.get("search_credits", 0) == int(busca_concluida)  # ty: ignore[unresolved-attribute]
+    uso = registro_da_falha(erro.value).usage
+    assert uso["total_tokens"] == 11
+    assert uso.get("search_credits", 0) == int(busca_concluida)
 
 
 def test_call_agent_conta_so_chamadas_da_ferramenta_de_busca(monkeypatch):

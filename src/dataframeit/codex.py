@@ -826,7 +826,6 @@ class CodexBackend:
         usage_total: Usage = {}
 
         def _on_failure(error: Exception, attempts: int) -> None:
-            error.row_usage = usage_total  # ty: ignore[unresolved-attribute]
             _set_failed_usage(error, usage_total, attempts=attempts)
 
         return retry_with_backoff(

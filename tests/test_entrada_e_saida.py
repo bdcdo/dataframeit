@@ -933,6 +933,42 @@ def test_uso_de_falhas_paralelas_com_a_mesma_excecao_fica_na_linha_certa(caplog)
     assert "Total de tokens: 30\n" in caplog.text
 
 
+@pytest.mark.parametrize("paralelo", [1, 2])
+def test_excecao_reutilizada_por_campo_soma_o_uso_uma_vez(caplog, paralelo):
+    """A linha b recebe a mesma exceção da linha a, sem nova chamada cobrada."""
+    erro = RuntimeError("provider falhou")
+
+    def falhar(texto, *_args, **_kwargs):
+        if texto == "a":
+            _set_failed_usage(erro, {"input_tokens": 10, "total_tokens": 10}, attempts=1)
+        raise erro
+
+    with (
+        patch("dataframeit.agent.call_agent", side_effect=falhar),
+        patch("dataframeit.core.validate_provider_dependencies"),
+        patch("dataframeit.core.validate_search_dependencies"),
+        caplog.at_level(logging.INFO, logger="dataframeit.stats"),
+        pytest.warns(UserWarning, match="Falha ao processar linha"),
+    ):
+        resultado = dataframeit(
+            pd.DataFrame({"texto": ["a", "b"]}),
+            questions=Modelo,
+            prompt="{texto}",
+            use_search=True,
+            search_per_field=True,
+            max_retries=1,
+            parallel_requests=paralelo,
+            # Abaixo do limite do Tavily com dois workers; a linha que falha não espera.
+            rate_limit_delay=2,
+        )
+
+    assert resultado["_error_details"].tolist() == [
+        "[Falhou após 1 tentativa(s)] RuntimeError: provider falhou",
+        "[Falhou sem nova tentativa] RuntimeError: provider falhou",
+    ]
+    assert "Total de tokens: 10\n" in caplog.text
+
+
 class ModeloQueValidaODefault(BaseModel):
     model_config = ConfigDict(validate_default=True)
 

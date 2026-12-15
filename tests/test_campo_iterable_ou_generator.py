@@ -6,6 +6,7 @@ falha vem do modelo e se repete, e por isso não ganha nova tentativa nem
 segue para a linha seguinte.
 """
 
+import logging
 from collections.abc import Generator, Iterable
 from types import SimpleNamespace
 from typing import Optional
@@ -130,14 +131,38 @@ def test_campo_opcional_grava_as_respostas_none_e_interrompe_na_primeira_que_nao
     assert saida["campo"].isna().all()
 
 
-def test_uso_da_resposta_que_interrompe_vai_na_excecao():
+@pytest.mark.parametrize("paralelo", [1, 2])
+def test_uso_da_resposta_que_interrompe_entra_no_resumo(paralelo, caplog):
+    uso = {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
+    with (
+        patch(
+            "dataframeit.core.call_langchain",
+            return_value={"data": {"campo": iter("x")}, "usage": uso},
+        ),
+        patch("dataframeit.core.validate_provider_dependencies"),
+        caplog.at_level(logging.INFO, logger="dataframeit.stats"),
+        pytest.warns(UserWarning, match="Execução interrompida.*trouxe um iterador"),
+    ):
+        saida = dataframeit(
+            pd.DataFrame({"texto": ["a"]}),
+            questions=CampoIterable,
+            prompt="{texto}",
+            provider="openai",
+            parallel_requests=paralelo,
+        )
+
+    assert saida["_dataframeit_status"].isna().all()
+    assert "Total de tokens: 10\n" in caplog.text
+
+
+def test_uso_da_resposta_que_interrompe_vai_no_registro_da_falha(registro_da_falha):
     uso = {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
     backend = ProviderBackend("falso", lambda texto: {"data": {"campo": iter("x")}, "usage": uso})
 
     with pytest.raises(ProviderAbortError, match="trouxe um iterador") as erro:
         _invoke_row(backend, "a", pd.Series({"texto": "a"}), None, ["campo", "ausente"])
 
-    assert erro.value.row_usage == uso  # ty: ignore[unresolved-attribute]
+    assert registro_da_falha(erro.value).usage == uso
     assert str(erro.value) == (
         "A resposta trouxe um iterador no lugar dos itens em ['campo']. O pydantic valida "
         "e serializa a anotação Iterable ou Generator como iterador, e a célula guardaria "
