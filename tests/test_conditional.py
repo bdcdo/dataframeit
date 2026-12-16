@@ -10,6 +10,7 @@ import subprocess
 import sys
 import typing
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from enum import Enum
 from typing import Annotated, Any, Literal, Optional, Union
@@ -822,31 +823,19 @@ def test_ordem_de_execucao_nao_depende_do_hash_seed():
         "    zeta: str\n    alfa: str\n    meio: str\n    beta: str\n"
         "print(get_field_execution_order(M, {})[0])\n"
     )
-    processos = [
-        subprocess.Popen(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
+
+    def rodar(semente):
+        return subprocess.run(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
             [sys.executable, "-c", codigo],
             env={**os.environ, "PYTHONHASHSEED": semente},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
-        )
-        for semente in ("0", "1", "2", "3")
-    ]
-    saidas = set()
-    try:
-        for processo in processos:
-            stdout, stderr = processo.communicate(timeout=60)
-            assert processo.returncode == 0, stderr
-            saidas.add(stdout.strip())
-    finally:
-        for processo in processos:
-            if processo.poll() is None:
-                processo.kill()
-                processo.wait(timeout=10)
-            if processo.stdout is not None:
-                processo.stdout.close()
-            if processo.stderr is not None:
-                processo.stderr.close()
+            check=True,
+            timeout=60,
+        ).stdout.strip()
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        saidas = set(executor.map(rodar, ("0", "1", "2", "3")))
 
     assert saidas == {"['zeta', 'alfa', 'meio', 'beta']"}
 

@@ -753,11 +753,15 @@ def test_toml_string_volta_ao_mesmo_valor(value):
     assert tomllib.loads(f"k = {_toml_string(value)}")["k"] == value
 
 
-def _catalogo_falso(workspace: Path, _env: dict[str, str]) -> Path:
-    """Grava um catálogo vazio sem subir o binário `codex` nos testes com cliente mockado."""
-    path = workspace.parent / "model-catalog.json"
-    path.write_text('{"models": []}', encoding="utf-8")
-    return path
+def _sem_catalogo():
+    """Substitui `_write_model_catalog` nos testes de ciclo de vida com cliente mockado."""
+
+    def catalogo_falso(workspace: Path, _env: dict[str, str]) -> Path:
+        path = workspace.parent / "model-catalog.json"
+        path.write_text('{"models": []}', encoding="utf-8")
+        return path
+
+    return patch.object(codex_module, "_write_model_catalog", side_effect=catalogo_falso)
 
 
 class TestBackendLifecycle:
@@ -782,7 +786,7 @@ class TestBackendLifecycle:
                 "symlink_to",
                 side_effect=AssertionError("symlink não deve ser usado"),
             ) as symlink,
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client) as codex,
         ):
             with open_codex_backend(make_config(), SampleModel, "{texto}") as backend:
@@ -986,7 +990,7 @@ class TestBackendLifecycle:
         client = as_context_manager(MagicMock(spec=sdk.Codex), resolved_model=resolved)
         client.account.return_value = sdk_types.GetAccountResponse(requiresOpenaiAuth=False)
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             open_codex_backend(make_config(**config), SampleModel, "{texto}") as backend,
         ):
@@ -1020,7 +1024,7 @@ class TestBackendLifecycle:
         client._client.request.side_effect = RuntimeError("app-server recusou")
 
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             open_codex_backend(make_config(), SampleModel, "{texto}") as backend,
         ):
@@ -1062,7 +1066,7 @@ class TestBackendLifecycle:
 
         with (
             esperado as excinfo,
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             open_codex_backend(make_config(), SampleModel, "{texto}"),
         ):
@@ -1097,7 +1101,7 @@ class TestBackendLifecycle:
 
         with (
             pytest.raises(type(erro)) as excinfo,
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             open_codex_backend(make_config(), SampleModel, "{texto}"),
         ):
@@ -1158,7 +1162,7 @@ class TestBackendLifecycle:
         avisos = ("Anotações sem efeito", "sem model")
 
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             patch("dataframeit.core.validate_provider_dependencies"),
             pytest.warns(UserWarning, match="sem texto não vão ao LLM"),
@@ -1202,7 +1206,7 @@ class TestBackendLifecycle:
 
         monkeypatch.setenv("CODEX_HOME", str(homes[0]))
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", side_effect=clients) as codex,
             open_codex_backend(make_config(), SampleModel, "{texto}"),
         ):
@@ -1254,7 +1258,7 @@ class TestBackendLifecycle:
         )
 
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", side_effect=[codex_result]),
             pytest.raises(RuntimeError, match="failed"),
             open_codex_backend(make_config(), SampleModel, "{texto}"),
@@ -1277,7 +1281,7 @@ class TestBackendLifecycle:
         client.close.side_effect = RuntimeError("close failed")
 
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             pytest.raises(RuntimeError, match="close failed"),
             open_codex_backend(make_config(), SampleModel, "{texto}"),
@@ -1832,7 +1836,7 @@ class TestFalhasDoRuntime:
         client.account.return_value = sdk_types.GetAccountResponse(requiresOpenaiAuth=True)
 
         with (
-            patch.object(codex_module, "_write_model_catalog", side_effect=_catalogo_falso),
+            _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
             pytest.raises(ProviderConfigurationError) as exc_info,
             open_codex_backend(make_config(), SampleModel, "{texto}"),

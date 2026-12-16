@@ -53,7 +53,7 @@ _LOOP_DO_FILHO = textwrap.dedent(
         err = io.StringIO()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                exec(compile(codigo, "<teste>", "exec"), {})
+                exec(compile(codigo, "<teste>", "exec"), {"__name__": "__main__"})
             resposta = {"ok": True, "stdout": out.getvalue(), "stderr": err.getvalue()}
         except BaseException:
             resposta = {
@@ -77,18 +77,35 @@ class _ProcessosPorSemente:
     """
 
     def __init__(self, sementes):
-        self._processos = {
-            semente: subprocess.Popen(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
-                [sys.executable, "-X", "faulthandler", "-c", _LOOP_DO_FILHO],
-                env={**os.environ, "PYTHONHASHSEED": semente},
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-            )
-            for semente in sementes
-        }
+        self._processos = {semente: self._abrir(semente) for semente in sementes}
+
+    @staticmethod
+    def _abrir(semente):
+        return subprocess.Popen(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
+            [sys.executable, "-X", "faulthandler", "-c", _LOOP_DO_FILHO],
+            env={**os.environ, "PYTHONHASHSEED": semente},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _fechar_processo(proc):
+        if proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+        finally:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
 
     def rodar(self, codigo, sementes=("0", "1", "2")):
         pedido = json.dumps(codigo) + "\n"
@@ -98,28 +115,48 @@ class _ProcessosPorSemente:
             proc.stdin.write(pedido)
             proc.stdin.flush()
 
-        resultados = []
+        # Drena uma resposta de cada semente antes de levantar qualquer falha,
+        # para não deixar respostas não lidas no pipe para os testes seguintes.
+        linhas = {}
         for semente in sementes:
             proc = self._processos[semente]
             assert proc.stdout is not None
-            assert proc.stderr is not None
-            linha = proc.stdout.readline()
+            linhas[semente] = proc.stdout.readline()
+
+        resultados = []
+        falha = None
+        for semente in sementes:
+            proc = self._processos[semente]
+            linha = linhas[semente]
             if not linha:
+                assert proc.stderr is not None
                 stderr_proc = proc.stderr.read()
                 codigo_saida = proc.poll()
                 sys.stderr.write(
                     f"--- stderr do processo filho (semente {semente}, código {codigo_saida}) ---\n"
                     f"{stderr_proc}\n"
                 )
-                msg = f"processo filho (semente {semente}) encerrou sem responder: {stderr_proc[-1000:]}"
-                raise AssertionError(msg)
+                self._fechar_processo(proc)
+                self._processos[semente] = self._abrir(semente)
+                if falha is None:
+                    falha = (
+                        f"processo filho (semente {semente}) encerrou sem responder: "
+                        f"{stderr_proc[-1000:]}"
+                    )
+                continue
             resposta = json.loads(linha)
             sys.stderr.write(
                 f"--- stderr do processo filho (semente {semente}, ok={resposta['ok']}) ---\n"
                 f"{resposta['stderr']}\n"
             )
-            assert resposta["ok"], resposta["stderr"][-1000:]
+            if not resposta["ok"]:
+                if falha is None:
+                    falha = resposta["stderr"][-1000:]
+                continue
             resultados.append(json.loads(resposta["stdout"]))
+
+        if falha is not None:
+            raise AssertionError(falha)
         return resultados
 
     def fechar(self):
@@ -128,16 +165,7 @@ class _ProcessosPorSemente:
                 with contextlib.suppress(OSError):
                     proc.stdin.close()
         for proc in self._processos.values():
-            try:
-                proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=10)
-            finally:
-                if proc.stdout is not None:
-                    proc.stdout.close()
-                if proc.stderr is not None:
-                    proc.stderr.close()
+            self._fechar_processo(proc)
 
 
 @pytest.fixture(scope="module")

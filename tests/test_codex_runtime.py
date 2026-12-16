@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import functools
 import gc
 import json
 import os
@@ -223,8 +224,6 @@ def test_model_catalog_keeps_every_model_without_tool_fields(tmp_path):
     Sem conta, `codex debug models` devolve o catálogo embutido; a comparação
     com `--bundled` mostra que nenhum modelo some no caminho.
     """
-    from codex_cli_bin import bundled_codex_path  # noqa: PLC0415 (extra codex opcional)
-
     workspace = tmp_path / "workspace"
     home = tmp_path / "home"
     workspace.mkdir()
@@ -236,16 +235,7 @@ def test_model_catalog_keeps_every_model_without_tool_fields(tmp_path):
     }
 
     path = codex_provider._write_model_catalog(workspace, env)
-    bundled = subprocess.run(  # noqa: S603 (binário empacotado, argumentos fixos)
-        [os.fspath(bundled_codex_path()), "debug", "models", "--bundled"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env={**os.environ, **env},
-        check=True,
-        timeout=60,
-    )
-    bundled_models = json.loads(bundled.stdout)["models"]
+    bundled_models = _load_bundled_models()
     models = json.loads(path.read_text(encoding="utf-8"))["models"]
 
     assert path.parent == tmp_path
@@ -384,8 +374,9 @@ def _use_local_model_provider(  # noqa: PLR0913 (cada argumento troca uma parte 
     )
 
 
+@functools.cache
 def _load_bundled_models():
-    """Catálogo embutido no runtime fixado, lido uma vez na coleta do módulo."""
+    """Catálogo embutido no runtime fixado, carregado sob demanda uma vez por processo."""
     from codex_cli_bin import bundled_codex_path  # noqa: PLC0415 (extra codex opcional)
 
     with tempfile.TemporaryDirectory() as home:
@@ -401,24 +392,32 @@ def _load_bundled_models():
     return tuple(json.loads(listing.stdout)["models"])
 
 
-def _select_one_model_per_request_shape(models):
+def _bundled_slugs():
+    slugs = tuple(model["slug"] for model in _load_bundled_models())
+    assert slugs
+    return slugs
+
+
+def _one_model_per_request_shape():
     """Um modelo do catálogo embutido para cada forma de request.
 
     Com `use_responses_lite`, as ferramentas vão num item `additional_tools` do
     `input`; sem, na chave `tools` do topo.
     """
     one_per_shape = {}
-    for model in models:
+    for model in _load_bundled_models():
         one_per_shape.setdefault(bool(model.get("use_responses_lite")), model["slug"])
     # Sem modelo de uma das formas no catálogo embutido, ela fica sem medida.
     assert set(one_per_shape) == {True, False}
     return tuple(one_per_shape.values())
 
 
-_BUNDLED_MODELS = _load_bundled_models()
-_BUNDLED_SLUGS = tuple(model["slug"] for model in _BUNDLED_MODELS)
-assert _BUNDLED_SLUGS
-_ONE_MODEL_PER_REQUEST_SHAPE = _select_one_model_per_request_shape(_BUNDLED_MODELS)
+def pytest_generate_tests(metafunc):
+    """Parametriza os modelos sob demanda, sem subir o binário ao coletar outros testes."""
+    if "bundled_slug" in metafunc.fixturenames:
+        metafunc.parametrize("bundled_slug", _bundled_slugs())
+    if "shape_slug" in metafunc.fixturenames:
+        metafunc.parametrize("shape_slug", _one_model_per_request_shape())
 
 
 def _request_to_model(
@@ -469,8 +468,7 @@ def _assert_only_reviewed_tools(raw, slug):
     assert b"spawn_agent" not in raw, slug
 
 
-@pytest.mark.parametrize("slug", _BUNDLED_SLUGS)
-def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, slug):
+def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, bundled_slug):
     """O request de uma linha oferece ao modelo só as ferramentas revisadas.
 
     Vale para todo modelo do catálogo embutido, porque cada um traz os próprios
@@ -484,11 +482,12 @@ def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, slug
     o runtime põe as ferramentas, quando há, é o que prova
     `test_tool_lists_find_tool_offered_by_runtime`.
     """
-    _assert_only_reviewed_tools(_request_to_model(tmp_path, monkeypatch, slug), slug)
+    _assert_only_reviewed_tools(
+        _request_to_model(tmp_path, monkeypatch, bundled_slug), bundled_slug
+    )
 
 
-@pytest.mark.parametrize("slug", _ONE_MODEL_PER_REQUEST_SHAPE)
-def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, slug):
+def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, shape_slug):
     """Com uma ferramenta ligada, `_tool_lists` a acha no request.
 
     Sem este controle, a igualdade com o conjunto revisado, vazio, passaria
@@ -497,8 +496,8 @@ def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, slug):
     modelo de cada forma de request.
     """
     overrides = _without_override("features.view_image=false")
-    raw = _request_to_model(tmp_path, monkeypatch, slug, overrides=overrides)
-    assert "view_image" in _offered_tools(_tool_lists(json.loads(raw), [])), slug
+    raw = _request_to_model(tmp_path, monkeypatch, shape_slug, overrides=overrides)
+    assert "view_image" in _offered_tools(_tool_lists(json.loads(raw), [])), shape_slug
 
 
 def _repeated_messages(raw):
@@ -520,7 +519,9 @@ def test_request_to_model_sends_each_message_once(tmp_path, monkeypatch):
     O segundo request, com a flag ligada, confere que o override ainda faz
     diferença no runtime fixado.
     """
-    slug = next(model["slug"] for model in _BUNDLED_MODELS if model.get("use_responses_lite"))
+    slug = next(
+        model["slug"] for model in _load_bundled_models() if model.get("use_responses_lite")
+    )
 
     assert _repeated_messages(_request_to_model(tmp_path, monkeypatch, slug)) == 0
 
@@ -550,7 +551,9 @@ def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
     diferença no runtime fixado.
     """
     slug = next(
-        model["slug"] for model in _BUNDLED_MODELS if model.get("supports_reasoning_effort_updates")
+        model["slug"]
+        for model in _load_bundled_models()
+        if model.get("supports_reasoning_effort_updates")
     )
 
     raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
@@ -567,18 +570,17 @@ def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
     )
 
 
-@pytest.mark.parametrize("slug", _ONE_MODEL_PER_REQUEST_SHAPE)
 def test_request_ao_provider_openai_oferece_so_ferramentas_revisadas_e_nao_repete_mensagem(
-    tmp_path, monkeypatch, slug
+    tmp_path, monkeypatch, shape_slug
 ):
     """Pelo provider OpenAI embutido, o request também sai sem ferramenta nem repetição.
 
     É o provider dos turnos de verdade, enquanto a varredura do catálogo inteiro
     roda com o `mock`. Roda um modelo de cada forma de request.
     """
-    raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
-    _assert_only_reviewed_tools(raw, slug)
-    assert _repeated_messages(raw) == 0, slug
+    raw = _request_to_model(tmp_path, monkeypatch, shape_slug, openai=True)
+    _assert_only_reviewed_tools(raw, shape_slug)
+    assert _repeated_messages(raw) == 0, shape_slug
 
 
 def _pipes_fechados(processo):
@@ -1082,19 +1084,20 @@ def test_connection_failure_fails_turn_as_transient(tmp_path, monkeypatch):
         except Exception as err:  # noqa: BLE001 (o erro é conferido fora da thread)
             outcome["error"] = err
 
-    # Porta fechada sem listener: a conexão é recusada na hora em qualquer SO
-    # (no macOS, manter o socket `bind` aberto sem `listen` faz o kernel
-    # descartar o SYN até estourar o timeout da conexão).
+    # Reserva a porta durante a subida do backend e fecha logo antes do turno:
+    # sem listener, a conexão é recusada na hora em qualquer SO (no macOS,
+    # manter o socket `bind` aberto sem `listen` faz o kernel descartar o SYN
+    # até estourar o timeout da conexão).
     with socket.socket() as closed_port:
         closed_port.bind(("127.0.0.1", 0))
         port = closed_port.getsockname()[1]
-
-    config = _use_local_model_provider(monkeypatch, tmp_path, f"http://127.0.0.1:{port}/v1")
-    with codex_provider.open_codex_backend(config, _Answer, "Responda: {texto}") as backend:
-        worker = threading.Thread(target=invoke_row, args=(backend,), daemon=True)
-        worker.start()
-        worker.join(deadline)
-        assert not worker.is_alive(), f"o turno não terminou em {deadline}s"
+        config = _use_local_model_provider(monkeypatch, tmp_path, f"http://127.0.0.1:{port}/v1")
+        with codex_provider.open_codex_backend(config, _Answer, "Responda: {texto}") as backend:
+            closed_port.close()
+            worker = threading.Thread(target=invoke_row, args=(backend,), daemon=True)
+            worker.start()
+            worker.join(deadline)
+            assert not worker.is_alive(), f"o turno não terminou em {deadline}s"
 
     assert isinstance(outcome.get("error"), ProviderTransientError)
     assert str(outcome["error"]).startswith("Turno Codex falhou:")
