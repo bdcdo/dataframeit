@@ -168,17 +168,10 @@ def test_todo_provider_da_tabela_tem_teste_da_camada_do_sdk():
 
 
 @pytest.fixture
-def ambiente_do_google(monkeypatch):
+def ambiente_do_google(sem_ambiente_do_google):
     """Sem as variáveis do google-genai no ambiente, com o ADC devolvendo o projeto."""
     pytest.importorskip("langchain_google_genai")
-    for nome in (
-        "GOOGLE_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_LOCATION",
-        "GOOGLE_GENAI_USE_VERTEXAI",
-    ):
-        monkeypatch.delenv(nome, raising=False)
+    monkeypatch = sem_ambiente_do_google
     monkeypatch.setattr("google.auth.default", lambda **_: (_credenciais(), "projeto-do-adc"))
     return monkeypatch
 

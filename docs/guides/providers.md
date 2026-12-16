@@ -477,7 +477,7 @@ gcloud auth application-default login
 export GOOGLE_APPLICATION_CREDENTIALS=/caminho/service-account.json
 ```
 
-Sem `project`, vale o projeto das credenciais. Sem `location`, vale a `GOOGLE_CLOUD_LOCATION` do ambiente e, sem ela, a região `global`. A `GOOGLE_API_KEY` e a `GEMINI_API_KEY` do ambiente não mudam a autenticação. A chave do modo express do Vertex AI, passada em `api_key`, só vale sem essas duas variáveis e sem a `GOOGLE_CLOUD_LOCATION` no ambiente.
+Sem `project`, vale a `GOOGLE_CLOUD_PROJECT` do ambiente e, sem ela, o projeto das credenciais. Sem `location`, vale a `GOOGLE_CLOUD_LOCATION` do ambiente e, sem ela, a região `global`. A `GOOGLE_API_KEY` e a `GEMINI_API_KEY` do ambiente não mudam a autenticação. A chave do modo express do Vertex AI, passada em `api_key`, só vale sem `project` e `location` em `model_kwargs` e sem essas quatro variáveis no ambiente.
 
 ### AWS Bedrock (`sa-east-1`)
 

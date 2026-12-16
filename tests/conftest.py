@@ -139,7 +139,23 @@ def corpo_429_do_google() -> Callable[..., dict[str, Any]]:
 
 
 @pytest.fixture
-def erro_do_google(pedidos_http: SimpleNamespace) -> Callable[..., BaseException]:
+def sem_ambiente_do_google(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """Nada do ambiente decide a chave, o projeto, a região ou o backend do google-genai."""
+    for nome in (
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+    ):
+        monkeypatch.delenv(nome, raising=False)
+    return monkeypatch
+
+
+@pytest.fixture
+def erro_do_google(
+    pedidos_http: SimpleNamespace, sem_ambiente_do_google: pytest.MonkeyPatch
+) -> Callable[..., BaseException]:
     """A exceção que o ChatGoogleGenerativeAI levanta quando a API responde ``resposta``.
 
     ``resposta`` faz o papel de ``pedidos_http.falha``. No ``google_vertexai``,

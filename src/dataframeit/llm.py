@@ -1042,8 +1042,8 @@ _CORRECTION_REQUEST = (
 # "Política de tentativas"). O valor muda de sentido entre as integrações: nas
 # do SDK da OpenAI, da Anthropic, do Groq e do botocore, ele conta as novas
 # tentativas; no google-genai (o `google_genai` e o `google_vertexai`), no
-# Mistral e no tenacity do ChatAnthropicVertex, o total de chamadas, em que 0 no
-# ChatAnthropicVertex vale uma chamada e no google-genai volta ao padrão dele.
+# Mistral e no tenacity do ChatAnthropicVertex, o total de chamadas, em que 0
+# vale uma chamada no ChatAnthropicVertex e no google-genai.
 _SDK_SINGLE_ATTEMPT = {
     "openai": 0,
     "azure_openai": 0,

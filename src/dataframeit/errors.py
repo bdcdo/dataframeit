@@ -724,6 +724,9 @@ _PROVIDER_OVERRIDES = {
         **_VERTEX_BASE,
         "package": "langchain_google_genai",
         "install": "langchain-google-genai",
+        # Antes dela, o ChatGoogleGenerativeAI não tem `vertexai`, e o pedido
+        # iria à API do Gemini.
+        "min_version": "4.0",
         "name": "Google Vertex AI",
     },
     # O Claude no Vertex AI e no Bedrock: `requires` lista os módulos que o
@@ -975,6 +978,46 @@ def validate_provider_dependencies(provider: str | None) -> None:
                 raise ImportError(
                     _get_missing_package_message(package, install, name, alternative)
                 ) from err
+        _validate_min_version(provider_data)
+
+
+def _validate_min_version(provider_data: dict[str, Any]) -> None:
+    """Recusa o pacote instalado numa versão anterior ao `min_version` do provider."""
+    minimum = provider_data.get("min_version")
+    if minimum is None:
+        return
+    install = provider_data["install"]
+    installed = importlib.metadata.version(install)
+    if _version_numbers(installed) < _version_numbers(minimum):
+        raise ImportError(
+            _outdated_package_message(install, installed, minimum, provider_data["name"])
+        )
+
+
+def _version_numbers(version: str) -> tuple[int, ...]:
+    """Os três primeiros números da versão: '4.0.0rc1' dá (4, 0, 0)."""
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
+def _outdated_package_message(
+    install_name: str, installed: str, minimum: str, friendly_name: str
+) -> str:
+    """Caixa do pacote instalado numa versão anterior à que o provider exige."""
+    return _framed_box(
+        "BIBLIOTECA DESATUALIZADA",
+        [
+            f"{friendly_name} precisa do {install_name} {minimum} ou posterior,",
+            f"e a versão instalada é a {installed}.",
+            "",
+            "COMO RESOLVER:",
+            "",
+            "Execute o seguinte comando no terminal:",
+            "",
+            f'    pip install -U "{install_name}>={minimum}"',
+            "",
+            "Após instalar, execute seu código novamente.",
+        ],
+    )
 
 
 def validate_search_dependencies(search_provider: str = "tavily") -> None:
