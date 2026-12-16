@@ -1036,6 +1036,58 @@ _CORRECTION_REQUEST = (
 )
 
 
+# O `max_retries` que deixa o SDK de cada provider em uma chamada por tentativa
+# do dataframeit, que é a única camada de nova tentativa (CONTRIBUTING.md,
+# "Política de tentativas"). O valor muda de sentido entre as integrações: nas
+# do SDK da OpenAI, da Anthropic, do Groq e do botocore, ele conta as novas
+# tentativas; no google-genai, no Mistral e no tenacity do Vertex AI, o total de
+# chamadas, em que 0 no Vertex AI vale uma chamada e no google-genai volta ao
+# padrão dele.
+_SDK_SINGLE_ATTEMPT = {
+    "openai": 0,
+    "azure_openai": 0,
+    "azure_ai": 0,
+    "anthropic": 0,
+    "anthropic_bedrock": 0,
+    "bedrock_mantle_anthropic": 0,
+    "groq": 0,
+    "bedrock": 0,
+    "bedrock_converse": 0,
+    "google_vertexai": 0,
+    "google_anthropic_vertex": 0,
+    "google_genai": 1,
+    "mistralai": 1,
+}
+
+
+# Os providers do botocore, em que o `config` de `model_kwargs` é o do cliente.
+_BOTOCORE_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})
+
+
+def _sdk_single_attempt(provider: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Os parâmetros que deixam o SDK em uma chamada por tentativa; vazio sem mudança.
+
+    O que o usuário escolheu em ``model_kwargs`` prevalece: o ``max_retries``, o
+    alias ``retries`` do ChatGoogleGenerativeAI e, no Bedrock, o ``config`` do
+    botocore que traz ``retries``. No Bedrock com ``config`` sem ``retries``, as
+    tentativas entram nesse ``config``: o langchain-aws mesclaria o
+    ``max_retries`` com ``connect_timeout`` e ``read_timeout`` None, que apagam
+    os prazos do ``config`` do usuário.
+    """
+    config = kwargs.get("config")
+    if (
+        provider not in _SDK_SINGLE_ATTEMPT
+        or "max_retries" in kwargs
+        or (provider == "google_genai" and "retries" in kwargs)
+        or getattr(config, "retries", None) is not None
+    ):
+        return {}
+    if provider in _BOTOCORE_PROVIDERS and config is not None:
+        # type(config) é o Config do botocore, que o langchain-aws traz.
+        return {"config": config.merge(type(config)(retries={"max_attempts": 0}))}
+    return {"max_retries": _SDK_SINGLE_ATTEMPT[provider]}
+
+
 def _create_langchain_llm(
     model: str | None,
     provider: str,
@@ -1066,6 +1118,8 @@ def _create_langchain_llm(
     # Adicionar parâmetros extras do usuário
     if bool(extra_kwargs):
         kwargs.update({key: _copy_containers(item) for key, item in extra_kwargs.items()})
+
+    kwargs.update(_sdk_single_attempt(provider, kwargs))
 
     # Com model=None o LangChain devolve um modelo configurável; aqui model só é
     # None com codex, claude_code e antigravity, que não criam modelo LangChain.

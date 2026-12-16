@@ -14,6 +14,7 @@ import functools
 import importlib
 import importlib.metadata
 import json
+import math
 import os
 import random
 import re
@@ -24,6 +25,8 @@ from collections import deque
 from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple, cast, get_args, get_origin
 
@@ -1881,8 +1884,9 @@ def _matches_error_pattern(pattern: str, error_str: str) -> bool:
 def is_recoverable_error(error: Exception) -> bool:
     """Verifica se um erro é recuperável (vale a pena fazer retry).
 
-    A decisão segue esta precedência: as classes Provider*Error; o
-    `is_retryable` do ModelError do langchain-core; o status HTTP
+    A decisão segue esta precedência: as classes Provider*Error; a cota de uso
+    esgotada que _usage_limit_error reconhece, que não volta durante a
+    execução; o `is_retryable` do ModelError do langchain-core; o status HTTP
     estruturado da exceção ou da sua causa (408, 409, 429 e 5xx são recuperáveis,
     os demais 4xx não); os padrões de NON_RECOVERABLE_ERRORS na mensagem; e, se
     nenhum casar, o erro é tratado como recuperável.
@@ -1899,6 +1903,10 @@ def is_recoverable_error(error: Exception) -> bool:
         error,
         (ProviderError, ProviderConfigurationError, ProviderOutputError),
     ):
+        return False
+    # Antes do status: o insufficient_quota da OpenAI e a cota diária da AWS
+    # chegam como 429, que sozinho seria repetido.
+    if _chain_usage_limit_reason(error) is not None:
         return False
     if isinstance(error, ModelError):
         return error.is_retryable
@@ -1935,8 +1943,12 @@ def is_rate_limit_error(error: Exception) -> bool:
     # SDK no erro do claude_code, e um '429' ali seria tomado por rate limit. O
     # codex classifica o rate limit na origem, pelo código de erro do turno ou do
     # JSON-RPC, e o erro que traz "429 Too Many Requests" só no texto não reduz os
-    # workers.
-    if isinstance(error, (ProviderError, ProviderOutputError)):
+    # workers. A cota esgotada também chega como 429, e reduzir os workers não
+    # a resolve.
+    if (
+        isinstance(error, (ProviderError, ProviderOutputError))
+        or _chain_usage_limit_reason(error) is not None
+    ):
         return False
     status = _http_error_status(error)
     if status in _OVERLOADED_STATUSES or isinstance(error, ModelRateLimitError):
@@ -2001,12 +2013,20 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
     O limite do plano do Tavily e o crédito esgotado do Exa são convertidos na
     própria ferramenta de busca, onde o status é lido.
     """
+    reason = _chain_usage_limit_reason(error)
+    if reason is None:
+        return None
+    return ProviderUsageLimitError(
+        f"{reason} ({shown_error_text(error)})", status_code=_http_error_status(error)
+    )
+
+
+def _chain_usage_limit_reason(error: BaseException) -> str | None:
+    """O motivo da cota esgotada que a exceção ou uma causa explícita declara."""
     for current in _explicit_cause_chain(error):
         reason = _usage_limit_reason(current)
         if reason is not None:
-            return ProviderUsageLimitError(
-                f"{reason} ({shown_error_text(error)})", status_code=_http_error_status(error)
-            )
+            return reason
     return None
 
 
@@ -2029,6 +2049,43 @@ def _usage_limit_reason(error: BaseException) -> str | None:
 # levanta OverflowError ao converter o int para float; com o expoente
 # limitado, o produto chega no máximo a inf, e o min o corta em max_delay.
 _MAX_BACKOFF_EXPONENT = 1023
+
+
+def _retry_after_seconds(error: BaseException) -> float | None:
+    """A espera, em segundos, que a resposta HTTP do erro pede; None sem ela.
+
+    Lê o `retry-after-ms` e o `retry-after` (em segundos ou data HTTP) da
+    resposta que a exceção, ou uma causa explícita, guarda, como os SDKs da
+    OpenAI, da Anthropic e do Groq, que respondem com eles ao 429, faziam nas
+    tentativas próprias, desligadas pelo dataframeit.
+    """
+    for current in _explicit_cause_chain(error):
+        headers = getattr(getattr(current, "response", None), "headers", None)
+        if not isinstance(headers, Mapping):
+            continue
+        milliseconds = _finite_float(headers.get("retry-after-ms"))
+        if milliseconds is not None:
+            return milliseconds / 1000
+        value = headers.get("retry-after")
+        seconds = _finite_float(value)
+        if seconds is None:
+            # Sem o cabeçalho, o parsedate_to_datetime levanta ValueError; a data
+            # sem fuso ('-0000') sai ingênua, e a subtração levanta TypeError.
+            with suppress(TypeError, ValueError):
+                seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+        if seconds is not None:
+            return seconds
+    return None
+
+
+def _finite_float(value: object) -> float | None:
+    """O número finito do texto do cabeçalho; None se não houver."""
+    if isinstance(value, str):
+        with suppress(ValueError):
+            number = float(value)
+            if math.isfinite(number):
+                return number
+    return None
 
 
 def retry_with_backoff(
@@ -2088,8 +2145,9 @@ def retry_with_backoff(
                 if attempt >= max_retries - 1:
                     raise
 
-                # Calcular delay com backoff exponencial
-                delay = min(base_delay * (2 ** min(attempt, _MAX_BACKOFF_EXPONENT)), max_delay)
+                # Backoff exponencial, ou a espera que a resposta pede, se maior
+                backoff = base_delay * (2 ** min(attempt, _MAX_BACKOFF_EXPONENT))
+                delay = min(max(backoff, _retry_after_seconds(e) or 0.0), max_delay)
                 jitter = random.uniform(0, 0.1) * delay  # noqa: S311 (jitter de espera, sem uso criptográfico)
                 total_delay = delay + jitter
 

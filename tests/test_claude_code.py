@@ -245,6 +245,29 @@ def _chamar(config=None):
     )
 
 
+class TestTentativasDoCli:
+    """O CLI não repete o pedido à API: a única camada é o retry_with_backoff."""
+
+    @pytest.mark.parametrize("valor", [None, ""], ids=["ausente", "vazia"])
+    def test_cli_roda_sem_tentativas_proprias(self, sdk_falso, monkeypatch, valor):
+        """A variável vazia o CLI trata como ausente, e ele faria as 10 tentativas dele."""
+        if valor is None:
+            monkeypatch.delenv("CLAUDE_CODE_MAX_RETRIES", raising=False)
+        else:
+            monkeypatch.setenv("CLAUDE_CODE_MAX_RETRIES", valor)
+
+        _chamar()
+
+        assert sdk_falso["opcoes"][0].kwargs["env"] == {"CLAUDE_CODE_MAX_RETRIES": "0"}
+
+    def test_variavel_definida_pelo_usuario_prevalece(self, sdk_falso, monkeypatch):
+        monkeypatch.setenv("CLAUDE_CODE_MAX_RETRIES", "3")
+
+        _chamar()
+
+        assert "env" not in sdk_falso["opcoes"][0].kwargs
+
+
 class TestOpcoesSemFerramentas:
     """O texto das linhas é conteúdo não confiável: nenhuma ferramenta pode ficar disponível."""
 

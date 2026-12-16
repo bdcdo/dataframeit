@@ -50,7 +50,7 @@ resultado = dataframeit(
 )
 ```
 
-Em `model_kwargs`, o provider lê `max_turns` (padrão 1), `max_budget_usd` (padrão 0.50) e `effort`; outras chaves são ignoradas. `max_budget_usd` é o teto de gasto de cada tentativa: como uma resposta vazia ou fora do schema é tentada de novo, uma linha pode gastar até `max_retries` vezes esse valor. `use_search=True` não é suportado.
+Em `model_kwargs`, o provider lê `max_turns` (padrão 1), `max_budget_usd` (padrão 0.50) e `effort`; outras chaves são ignoradas. `max_budget_usd` é o teto de gasto de cada tentativa: como uma resposta vazia ou fora do schema é tentada de novo, uma linha pode gastar até `max_retries` vezes esse valor. O CLI roda com `CLAUDE_CODE_MAX_RETRIES=0`, e a nova tentativa fica com o `max_retries` da linha; a variável definida no ambiente prevalece. `use_search=True` não é suportado.
 
 O texto das linhas é tratado como conteúdo não confiável. A execução roda sem ferramentas, sem os settings de usuário e de projeto e com `--strict-mcp-config`, de modo que servidores MCP e regras `permissions.allow` configurados no Claude Code não chegam a ela. Uma linha que estoura `max_budget_usd` ou `max_turns` termina em erro definitivo, sem nova tentativa.
 

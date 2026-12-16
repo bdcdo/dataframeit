@@ -25,6 +25,7 @@ MANIFEST
 
 # Virtual Environment
 .venv/
+.venv-claude-cloud/
 venv/
 ENV/
 env/
