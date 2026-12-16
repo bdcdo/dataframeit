@@ -14,7 +14,7 @@ uv sync --extra dev
 uv run --extra dev pre-commit install
 
 # Executar testes
-uv run --extra dev pytest
+uv run --extra dev pytest -n auto
 
 # Adicionar dependência
 uv add <pacote>
@@ -90,16 +90,24 @@ site/               # Build da documentação (gerado, não commitado)
 
 ## Testes
 
-Execute os testes antes de finalizar alterações. O CI roda a mesma suíte no PR:
+Execute os testes antes de finalizar alterações. O CI roda a mesma suíte no PR, em paralelo, com um worker do `pytest-xdist` por CPU (`-n auto`):
 
 ```bash
-uv run --extra dev pytest
+uv run --extra dev pytest -n auto
 ```
+
+Numa máquina dividida com outras sessões, `-n 2` no lugar de `-n auto`. Sem `-n`, a suíte roda num processo só, que é o modo da depuração de um teste (o `--pdb` desliga o `-n auto` e recusa um número de workers) e do job `repeat`.
 
 Os testes não chamam provider de verdade e não precisam de chave de API. Os que dependem de um extra, como `--extra codex` ou `--extra search-all`, são pulados sem ele. Para não pular nenhum, rode com os extras do job `quality`:
 
 ```bash
-uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest
+uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest -n auto
+```
+
+O job `repeat` roda a suíte duas vezes no mesmo processo e reprova o teste que deixa estado para trás. Ele fica sem `-n`, porque com o xdist a segunda execução de um teste pode cair noutro worker:
+
+```bash
+uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest --count=2 --repeat-scope=session
 ```
 
 Os testes do Claude pelo Bedrock e pelo Vertex AI (`tests/test_claude_em_outros_providers.py`) precisam do grupo de dependências `claude-cloud`, que o uv resolve à parte dos extras `google` e `all`, e rodam no job `claude-cloud`:

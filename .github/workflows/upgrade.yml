@@ -56,7 +56,7 @@ jobs:
       # mostrar todas as quebras da semana, e só com o lock novo.
       - name: Run tests
         if: ${{ !cancelled() && steps.upgrade.outcome == 'success' }}
-        run: uv run --python "${{ matrix.python-version }}" $EXTRAS pytest
+        run: uv run --python "${{ matrix.python-version }}" $EXTRAS pytest -n auto
 
       # O grupo claude-cloud é resolvido à parte dos extras google e all.
       - name: Run Bedrock and Vertex AI tests
