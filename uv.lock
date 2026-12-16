@@ -1058,7 +1058,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0" },
     { name = "pytest-repeat", marker = "extra == 'dev'", specifier = ">=0.9.4" },
-    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
+    { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6.1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16,<0.18" },
     { name = "tqdm", specifier = ">=4.1.0" },
     { name = "ty", marker = "extra == 'dev'", specifier = "==0.0.99" },

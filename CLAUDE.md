@@ -14,7 +14,7 @@ uv sync --extra dev
 uv run --extra dev pre-commit install
 
 # Executar testes
-uv run --extra dev pytest
+uv run --extra dev pytest -n auto
 
 # Adicionar dependência
 uv add <pacote>
@@ -96,7 +96,7 @@ Execute os testes antes de finalizar alterações. O CI roda a mesma suíte no P
 uv run --extra dev pytest -n auto
 ```
 
-Numa máquina dividida com outras sessões, `-n 2` no lugar de `-n auto`. Sem `-n`, a suíte roda num processo só, que é o modo da depuração de um teste (`--pdb` desliga o `-n`) e do job `repeat`.
+Numa máquina dividida com outras sessões, `-n 2` no lugar de `-n auto`. Sem `-n`, a suíte roda num processo só, que é o modo da depuração de um teste (o `--pdb` desliga o `-n auto` e recusa um número de workers) e do job `repeat`.
 
 Os testes não chamam provider de verdade e não precisam de chave de API. Os que dependem de um extra, como `--extra codex` ou `--extra search-all`, são pulados sem ele. Para não pular nenhum, rode com os extras do job `quality`:
 
