@@ -1959,9 +1959,11 @@ def _aws_error(error: BaseException) -> tuple[str, str]:
     `Message` de `response["Error"]`. No SDK da Anthropic (anthropic_bedrock,
     bedrock_mantle_anthropic), o código é o cabeçalho `x-amzn-errortype` da
     resposta, de onde o botocore também o tira, e a mensagem é o `message` do
-    corpo, que o Bedrock devolve no topo. O código vem como
-    'ThrottlingException:http://...' e é normalizado como no botocore: sem o
-    sufixo depois dos dois-pontos nem o namespace antes do '#'.
+    corpo: no topo, como o InvokeModel devolve, ou em `error`, como na API da
+    Anthropic. O código vem como 'ThrottlingException:http://...' e é
+    normalizado como no botocore: sem o sufixo depois dos dois-pontos nem o
+    namespace antes do '#', e em minúsculas, porque o erro no meio do streaming
+    traz o nome do membro do evento ('throttlingException').
     """
     response = getattr(error, "response", None)
     if isinstance(response, Mapping):
@@ -1972,8 +1974,12 @@ def _aws_error(error: BaseException) -> tuple[str, str]:
         headers = getattr(response, "headers", None)
         body = getattr(error, "body", None)
         code = headers.get("x-amzn-errortype") if isinstance(headers, Mapping) else None
-        message = body.get("message") if isinstance(body, Mapping) else None
-    code = code.split(":", 1)[0].rsplit("#", 1)[-1] if isinstance(code, str) else ""
+        body = body if isinstance(body, Mapping) else {}
+        nested = body.get("error")
+        message = body.get("message") or (
+            nested.get("message") if isinstance(nested, Mapping) else None
+        )
+    code = code.split(":", 1)[0].rsplit("#", 1)[-1].lower() if isinstance(code, str) else ""
     return code, message if isinstance(message, str) else ""
 
 
@@ -1998,7 +2004,9 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
     for current in _explicit_cause_chain(error):
         reason = _usage_limit_reason(current)
         if reason is not None:
-            return ProviderUsageLimitError(f"{reason} ({shown_error_text(error)})")
+            return ProviderUsageLimitError(
+                f"{reason} ({shown_error_text(error)})", status_code=_http_error_status(error)
+            )
     return None
 
 
@@ -2007,9 +2015,9 @@ def _usage_limit_reason(error: BaseException) -> str | None:
     if getattr(error, "code", None) == "insufficient_quota":
         return "cota da conta no provider de LLM esgotada; adicione crédito"
     code, message = _aws_error(error)
-    if code == "ServiceQuotaExceededException":
+    if code == "servicequotaexceededexception":
         return "cota de serviço da conta na AWS excedida; peça aumento no Service Quotas"
-    if code == "ThrottlingException" and "per day" in message.lower():
+    if code == "throttlingexception" and "per day" in message.lower():
         return (
             "cota diária de tokens da conta na AWS esgotada; espere a renovação "
             "ou peça aumento no Service Quotas"

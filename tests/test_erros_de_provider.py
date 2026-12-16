@@ -339,6 +339,24 @@ def test_cota_da_conta_na_aws_interrompe(fabrica, codigo, mensagem, detalhe):
 @pytest.mark.parametrize(
     "erro",
     [
+        pytest.param(
+            _ErroDaAws(
+                SimpleNamespace(headers={"x-amzn-errortype": "ThrottlingException"}),
+                {"type": "error", "error": {"type": "rate_limit_error", "message": POR_DIA}},
+            ),
+            id="corpo-da-api-da-anthropic",
+        ),
+        # O erro no meio do streaming traz o nome do membro do evento.
+        pytest.param(_no_botocore("throttlingException", POR_DIA), id="evento-do-streaming"),
+    ],
+)
+def test_cota_diaria_em_outros_formatos_do_erro_da_aws(erro):
+    assert "cota diária de tokens" in str(errors._usage_limit_error(erro))
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [
         # O limite por minuto passa quando a janela vira.
         pytest.param(
             _no_botocore("ThrottlingException", "Too many requests, please wait"),

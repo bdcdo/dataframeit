@@ -729,6 +729,7 @@ def test_cota_da_conta_na_aws_interrompe_sem_nova_tentativa(
 
     assert len(chamadas) == 1
     assert levantado.value.__cause__ is erro
+    assert levantado.value.status_code == status
     caixa = get_friendly_error_message(erro, "bedrock_converse")
     assert "COTA DE USO ESGOTADA" in caixa
     assert "LIMITE DE REQUISIÇÕES" not in caixa
@@ -787,6 +788,32 @@ def test_execucao_no_converse_para_na_cota_e_deixa_as_linhas_para_o_resume(
         )
 
     _confere_interrupcao(resultado)
+
+
+@pytest.mark.parametrize(
+    ("codigo", "status", "mensagem"),
+    [
+        ("ServiceQuotaExceededException", 400, COTA_DE_SERVICO),
+        ("ThrottlingException", 429, POR_DIA),
+    ],
+)
+def test_execucao_no_invoke_model_para_na_cota_da_primeira_linha(
+    monkeypatch, codigo, status, mensagem
+):
+    """O `bedrock` chama o InvokeModel, que é quem declara o ServiceQuotaExceededException."""
+    corpos = _interceptar(monkeypatch, _client_error(codigo, status, mensagem))
+
+    with pytest.warns(UserWarning, match=r"interrompida.*resume=True"):
+        resultado = dataframeit(
+            _linhas(),
+            Resposta,
+            TEMPLATE,
+            provider="bedrock",
+            model="us.anthropic.claude-opus-5-5",
+        )
+
+    assert len(corpos) == 1
+    assert resultado["_dataframeit_status"].isna().all()
 
 
 @pytest.mark.parametrize(
