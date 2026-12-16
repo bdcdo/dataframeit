@@ -657,13 +657,20 @@ def _retry_agent(
 
     A falha da chamada ao modelo que já esgotou as tentativas dela sai sem
     nova execução do agente, e as novas tentativas das chamadas entram nas da
-    linha.
+    linha, no sucesso e na falha.
     """
     retries = _ModelCallRetries()
     token = _model_call_retries.set(retries)
+    row_attempts = 1
+
+    def record_failure(error: Exception, attempts: int) -> None:
+        nonlocal row_attempts
+        row_attempts = attempts
+        on_failure(error, attempts)
+
     try:
         response = retry_with_backoff(
-            call, config.max_retries, config.base_delay, config.max_delay, on_failure=on_failure
+            call, config.max_retries, config.base_delay, config.max_delay, on_failure=record_failure
         )
     except _ModelCallError as failed:
         failure = failed
@@ -673,7 +680,8 @@ def _retry_agent(
     finally:
         _model_call_retries.reset(token)
     # Levantado fora do except, o erro da chamada não ganha o embrulho como contexto.
-    _set_failed_usage(failure.error, usage_total, attempts=failure.attempts)
+    attempts = row_attempts + retries.count + failure.attempts - 1
+    _set_failed_usage(failure.error, usage_total, attempts=attempts)
     raise failure.error
 
 

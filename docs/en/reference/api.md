@@ -73,7 +73,7 @@ def dataframeit(
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `max_retries` | int | `3` | Total attempts per row, counting the first one (int >= 1); it is the only retry layer, see [Provider SDK retries](../guides/error-handling.md#provider-sdk-retries) |
+| `max_retries` | int | `3` | Total attempts per row, counting the first one (int >= 1); with `use_search=True`, per model call of the agent, so the searches are not repeated; it is the only retry layer, see [Provider SDK retries](../guides/error-handling.md#provider-sdk-retries) |
 | `base_delay` | float | `1.0` | Wait before the first retry (seconds); doubles on each attempt |
 | `max_delay` | float | `30.0` | Ceiling for the wait between attempts (seconds) |
 | `rate_limit_delay` | float | `0.0` | Pause each worker takes after each successful row (seconds) |

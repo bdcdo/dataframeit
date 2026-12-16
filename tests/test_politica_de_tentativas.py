@@ -246,8 +246,10 @@ def _resposta_da_anthropic(http, request, conteudo, parada):
     )
 
 
-def _agente_com_429_depois_da_busca(monkeypatch, pedidos, falhas):
+def _agente_com_429_depois_da_busca(monkeypatch, pedidos, falhas, antes=0):
     """O modelo pede uma busca e, na chamada seguinte, recebe ``falhas`` 429 antes de responder.
+
+    Com ``antes``, a primeira chamada recebe esse número de 429 antes de pedir a busca.
 
     Devolve a lista das buscas feitas.
     """
@@ -267,10 +269,14 @@ def _agente_com_429_depois_da_busca(monkeypatch, pedidos, falhas):
     monkeypatch.setattr("dataframeit.agent.get_provider", lambda _nome: provider)
 
     restantes = [falhas]
+    restantes_antes = [antes]
 
     def responder(http, request):
         # Sem o resultado da busca no pedido, o agente começou de novo: busca.
         if b"tool_result" not in request.read():
+            if restantes_antes[0]:
+                restantes_antes[0] -= 1
+                return resposta_429(http, request)
             uso = {"type": "tool_use", "id": "tu1", "name": "busca_web", "input": {"query": "q"}}
             return _resposta_da_anthropic(http, request, [uso], "tool_use")
         if restantes[0]:
@@ -319,6 +325,22 @@ def test_429_que_esgota_as_tentativas_no_agente_nao_repete_as_buscas(
     # A busca e as 3 tentativas da chamada seguinte.
     assert len(pedidos_http.feitos) == 4
     assert registro_da_falha(falha.value).attempts == 3
+
+
+def test_falha_no_agente_registra_as_tentativas_de_todas_as_chamadas(
+    monkeypatch, pedidos_http, registro_da_falha
+):
+    _agente_com_429_depois_da_busca(monkeypatch, pedidos_http, falhas=3, antes=1)
+
+    with (
+        pytest.warns(UserWarning, match=r"Tentativa [12]/3 falhou"),
+        pytest.raises(Exception) as falha,  # noqa: PT011 (a classe é a do langchain-anthropic)
+    ):
+        call_agent("texto", _Resposta, "Analise {texto}", _config_de_busca())
+
+    # A primeira chamada e a nova tentativa dela, e as 3 tentativas da seguinte.
+    assert len(pedidos_http.feitos) == 5
+    assert registro_da_falha(falha.value).attempts == 4
 
 
 def _tentar(handler, *, na_linha=True):

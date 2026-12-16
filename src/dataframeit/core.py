@@ -1722,6 +1722,7 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
                     Automático para Series/list/dict.
         api_key: Chave API específica.
         max_retries: Número total de tentativas por linha, contando a primeira (int >= 1).
+            Com busca, por chamada ao modelo do agente, para não repetir as buscas.
         base_delay: Delay base para retry.
         max_delay: Delay máximo para retry.
         rate_limit_delay: Pausa em segundos que cada worker faz depois de cada linha
