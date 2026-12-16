@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
 import threading
@@ -1040,9 +1041,9 @@ _CORRECTION_REQUEST = (
 # do dataframeit, que é a única camada de nova tentativa (CONTRIBUTING.md,
 # "Política de tentativas"). O valor muda de sentido entre as integrações: nas
 # do SDK da OpenAI, da Anthropic, do Groq e do botocore, ele conta as novas
-# tentativas; no google-genai, no Mistral e no tenacity do Vertex AI, o total de
-# chamadas, em que 0 no Vertex AI vale uma chamada e no google-genai volta ao
-# padrão dele.
+# tentativas; no google-genai (o `google_genai` e o `google_vertexai`), no
+# Mistral e no tenacity do ChatAnthropicVertex, o total de chamadas, em que 0
+# vale uma chamada no ChatAnthropicVertex e no google-genai.
 _SDK_SINGLE_ATTEMPT = {
     "openai": 0,
     "azure_openai": 0,
@@ -1053,15 +1054,18 @@ _SDK_SINGLE_ATTEMPT = {
     "groq": 0,
     "bedrock": 0,
     "bedrock_converse": 0,
-    "google_vertexai": 0,
     "google_anthropic_vertex": 0,
     "google_genai": 1,
+    "google_vertexai": 1,
     "mistralai": 1,
 }
 
 
 # Os providers do botocore, em que o `config` de `model_kwargs` é o do cliente.
 _BOTOCORE_PROVIDERS = frozenset({"bedrock", "bedrock_converse"})
+
+# Os providers do ChatGoogleGenerativeAI, em que `retries` é o alias de `max_retries`.
+_GOOGLE_GENAI_PROVIDERS = frozenset({"google_genai", "google_vertexai"})
 
 
 def _sdk_single_attempt(provider: str, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -1080,7 +1084,7 @@ def _sdk_single_attempt(provider: str, kwargs: dict[str, Any]) -> dict[str, Any]
     if (
         provider not in _SDK_SINGLE_ATTEMPT
         or "max_retries" in kwargs
-        or (provider == "google_genai" and "retries" in kwargs)
+        or (provider in _GOOGLE_GENAI_PROVIDERS and "retries" in kwargs)
         or getattr(config, "retries", None) is not None
     ):
         return {}
@@ -1122,10 +1126,27 @@ def _create_langchain_llm(
         kwargs.update({key: _copy_containers(item) for key, item in extra_kwargs.items()})
 
     kwargs.update(_sdk_single_attempt(provider, kwargs))
+    if provider == "google_vertexai":
+        kwargs.update(_vertex_ai_backend(kwargs))
 
     # Com model=None o LangChain devolve um modelo configurável; aqui model só é
     # None com codex, claude_code e antigravity, que não criam modelo LangChain.
     return init_chat_model(model, **kwargs)  # ty: ignore[invalid-return-type]
+
+
+def _vertex_ai_backend(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """O ``google_vertexai``: o ChatGoogleGenerativeAI no Vertex AI.
+
+    Sem ``location`` nem chave de API, vai ``location="global"``, a região
+    padrão do google-genai: com a região explícita, o google-genai autentica
+    pelas credenciais do Google Cloud (ADC), e não pela ``GOOGLE_API_KEY`` do
+    ambiente, que ele usaria no modo express do Vertex AI. A
+    ``GOOGLE_CLOUD_LOCATION`` do ambiente vem antes da ``global``.
+    """
+    backend: dict[str, Any] = {"model_provider": "google_genai", "vertexai": True}
+    if not {"location", "api_key", "google_api_key"} & kwargs.keys():
+        backend["location"] = os.environ.get("GOOGLE_CLOUD_LOCATION") or "global"
+    return backend
 
 
 def _copy_containers(value: object) -> object:

@@ -89,7 +89,7 @@ Los nombres de clases y campos son arbitrarios: los notebooks de [`example/`](ex
 
 ## Funcionalidades
 
-- **Múltiples proveedores**: OpenAI, Google Gemini, Anthropic y Groq con extras propios, cualquier otro proveedor de LangChain (Cohere, Mistral, Vertex AI, Bedrock, Azure) instalando su paquete, además de Claude Code y Codex mediante sus SDKs oficiales y Antigravity mediante su CLI, que usan la suscripción de la herramienta en lugar de una clave de API
+- **Múltiples proveedores**: OpenAI, Google Gemini (también en Vertex AI), Anthropic y Groq con extras propios, cualquier otro proveedor de LangChain (Cohere, Mistral, Bedrock, Azure) instalando su paquete, además de Claude Code y Codex mediante sus SDKs oficiales y Antigravity mediante su CLI, que usan la suscripción de la herramienta en lugar de una clave de API
 - **Múltiples tipos de entrada**: DataFrame y Series de pandas o de Polars, list, dict
 - **Salida estructurada**: Validación con Pydantic; una respuesta rechazada vuelve al modelo con el error
 - **Resiliencia**: Reintento automático con backoff exponencial y checkpoints periódicos (`batch_size` + `checkpoint_path`) para retomar ejecuciones largas

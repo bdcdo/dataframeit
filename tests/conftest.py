@@ -4,10 +4,12 @@ import importlib
 import signal
 from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from dataframeit.llm import _FailedCallUsage, _take_failed_usage
+from dataframeit.errors import retry_with_backoff
+from dataframeit.llm import LLMConfig, _FailedCallUsage, _take_failed_usage, chat_model
 
 
 def pytest_configure() -> None:
@@ -85,3 +87,100 @@ def pedidos_http(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     # As esperas do laço do SDK, quando ele repete, não alongam o teste.
     monkeypatch.setattr("time.sleep", lambda _segundos: None)
     return estado
+
+
+@pytest.fixture
+def primeira_espera(monkeypatch: pytest.MonkeyPatch) -> Callable[[BaseException], float]:
+    """A espera de ``retry_with_backoff`` antes da segunda tentativa, quando a primeira levanta o erro.
+
+    O backoff da primeira espera é 1 s, e o teto (``max_delay``), 20 s. O
+    ``time.sleep`` é trocado na medição, depois das demais fixtures, como
+    ``pedidos_http``, que também o trocam.
+    """
+
+    def medir(erro: BaseException) -> float:
+        esperas: list[float] = []
+        monkeypatch.setattr("dataframeit.errors.time.sleep", esperas.append)
+        monkeypatch.setattr("dataframeit.errors.random.uniform", lambda *_: 0)
+
+        def falha() -> dict[str, Any]:
+            raise erro
+
+        with pytest.warns(UserWarning, match="Tentativa 1/2"), pytest.raises(type(erro)):
+            retry_with_backoff(falha, max_retries=2, base_delay=1.0, max_delay=20.0)
+        (espera,) = esperas
+        return espera
+
+    return medir
+
+
+@pytest.fixture
+def corpo_429_do_google() -> Callable[..., dict[str, Any]]:
+    """O corpo JSON do 429 do Gemini e do Vertex AI, com os detalhes do erro.
+
+    ``retry_info`` monta o detalhe ``google.rpc.RetryInfo``; os demais
+    detalhes vão como vierem.
+    """
+
+    def corpo(*detalhes: object, retry_info: object = None) -> dict[str, Any]:
+        if retry_info is not None:
+            retry = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_info}
+            detalhes = (*detalhes, retry)
+        return {
+            "error": {
+                "code": 429,
+                "message": "Resource exhausted. Please try again later.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": list(detalhes),
+            }
+        }
+
+    return corpo
+
+
+@pytest.fixture
+def sem_ambiente_do_google(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """Nada do ambiente decide a chave, o projeto, a região ou o backend do google-genai."""
+    for nome in (
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+    ):
+        monkeypatch.delenv(nome, raising=False)
+    return monkeypatch
+
+
+@pytest.fixture
+def erro_do_google(
+    pedidos_http: SimpleNamespace, sem_ambiente_do_google: pytest.MonkeyPatch
+) -> Callable[..., BaseException]:
+    """A exceção que o ChatGoogleGenerativeAI levanta quando a API responde ``resposta``.
+
+    ``resposta`` faz o papel de ``pedidos_http.falha``. No ``google_vertexai``,
+    o modelo vai com projeto e credenciais do Google Cloud com token, que o
+    google-genai usa sem renovar.
+    """
+    pytest.importorskip("langchain_google_genai")
+    from google.oauth2.credentials import Credentials  # noqa: PLC0415
+
+    def levantada(resposta: Callable[..., Any], provider: str = "google_genai") -> BaseException:
+        pedidos_http.falha = resposta
+        vertex = provider == "google_vertexai"
+        token = Credentials(token="token-falso")  # noqa: S106 (sem rede)
+        config = LLMConfig(
+            model="gemini-3.8-flash",
+            provider=provider,
+            api_key=None if vertex else "chave-falsa",
+            max_retries=1,
+            base_delay=0.0,
+            max_delay=0.0,
+            rate_limit_delay=0.0,
+            model_kwargs={"project": "projeto", "credentials": token} if vertex else {},
+        )
+        with pytest.raises(Exception) as falha:  # noqa: PT011 (a classe muda com a versão da integração)
+            chat_model(config).invoke("oi")
+        return falha.value
+
+    return levantada

@@ -32,8 +32,8 @@ class TestInferProviderInfoOverrides:
 
     def test_google_vertexai(self):
         info = _infer_provider_info("google_vertexai")
-        assert info["package"] == "langchain_google_vertexai"
-        assert info["install"] == "langchain-google-vertexai"
+        assert info["package"] == "langchain_google_genai"
+        assert info["install"] == "langchain-google-genai"
         assert info["env_var"] is None
         assert info["name"] == "Google Vertex AI"
         assert "gcloud" in info["auth_hint"]

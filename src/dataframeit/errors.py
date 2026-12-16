@@ -679,8 +679,6 @@ _BEDROCK_ANTHROPIC_BASE = {
 }
 
 _VERTEX_BASE = {
-    "package": "langchain_google_vertexai",
-    "install": "langchain-google-vertexai",
     "env_var": None,
     "auth_hint": (
         "gcloud auth application-default login\n"
@@ -721,11 +719,21 @@ _PROVIDER_OVERRIDES = {
         "uses_langchain": False,
         "permission": _ANTIGRAVITY_PERMISSION,
     },
-    "google_vertexai": {**_VERTEX_BASE, "name": "Google Vertex AI"},
+    # O ChatGoogleGenerativeAI, do pacote do google_genai, no Vertex AI.
+    "google_vertexai": {
+        **_VERTEX_BASE,
+        "package": "langchain_google_genai",
+        "install": "langchain-google-genai",
+        # Antes dela, o ChatGoogleGenerativeAI não tem `vertexai`, e o pedido
+        # iria à API do Gemini.
+        "min_version": "4.0",
+        "name": "Google Vertex AI",
+    },
     # O Claude no Vertex AI e no Bedrock: `requires` lista os módulos que o
     # extra anthropic da integração traz além do pacote.
     "google_anthropic_vertex": {
         **_VERTEX_BASE,
+        "package": "langchain_google_vertexai",
         "install": "langchain-google-vertexai[anthropic]",
         "requires": ("anthropic",),
         "name": "Claude no Google Vertex AI",
@@ -970,6 +978,46 @@ def validate_provider_dependencies(provider: str | None) -> None:
                 raise ImportError(
                     _get_missing_package_message(package, install, name, alternative)
                 ) from err
+        _validate_min_version(provider_data)
+
+
+def _validate_min_version(provider_data: dict[str, Any]) -> None:
+    """Recusa o pacote instalado numa versão anterior ao `min_version` do provider."""
+    minimum = provider_data.get("min_version")
+    if minimum is None:
+        return
+    install = provider_data["install"]
+    installed = importlib.metadata.version(install)
+    if _version_numbers(installed) < _version_numbers(minimum):
+        raise ImportError(
+            _outdated_package_message(install, installed, minimum, provider_data["name"])
+        )
+
+
+def _version_numbers(version: str) -> tuple[int, ...]:
+    """Os três primeiros números da versão: '4.0.0rc1' dá (4, 0, 0)."""
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
+def _outdated_package_message(
+    install_name: str, installed: str, minimum: str, friendly_name: str
+) -> str:
+    """Caixa do pacote instalado numa versão anterior à que o provider exige."""
+    return _framed_box(
+        "BIBLIOTECA DESATUALIZADA",
+        [
+            f"{friendly_name} precisa do {install_name} {minimum} ou posterior,",
+            f"e a versão instalada é a {installed}.",
+            "",
+            "COMO RESOLVER:",
+            "",
+            "Execute o seguinte comando no terminal:",
+            "",
+            f'    pip install -U "{install_name}>={minimum}"',
+            "",
+            "Após instalar, execute seu código novamente.",
+        ],
+    )
 
 
 def validate_search_dependencies(search_provider: str = "tavily") -> None:
@@ -2052,29 +2100,64 @@ _MAX_BACKOFF_EXPONENT = 1023
 
 
 def _retry_after_seconds(error: BaseException) -> float | None:
-    """A espera, em segundos, que a resposta HTTP do erro pede; None sem ela.
+    """A espera, em segundos, que a resposta do erro pede; None sem ela.
 
-    Lê o `retry-after-ms` e o `retry-after` (em segundos ou data HTTP) da
-    resposta que a exceção, ou uma causa explícita, guarda, como os SDKs da
-    OpenAI, da Anthropic e do Groq, que respondem com eles ao 429, faziam nas
-    tentativas próprias, desligadas pelo dataframeit.
+    Procura na exceção e nas causas explícitas os cabeçalhos HTTP
+    `retry-after-ms` e `retry-after` (em segundos ou data HTTP), com que a
+    OpenAI, a Anthropic e o Groq respondem ao 429, e, sem eles em toda a
+    cadeia, o `retryDelay` do `google.rpc.RetryInfo`, com que o Gemini e o
+    Vertex AI respondem.
     """
-    for current in _explicit_cause_chain(error):
-        headers = getattr(getattr(current, "response", None), "headers", None)
-        if not isinstance(headers, Mapping):
+    for read in (_header_retry_after, _retry_info_delay):
+        for current in _explicit_cause_chain(error):
+            seconds = read(current)
+            if seconds is not None:
+                return seconds
+    return None
+
+
+def _header_retry_after(error: BaseException) -> float | None:
+    """O `retry-after-ms` ou o `retry-after` da resposta HTTP que a exceção guarda."""
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    milliseconds = _finite_float(headers.get("retry-after-ms"))
+    if milliseconds is not None:
+        return milliseconds / 1000
+    value = headers.get("retry-after")
+    seconds = _finite_float(value)
+    if seconds is None:
+        # Sem o cabeçalho, o parsedate_to_datetime levanta ValueError; a data
+        # sem fuso ('-0000') sai ingênua, e a subtração levanta TypeError.
+        with suppress(TypeError, ValueError):
+            seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+    return seconds
+
+
+_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo"
+
+
+def _retry_info_delay(error: BaseException) -> float | None:
+    """O `retryDelay` do `google.rpc.RetryInfo` nos detalhes da exceção; None sem ele.
+
+    O corpo JSON do erro do Google (`{"error": {"details": [...]}}`) fica em
+    `details` no google-genai e em `body` no SDK da Anthropic (o Claude no
+    Vertex AI). No SDK da Anthropic, `details` é a conversão do mesmo campo nos
+    modelos do SDK, e o `body`, lido antes, guarda o JSON cru.
+    """
+    for name in ("body", "details"):
+        body = getattr(error, name, None)
+        error_body = body.get("error") if isinstance(body, Mapping) else None
+        details = error_body.get("details") if isinstance(error_body, Mapping) else None
+        if not isinstance(details, list):
             continue
-        milliseconds = _finite_float(headers.get("retry-after-ms"))
-        if milliseconds is not None:
-            return milliseconds / 1000
-        value = headers.get("retry-after")
-        seconds = _finite_float(value)
-        if seconds is None:
-            # Sem o cabeçalho, o parsedate_to_datetime levanta ValueError; a data
-            # sem fuso ('-0000') sai ingênua, e a subtração levanta TypeError.
-            with suppress(TypeError, ValueError):
-                seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
-        if seconds is not None:
-            return seconds
+        for detail in details:
+            if isinstance(detail, Mapping) and detail.get("@type") == _RETRY_INFO_TYPE:
+                # A google.protobuf.Duration em JSON: '20s', '0.5s'.
+                delay = detail.get("retryDelay")
+                if isinstance(delay, str) and delay.endswith("s"):
+                    return _finite_float(delay[:-1])
+                return None
     return None
 
 
