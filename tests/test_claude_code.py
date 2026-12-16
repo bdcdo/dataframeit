@@ -371,10 +371,7 @@ class TestEventLoopAtivo:
     def test_ctrl_c_chega_ao_chamador_sem_esperar_a_query(self, sdk_falso, monkeypatch):
         """No Jupyter, o Ctrl-C sai do loop ativo com a query ainda rodando no outro thread.
 
-        O `interrupt_main` deixa o SIGINT pendente sem interromper a espera do
-        thread principal, como o sinal que chega pouco antes de a espera
-        começar ou o que o SA_RESTART do polars faz o kernel reiniciar. Uma
-        espera sem prazo só o entregaria quando a query terminasse.
+        O `interrupt_main` deixa o SIGINT pendente sem interromper a espera.
         """
         liberada = threading.Event()
         terminou = threading.Event()
@@ -395,6 +392,7 @@ class TestEventLoopAtivo:
             return _chamar()
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
+        monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
         anterior = signal.signal(signal.SIGINT, ctrl_c)
         try:
             with pytest.raises(KeyboardInterrupt):

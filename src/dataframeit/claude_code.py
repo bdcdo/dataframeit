@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
 
+from .core import _WAIT_SLICE_SECONDS
 from .errors import (
     _OVERLOADED_STATUSES,
     ProviderError,
@@ -47,10 +48,6 @@ T = TypeVar("T")
 
 # Variável do CLI do Claude Code com o número de novas tentativas do pedido à API.
 _MAX_RETRIES_ENV = "CLAUDE_CODE_MAX_RETRIES"
-
-# Prazo de cada espera de _run_coroutine pela query no outro thread: o atraso
-# máximo com que um Ctrl-C pendente chega ao chamador.
-_WAIT_SLICE_SECONDS = 0.1
 
 
 def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
@@ -187,13 +184,10 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
     no outro thread. O ``with`` do executor esperaria a query acabar antes de
     deixar a interrupção sair.
 
-    A espera pelo resultado vai em fatias de ``_WAIT_SLICE_SECONDS``. Uma
-    espera sem prazo num lock só entrega o Ctrl-C se o sinal a interromper, e
-    ele nem sempre interrompe: o SIGINT que chega um pouco antes de a espera
-    começar já não a acorda, e o handler com SA_RESTART que o polars instala
-    faz o kernel reiniciá-la. Nos dois casos o ``KeyboardInterrupt`` ficaria
-    pendente até a query acabar; a cada fatia, o interpretador volta ao laço e
-    levanta o que estiver pendente.
+    A espera vai em fatias de ``_WAIT_SLICE_SECONDS``, como o laço paralelo
+    do ``core``: a cada fatia o interpretador levanta o Ctrl-C pendente que
+    não interrompeu a espera (o SIGINT que chega pouco antes dela, ou o
+    reiniciado pelo SA_RESTART do polars).
     """
     try:
         asyncio.get_running_loop()
