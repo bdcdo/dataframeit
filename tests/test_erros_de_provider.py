@@ -340,26 +340,29 @@ def test_cota_da_conta_na_aws_interrompe(fabrica, codigo, mensagem, detalhe):
     "erro",
     [
         # O limite por minuto passa quando a janela vira.
-        _no_botocore("ThrottlingException", "Too many requests, please wait"),
-        _no_sdk_da_anthropic("ThrottlingException", "Too many requests, please wait"),
-        _ErroDaAws({"Error": {"Code": "ThrottlingException"}}),
-        _ErroDaAws(SimpleNamespace(headers={"x-amzn-errortype": "ThrottlingException"})),
+        pytest.param(
+            _no_botocore("ThrottlingException", "Too many requests, please wait"),
+            id="minuto-boto",
+        ),
+        pytest.param(
+            _no_sdk_da_anthropic("ThrottlingException", "Too many requests, please wait"),
+            id="minuto-anthropic",
+        ),
+        pytest.param(
+            _ErroDaAws({"Error": {"Code": "ThrottlingException"}}), id="boto-sem-mensagem"
+        ),
+        pytest.param(
+            _ErroDaAws(SimpleNamespace(headers={"x-amzn-errortype": "ThrottlingException"})),
+            id="anthropic-sem-corpo",
+        ),
         # O "per day" só vale no ThrottlingException, e só na mensagem da AWS.
-        _no_botocore("ValidationException", POR_DIA),
+        pytest.param(_no_botocore("ValidationException", POR_DIA), id="outro-codigo"),
         # Sem o código da AWS na resposta.
-        _ErroDaAws({"ResponseMetadata": {"HTTPStatusCode": 429}}),
-        _ErroDaAws(SimpleNamespace(headers={}), {"message": POR_DIA}),
-        _ErroDaAws(None),
-    ],
-    ids=[
-        "minuto-boto",
-        "minuto-anthropic",
-        "boto-sem-mensagem",
-        "anthropic-sem-corpo",
-        "outro-codigo",
-        "sem-error",
-        "sem-cabecalho",
-        "sem-resposta",
+        pytest.param(_ErroDaAws({"ResponseMetadata": {"HTTPStatusCode": 429}}), id="sem-error"),
+        pytest.param(
+            _ErroDaAws(SimpleNamespace(headers={}), {"message": POR_DIA}), id="sem-cabecalho"
+        ),
+        pytest.param(_ErroDaAws(None), id="sem-resposta"),
     ],
 )
 def test_outras_respostas_da_aws_nao_viram_cota(erro):

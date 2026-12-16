@@ -1952,8 +1952,8 @@ def is_rate_limit_error(error: Exception) -> bool:
     return any(_matches_error_pattern(pattern, error_str) for pattern in rate_limit_patterns)
 
 
-def _aws_error(error: BaseException) -> tuple[str, str] | None:
-    """O código e a mensagem do erro da AWS que a própria exceção declara, se houver.
+def _aws_error(error: BaseException) -> tuple[str, str]:
+    """O código e a mensagem do erro da AWS que a própria exceção declara; vazios sem eles.
 
     No ClientError do botocore (bedrock, bedrock_converse), são o `Code` e a
     `Message` de `response["Error"]`. No SDK da Anthropic (anthropic_bedrock,
@@ -1973,9 +1973,8 @@ def _aws_error(error: BaseException) -> tuple[str, str] | None:
         body = getattr(error, "body", None)
         code = headers.get("x-amzn-errortype") if isinstance(headers, Mapping) else None
         message = body.get("message") if isinstance(body, Mapping) else None
-    if not isinstance(code, str):
-        return None
-    return code.split(":", 1)[0].rsplit("#", 1)[-1], message if isinstance(message, str) else ""
+    code = code.split(":", 1)[0].rsplit("#", 1)[-1] if isinstance(code, str) else ""
+    return code, message if isinstance(message, str) else ""
 
 
 def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
@@ -1997,22 +1996,25 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
     própria ferramenta de busca, onde o status é lido.
     """
     for current in _explicit_cause_chain(error):
-        if getattr(current, "code", None) == "insufficient_quota":
-            reason = "cota da conta no provider de LLM esgotada; adicione crédito"
-            break
-        aws_code, aws_message = _aws_error(current) or ("", "")
-        if aws_code == "ServiceQuotaExceededException":
-            reason = "cota de serviço da conta na AWS excedida; peça aumento no Service Quotas"
-            break
-        if aws_code == "ThrottlingException" and "per day" in aws_message.lower():
-            reason = (
-                "cota diária de tokens da conta na AWS esgotada; espere a renovação "
-                "ou peça aumento no Service Quotas"
-            )
-            break
-    else:
-        return None
-    return ProviderUsageLimitError(f"{reason} ({shown_error_text(error)})")
+        reason = _usage_limit_reason(current)
+        if reason is not None:
+            return ProviderUsageLimitError(f"{reason} ({shown_error_text(error)})")
+    return None
+
+
+def _usage_limit_reason(error: BaseException) -> str | None:
+    """O motivo da cota esgotada que a própria exceção declara, para _usage_limit_error."""
+    if getattr(error, "code", None) == "insufficient_quota":
+        return "cota da conta no provider de LLM esgotada; adicione crédito"
+    code, message = _aws_error(error)
+    if code == "ServiceQuotaExceededException":
+        return "cota de serviço da conta na AWS excedida; peça aumento no Service Quotas"
+    if code == "ThrottlingException" and "per day" in message.lower():
+        return (
+            "cota diária de tokens da conta na AWS esgotada; espere a renovação "
+            "ou peça aumento no Service Quotas"
+        )
+    return None
 
 
 # Maior expoente do backoff. Com base_delay float, base_delay * 2**1024

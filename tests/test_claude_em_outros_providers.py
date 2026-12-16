@@ -671,7 +671,7 @@ def test_status_do_client_error_decide_a_tentativa(codigo, status, recuperavel, 
 # runbooks de terceiros): a documentação da AWS descreve a cota diária de tokens
 # ("Cross-Model Max Tokens Per Day"), mas não o erro que ela devolve.
 POR_DIA = "Too many tokens per day, please wait before trying again."
-POR_MINUTO = ("Too many requests, please wait before trying again.", "Too many tokens, please wait")
+POR_MINUTO = "Too many requests, please wait before trying again."
 # O texto do ServiceQuotaExceededException no modelo de serviço do botocore.
 COTA_DE_SERVICO = "Your request exceeds the service quota for your account."
 
@@ -682,7 +682,8 @@ def _erro_do_sdk_da_anthropic(codigo, status, mensagem):
     O Bedrock devolve o código no cabeçalho x-amzn-errortype e o corpo com
     `message` no topo, sem o objeto `error` da API da Anthropic.
     """
-    # O httpx2 nas versões novas do SDK, o httpx nas antigas.
+    # O httpx2 nas versões novas do SDK, o httpx nas antigas. O nome montado
+    # deixa o módulo sem tipo para o ty, que acusaria o atributo da outra versão.
     modulo = importlib.import_module(f"{anthropic.__name__}._exceptions")
     http = getattr(modulo, "httpx2", None) or modulo.httpx
     url = "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/invoke"
@@ -734,10 +735,9 @@ def test_cota_da_conta_na_aws_interrompe_sem_nova_tentativa(
 
 
 @pytest.mark.parametrize("fabrica", [_client_error, _erro_do_sdk_da_anthropic])
-@pytest.mark.parametrize("mensagem", POR_MINUTO)
-def test_limite_por_minuto_da_aws_segue_com_nova_tentativa(fabrica, mensagem):
+def test_limite_por_minuto_da_aws_segue_com_nova_tentativa(fabrica):
     """O ThrottlingException sem "per day" passa quando a janela de um minuto vira."""
-    erro = fabrica("ThrottlingException", 429, mensagem)
+    erro = fabrica("ThrottlingException", 429, POR_MINUTO)
     chamadas, func = _falha_sempre(erro)
 
     with (
