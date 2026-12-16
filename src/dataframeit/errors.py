@@ -2060,17 +2060,17 @@ _MAX_BACKOFF_EXPONENT = 1023
 def _retry_after_seconds(error: BaseException) -> float | None:
     """A espera, em segundos, que a resposta do erro pede; None sem ela.
 
-    Na exceção e em cada causa explícita, nesta ordem, lê os cabeçalhos HTTP
+    Procura na exceção e nas causas explícitas os cabeçalhos HTTP
     `retry-after-ms` e `retry-after` (em segundos ou data HTTP), com que a
-    OpenAI, a Anthropic e o Groq respondem ao 429, e o `retryDelay` do
-    `google.rpc.RetryInfo`, com que o Gemini e o Vertex AI respondem.
+    OpenAI, a Anthropic e o Groq respondem ao 429, e, sem eles em toda a
+    cadeia, o `retryDelay` do `google.rpc.RetryInfo`, com que o Gemini e o
+    Vertex AI respondem.
     """
-    for current in _explicit_cause_chain(error):
-        seconds = _header_retry_after(current)
-        if seconds is None:
-            seconds = _retry_info_delay(current)
-        if seconds is not None:
-            return seconds
+    for read in (_header_retry_after, _retry_info_delay):
+        for current in _explicit_cause_chain(error):
+            seconds = read(current)
+            if seconds is not None:
+                return seconds
     return None
 
 

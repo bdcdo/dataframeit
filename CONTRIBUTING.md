@@ -89,7 +89,7 @@ O Claude chega também por outros providers, e a regra vale pela classe do model
 | `bedrock_converse` | `ChatBedrockConverse` | Fornecedor `anthropic`, que o langchain-aws tira do ID ou recebe em `provider` (obrigatório com ARN) | Com `structured_output` no perfil do ID ou do `base_model_id` e com o `transform_schema` do SDK da Anthropic instalado, pelo `outputConfig` de `native_output_settings` | Bloco `cachePoint` |
 | `bedrock` | `ChatBedrock` | Como no Converse | Não | `cache_control`; `cachePoint` com `beta_use_converse_api` |
 
-O `google_vertexai` (`ChatVertexAI`) serve só o Gemini. Nos modelos que não são o Claude, vale o padrão de cada integração.
+O `google_vertexai` (`ChatGoogleGenerativeAI` com `vertexai=True`) serve só o Gemini. Nos modelos que não são o Claude, vale o padrão de cada integração.
 
 Estado-alvo:
 
@@ -260,6 +260,7 @@ Limites conhecidos:
 - No Bedrock, o `max_retries=0` do dataframeit vai no `Config` do cliente e passa por cima do `AWS_MAX_ATTEMPTS` e do `max_attempts` do `~/.aws/config`.
 - O runtime do Codex e o CLI do Antigravity mantêm as tentativas internas: o Codex não documenta como mudar as do provider embutido `openai` pela linha de comando, e o Antigravity não as documenta. O padrão de 10 tentativas do Claude Code e os do Codex vêm da documentação.
 - Com as tentativas do SDK desligadas, uma linha sob o limite por minuto, sem `retry-after` nem `RetryInfo` na resposta, faz as `max_retries` tentativas (3 por padrão) com o backoff de 1 s e 2 s, quando o SDK fazia até 9 (Bedrock) ou 18 (Gemini) chamadas ao longo de dezenas de segundos: mais linhas terminam em `'error'` no throttling, e o guia de erros manda aumentar `max_retries` ou `base_delay`. O Gemini nem sempre manda o `RetryInfo` no 429, e o corpo do 429 do Claude no Vertex AI não está documentado: a espera usa o `RetryInfo` se ele vier.
+- No `google_vertexai` com chave de API (o modo express do Vertex AI), o langchain-google-genai não passa a chave ao cliente do google-genai: põe na `GOOGLE_API_KEY` do ambiente, só quando nem ela nem a `GEMINI_API_KEY` têm valor. Com uma delas no ambiente, vale a chave do ambiente; com a `GOOGLE_CLOUD_LOCATION`, o google-genai descarta a chave e usa o ADC.
 - O langchain-mistralai e o langchain-azure-ai não estão nos extras, e os testes do `mistralai` e do `azure_ai` são pulados no CI. Rodam com `uv run --no-sync --with langchain-azure-ai --with langchain-mistralai pytest tests/test_politica_de_tentativas.py`.
 
 ## Exemplos

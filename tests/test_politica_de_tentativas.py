@@ -383,7 +383,16 @@ def test_retry_info_no_corpo_do_erro_do_sdk_da_anthropic(primeira_espera, corpo_
     assert primeira_espera(erro) == 6.0
 
 
-def test_detalhe_que_nao_e_dict_nem_protobuf_e_ignorado(primeira_espera, corpo_429_do_google):
+def test_retry_after_da_causa_prevalece_sobre_o_retry_info_do_embrulho(
+    primeira_espera, corpo_429_do_google
+):
+    erro = _falha_com({"retry-after": "3"})
+    erro.details = corpo_429_do_google(retry_info="12s")
+
+    assert primeira_espera(erro) == 3.0
+
+
+def test_detalhe_que_nao_e_dict_e_ignorado(primeira_espera, corpo_429_do_google):
     erro = ProviderTransientError("429")
     erro.details = corpo_429_do_google("texto", retry_info="4s")  # ty: ignore[unresolved-attribute]
 
