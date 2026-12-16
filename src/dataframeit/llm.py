@@ -1141,14 +1141,11 @@ def _vertex_ai_backend(kwargs: dict[str, Any]) -> dict[str, Any]:
     padrão do google-genai: com a região explícita, o google-genai autentica
     pelas credenciais do Google Cloud (ADC), e não pela ``GOOGLE_API_KEY`` do
     ambiente, que ele usaria no modo express do Vertex AI. A
-    ``GOOGLE_CLOUD_LOCATION`` do ambiente vale como a região passada.
+    ``GOOGLE_CLOUD_LOCATION`` do ambiente vem antes da ``global``.
     """
     backend: dict[str, Any] = {"model_provider": "google_genai", "vertexai": True}
-    if not (
-        {"location", "api_key", "google_api_key"} & kwargs.keys()
-        or os.environ.get("GOOGLE_CLOUD_LOCATION", "")
-    ):
-        backend["location"] = "global"
+    if not {"location", "api_key", "google_api_key"} & kwargs.keys():
+        backend["location"] = os.environ.get("GOOGLE_CLOUD_LOCATION") or "global"
     return backend
 
 

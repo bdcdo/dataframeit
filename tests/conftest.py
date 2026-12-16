@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from dataframeit.errors import retry_with_backoff
-from dataframeit.llm import _FailedCallUsage, _take_failed_usage
+from dataframeit.llm import LLMConfig, _FailedCallUsage, _take_failed_usage, chat_model
 
 
 def pytest_configure() -> None:
@@ -124,7 +124,8 @@ def corpo_429_do_google() -> Callable[..., dict[str, Any]]:
 
     def corpo(*detalhes: object, retry_info: object = None) -> dict[str, Any]:
         if retry_info is not None:
-            detalhes = (*detalhes, {"@type": RETRY_INFO, "retryDelay": retry_info})
+            retry = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_info}
+            detalhes = (*detalhes, retry)
         return {
             "error": {
                 "code": 429,
@@ -137,4 +138,33 @@ def corpo_429_do_google() -> Callable[..., dict[str, Any]]:
     return corpo
 
 
-RETRY_INFO = "type.googleapis.com/google.rpc.RetryInfo"
+@pytest.fixture
+def erro_do_google(pedidos_http: SimpleNamespace) -> Callable[..., BaseException]:
+    """A exceção que o ChatGoogleGenerativeAI levanta quando a API responde ``resposta``.
+
+    ``resposta`` faz o papel de ``pedidos_http.falha``. No ``google_vertexai``,
+    o modelo vai com projeto e credenciais do Google Cloud com token, que o
+    google-genai usa sem renovar.
+    """
+    pytest.importorskip("langchain_google_genai")
+    from google.oauth2.credentials import Credentials  # noqa: PLC0415
+
+    def levantada(resposta: Callable[..., Any], provider: str = "google_genai") -> BaseException:
+        pedidos_http.falha = resposta
+        vertex = provider == "google_vertexai"
+        token = Credentials(token="token-falso")  # noqa: S106 (sem rede)
+        config = LLMConfig(
+            model="gemini-3.8-flash",
+            provider=provider,
+            api_key=None if vertex else "chave-falsa",
+            max_retries=1,
+            base_delay=0.0,
+            max_delay=0.0,
+            rate_limit_delay=0.0,
+            model_kwargs={"project": "projeto", "credentials": token} if vertex else {},
+        )
+        with pytest.raises(Exception) as falha:  # noqa: PT011 (a classe muda com a versão da integração)
+            chat_model(config).invoke("oi")
+        return falha.value
+
+    return levantada

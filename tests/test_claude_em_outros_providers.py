@@ -980,7 +980,7 @@ def test_config_do_botocore_com_retries_prevalece(provider, pedidos):
 
 
 def test_espera_usa_o_retry_delay_do_claude_no_vertex_ai(
-    pedidos, pedidos_http, primeira_espera, corpo_429_do_google
+    pedidos_http, primeira_espera, corpo_429_do_google
 ):
     """O SDK da Anthropic guarda em ``body`` o corpo JSON do 429 do Vertex AI."""
 

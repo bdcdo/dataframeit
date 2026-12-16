@@ -679,8 +679,6 @@ _BEDROCK_ANTHROPIC_BASE = {
 }
 
 _VERTEX_BASE = {
-    "package": "langchain_google_vertexai",
-    "install": "langchain-google-vertexai",
     "env_var": None,
     "auth_hint": (
         "gcloud auth application-default login\n"
@@ -721,7 +719,7 @@ _PROVIDER_OVERRIDES = {
         "uses_langchain": False,
         "permission": _ANTIGRAVITY_PERMISSION,
     },
-    # O ChatGoogleGenerativeAI, do mesmo pacote do google_genai, no Vertex AI.
+    # O ChatGoogleGenerativeAI, do pacote do google_genai, no Vertex AI.
     "google_vertexai": {
         **_VERTEX_BASE,
         "package": "langchain_google_genai",
@@ -732,6 +730,7 @@ _PROVIDER_OVERRIDES = {
     # extra anthropic da integração traz além do pacote.
     "google_anthropic_vertex": {
         **_VERTEX_BASE,
+        "package": "langchain_google_vertexai",
         "install": "langchain-google-vertexai[anthropic]",
         "requires": ("anthropic",),
         "name": "Claude no Google Vertex AI",

@@ -80,7 +80,7 @@ def _sem_conexao(http, request):
 
 # provider, modelo, model_kwargs e o max_retries do usuário que dá 3 chamadas.
 # No google-genai e no Mistral, o valor é o total de chamadas. O google_vertexai
-# ganha as credenciais anônimas em _invocar, depois do importorskip.
+# ganha as credenciais em _invocar, depois do importorskip.
 CASOS = {
     "openai": ("gpt-6-luna", {}, {"max_retries": 2}),
     "azure_openai": (
@@ -289,25 +289,6 @@ def test_espera_usa_a_data_http_do_retry_after(primeira_espera):
 # =============================================================================
 
 
-def _erro_do_gemini(pedidos_http, resposta, provider="google_genai"):
-    """A exceção que o ChatGoogleGenerativeAI levanta quando a API responde ``resposta``."""
-    pytest.importorskip("langchain_google_genai")
-    pedidos_http.falha = resposta
-    if provider == "google_vertexai":
-        config = _config(
-            provider,
-            "gemini-3.8-flash",
-            {"project": "projeto", "credentials": _credenciais()},
-            api_key=None,
-        )
-    else:
-        config = _config(provider, "gemini-3.8-flash")
-    llm = chat_model(config)
-    with pytest.raises(Exception) as falha:  # noqa: PT011 (a classe muda com a versão da integração)
-        llm.invoke([HumanMessage("oi")])
-    return falha.value
-
-
 def _429_do_google(corpo):
     def resposta(http, request):
         return http.Response(429, json=corpo, request=request)
@@ -330,46 +311,48 @@ def _429_do_google(corpo):
     ],
 )
 def test_espera_usa_o_retry_delay_do_gemini(
-    atraso, espera, pedidos_http, primeira_espera, corpo_429_do_google
+    atraso, espera, erro_do_google, primeira_espera, corpo_429_do_google
 ):
     cota = {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": []}
     corpo = corpo_429_do_google(cota, retry_info=atraso)
 
-    assert primeira_espera(_erro_do_gemini(pedidos_http, _429_do_google(corpo))) == espera
+    assert primeira_espera(erro_do_google(_429_do_google(corpo))) == espera
 
 
-def test_espera_usa_o_retry_delay_do_vertex_ai(pedidos_http, primeira_espera, corpo_429_do_google):
+def test_espera_usa_o_retry_delay_do_vertex_ai(
+    erro_do_google, pedidos_http, primeira_espera, corpo_429_do_google
+):
     corpo = corpo_429_do_google(retry_info="8s")
-    erro = _erro_do_gemini(pedidos_http, _429_do_google(corpo), provider="google_vertexai")
+    erro = erro_do_google(_429_do_google(corpo), provider="google_vertexai")
 
     assert primeira_espera(erro) == 8.0
     assert pedidos_http.feitos[0].host == "aiplatform.googleapis.com"
 
 
 def test_429_do_gemini_sem_retry_info_usa_o_backoff(
-    pedidos_http, primeira_espera, corpo_429_do_google
+    erro_do_google, primeira_espera, corpo_429_do_google
 ):
-    erro = _erro_do_gemini(pedidos_http, _429_do_google(corpo_429_do_google()))
+    erro = erro_do_google(_429_do_google(corpo_429_do_google()))
 
     assert primeira_espera(erro) == 1.0
 
 
-def test_429_do_gemini_sem_corpo_json_usa_o_backoff(pedidos_http, primeira_espera):
-    erro = _erro_do_gemini(
-        pedidos_http, lambda http, request: http.Response(429, text="slow down", request=request)
+def test_429_do_gemini_sem_corpo_json_usa_o_backoff(erro_do_google, primeira_espera):
+    erro = erro_do_google(
+        lambda http, request: http.Response(429, text="slow down", request=request)
     )
 
     assert primeira_espera(erro) == 1.0
 
 
 def test_retry_after_prevalece_sobre_o_retry_info(
-    pedidos_http, primeira_espera, corpo_429_do_google
+    erro_do_google, primeira_espera, corpo_429_do_google
 ):
     def resposta(http, request):
         corpo = corpo_429_do_google(retry_info="12s")
         return http.Response(429, headers={"retry-after": "3"}, json=corpo, request=request)
 
-    assert primeira_espera(_erro_do_gemini(pedidos_http, resposta)) == 3.0
+    assert primeira_espera(erro_do_google(resposta)) == 3.0
 
 
 def test_retry_info_no_corpo_do_erro_do_sdk_da_anthropic(primeira_espera, corpo_429_do_google):
