@@ -21,6 +21,7 @@ from dataframeit.errors import (
     _get_missing_package_message,
     _get_missing_search_api_key_message,
     get_friendly_error_message,
+    validate_provider_dependencies,
 )
 from dataframeit.search import SearchToolError, get_provider
 
@@ -166,6 +167,51 @@ def test_403_do_vertex_ai_aponta_o_papel_e_a_api(provider):
     assert "conta gratuita" not in caixa
     assert ("Model Garden" in caixa) is (provider == "google_anthropic_vertex")
     assert_moldura_de_80(caixa)
+
+
+def test_403_do_gemini_no_vertex_ai_aponta_o_papel_e_a_api(erro_do_google):
+    """O 403 que o ChatGoogleGenerativeAI levanta no Vertex AI, com o corpo do Google."""
+
+    def negado(http, request):
+        corpo = {
+            "error": {"code": 403, "message": _NEGADO_NO_GOOGLE, "status": "PERMISSION_DENIED"}
+        }
+        return http.Response(403, json=corpo, request=request)
+
+    erro = erro_do_google(negado, provider="google_vertexai")
+
+    caixa = get_friendly_error_message(erro, "google_vertexai")
+
+    assert "O Google Cloud recusou o acesso ao modelo" in caixa
+    assert "roles/aiplatform.user" in caixa
+    assert_moldura_de_80(caixa)
+
+
+@pytest.mark.parametrize("instalada", ["2.1.12", "3.2.0"])
+def test_vertex_ai_recusa_o_langchain_google_genai_anterior_ao_4(instalada, monkeypatch):
+    """Antes do 4.0, o ChatGoogleGenerativeAI não tem `vertexai` e chamaria a API do Gemini."""
+    pytest.importorskip("langchain_google_genai")
+    versao_real = errors.importlib.metadata.version
+    monkeypatch.setattr(
+        errors.importlib.metadata,
+        "version",
+        lambda nome: instalada if nome == "langchain-google-genai" else versao_real(nome),
+    )
+
+    with pytest.raises(ImportError) as falha:
+        validate_provider_dependencies("google_vertexai")
+
+    caixa = str(falha.value)
+    assert "BIBLIOTECA DESATUALIZADA" in caixa
+    assert f"a versão instalada é a {instalada}" in caixa
+    assert 'pip install -U "langchain-google-genai>=4.0"' in caixa
+    assert_moldura_de_80(caixa)
+
+
+def test_vertex_ai_aceita_o_langchain_google_genai_4():
+    pytest.importorskip("langchain_google_genai")
+
+    validate_provider_dependencies("google_vertexai")
 
 
 def test_403_pelo_texto_tambem_usa_a_caixa_do_provider():

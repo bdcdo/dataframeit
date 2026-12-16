@@ -455,25 +455,9 @@ The providers above use global public endpoints. To serve from Brazil, for laten
 
 ### Vertex AI (Gemini in `southamerica-east1`)
 
-Two variants. The first one needs no extra package install:
+The `google_vertexai` provider uses the `google_genai` package (`pip install "dataframeit[google]"`), with Google Cloud credentials:
 
 ```python
-# Variant A: uses langchain-google-genai (already a dep of provider 'google_genai')
-result = dataframeit(
-    df, Model, PROMPT,
-    provider='google_genai',
-    model='gemini-3.8-flash',
-    model_kwargs={
-        'vertexai': True,
-        'project': '<gcp-project-id>',
-        'location': 'southamerica-east1',
-    },
-)
-```
-
-```python
-# Variant B: uses langchain-google-vertexai (dedicated provider)
-# pip install langchain-google-vertexai
 result = dataframeit(
     df, Model, PROMPT,
     provider='google_vertexai',
@@ -485,13 +469,15 @@ result = dataframeit(
 )
 ```
 
-Authentication (any variant):
+Authentication:
 
 ```bash
 gcloud auth application-default login
 # OR
 export GOOGLE_APPLICATION_CREDENTIALS=/path/service-account.json
 ```
+
+Without `project`, `GOOGLE_CLOUD_PROJECT` from the environment applies and, without it, the credentials' project. Without `location`, `GOOGLE_CLOUD_LOCATION` from the environment applies and, without it, the `global` region. `GOOGLE_API_KEY` and `GEMINI_API_KEY` in the environment do not change the authentication. A Vertex AI express mode key, passed in `api_key`, only applies without `project` and `location` in `model_kwargs` and without those four variables in the environment.
 
 ### AWS Bedrock (`sa-east-1`)
 

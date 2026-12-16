@@ -13,8 +13,8 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
-from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,7 +36,6 @@ from dataframeit.errors import (
     ProviderUsageLimitError,
     _infer_provider_info,
     is_rate_limit_error,
-    retry_with_backoff,
 )
 from dataframeit.llm import _SDK_SINGLE_ATTEMPT, LLMConfig, SearchConfig, chat_model
 
@@ -51,7 +50,6 @@ TESTADOS_NO_CLAUDE_CLOUD = frozenset(
         "bedrock_converse",
         "anthropic_bedrock",
         "bedrock_mantle_anthropic",
-        "google_vertexai",
         "google_anthropic_vertex",
     }
 )
@@ -81,7 +79,8 @@ def _sem_conexao(http, request):
 
 
 # provider, modelo, model_kwargs e o max_retries do usuário que dá 3 chamadas.
-# No google-genai e no Mistral, o valor é o total de chamadas.
+# No google-genai e no Mistral, o valor é o total de chamadas. O google_vertexai
+# ganha as credenciais em _invocar, depois do importorskip.
 CASOS = {
     "openai": ("gpt-6-luna", {}, {"max_retries": 2}),
     "azure_openai": (
@@ -97,25 +96,29 @@ CASOS = {
     "anthropic": ("claude-sonnet-5", {}, {"max_retries": 2}),
     "groq": ("openai/gpt-oss-120b", {}, {"max_retries": 2}),
     "google_genai": ("gemini-3.8-flash", {}, {"retries": 3}),
+    "google_vertexai": ("gemini-3.8-flash", {"project": "projeto"}, {"retries": 3}),
     "mistralai": ("mistral-large-latest", {}, {"max_retries": 3}),
 }
 
 
-def _versao(pacote):
-    return tuple(int(parte) for parte in re.findall(r"\d+", version(pacote))[:3])
+def _credenciais():
+    """Credenciais do Google Cloud com token, que o google-genai usa sem renovar."""
+    from google.oauth2.credentials import Credentials  # noqa: PLC0415
+
+    return Credentials(token="token-falso")  # noqa: S106 (sem rede)
 
 
 def _invocar(pedidos, provider, do_usuario):
     modelo, model_kwargs, _ = CASOS[provider]
     pytest.importorskip(_infer_provider_info(provider)["package"])
-    # Antes do 4.0, o langchain-google-genai chama a API pelo gRPC, fora do
-    # transporte httpx que o teste observa.
-    if provider == "google_genai" and _versao("langchain-google-genai") < (4,):
-        pytest.skip("langchain-google-genai anterior ao 4.0 não passa pelo httpx")
+    api_key = "chave-falsa"
+    if provider == "google_vertexai":
+        model_kwargs = {**model_kwargs, "credentials": _credenciais()}
+        api_key = None
     # O laço do ChatMistralAI repete só a falha de conexão.
     if provider == "mistralai":
         pedidos.falha = _sem_conexao
-    llm = chat_model(_config(provider, modelo, {**model_kwargs, **do_usuario}))
+    llm = chat_model(_config(provider, modelo, {**model_kwargs, **do_usuario}, api_key=api_key))
     with pytest.raises(Exception):  # noqa: B017, PT011 (a exceção muda de um SDK para outro)
         llm.invoke([HumanMessage("oi")])
 
@@ -160,6 +163,73 @@ def test_todo_provider_da_tabela_tem_teste_da_camada_do_sdk():
 
 
 # =============================================================================
+# google_vertexai: o ChatGoogleGenerativeAI no Vertex AI, pelas credenciais do Google Cloud
+# =============================================================================
+
+
+@pytest.fixture
+def ambiente_do_google(sem_ambiente_do_google):
+    """Sem as variáveis do google-genai no ambiente, com o ADC devolvendo o projeto."""
+    pytest.importorskip("langchain_google_genai")
+    monkeypatch = sem_ambiente_do_google
+    monkeypatch.setattr("google.auth.default", lambda **_: (_credenciais(), "projeto-do-adc"))
+    return monkeypatch
+
+
+def _cliente_do_vertex_ai(model_kwargs=None, api_key=None):
+    llm: Any = chat_model(
+        _config("google_vertexai", "gemini-3.8-flash", model_kwargs, api_key=api_key)
+    )
+    assert llm.vertexai is True
+    return llm.client._api_client
+
+
+def test_vertex_ai_usa_o_adc_mesmo_com_a_chave_do_gemini_no_ambiente(ambiente_do_google):
+    """Sem região explícita, o google-genai usaria a GOOGLE_API_KEY (modo express)."""
+    ambiente_do_google.setenv("GOOGLE_API_KEY", "chave-do-gemini")
+
+    cliente = _cliente_do_vertex_ai()
+
+    assert (cliente.api_key, cliente.project, cliente.location) == (
+        None,
+        "projeto-do-adc",
+        "global",
+    )
+
+
+@pytest.mark.parametrize(
+    ("model_kwargs", "ambiente", "regiao"),
+    [
+        ({"location": "southamerica-east1"}, {}, "southamerica-east1"),
+        ({}, {"GOOGLE_CLOUD_LOCATION": "europe-west4"}, "europe-west4"),
+    ],
+)
+def test_regiao_do_usuario_prevalece_no_vertex_ai(
+    model_kwargs, ambiente, regiao, ambiente_do_google
+):
+    for nome, valor in ambiente.items():
+        ambiente_do_google.setenv(nome, valor)
+
+    cliente = _cliente_do_vertex_ai(model_kwargs)
+
+    assert (cliente.api_key, cliente.location) == (None, regiao)
+
+
+@pytest.mark.parametrize(
+    ("model_kwargs", "api_key"),
+    [
+        ({}, "chave-do-vertex"),
+        ({"api_key": "chave-do-vertex"}, None),
+        ({"google_api_key": "chave-do-vertex"}, None),
+    ],
+)
+def test_vertex_ai_com_chave_de_api_usa_o_modo_express(model_kwargs, api_key, ambiente_do_google):
+    cliente = _cliente_do_vertex_ai(model_kwargs, api_key=api_key)
+
+    assert (cliente.api_key, cliente.location) == ("chave-do-vertex", None)
+
+
+# =============================================================================
 # A espera respeita o retry-after da resposta
 # =============================================================================
 
@@ -181,22 +251,6 @@ def _data_http(segundos, *, com_fuso=True):
     return format_datetime(instante if com_fuso else instante.replace(tzinfo=None), usegmt=com_fuso)
 
 
-def _primeira_espera(cabecalhos, monkeypatch):
-    """A espera antes da segunda tentativa, com backoff de 1 s e teto de 20 s."""
-    esperas = []
-    monkeypatch.setattr("dataframeit.errors.time.sleep", esperas.append)
-    monkeypatch.setattr("dataframeit.errors.random.uniform", lambda *_: 0)
-    erro = _falha_com(cabecalhos)
-
-    def falha():
-        raise erro
-
-    with pytest.warns(UserWarning, match="Tentativa 1/2"), pytest.raises(ProviderTransientError):
-        retry_with_backoff(falha, max_retries=2, base_delay=1.0, max_delay=20.0)
-    (espera,) = esperas
-    return espera
-
-
 @pytest.mark.parametrize(
     ("cabecalhos", "espera"),
     [
@@ -214,13 +268,111 @@ def _primeira_espera(cabecalhos, monkeypatch):
         ({}, 1.0),
     ],
 )
-def test_espera_usa_o_retry_after_da_resposta(cabecalhos, espera, monkeypatch):
-    assert _primeira_espera(cabecalhos, monkeypatch) == espera
+def test_espera_usa_o_retry_after_da_resposta(cabecalhos, espera, primeira_espera):
+    assert primeira_espera(_falha_com(cabecalhos)) == espera
 
 
-def test_espera_usa_a_data_http_do_retry_after(monkeypatch):
+def test_espera_usa_a_data_http_do_retry_after(primeira_espera):
     # A data HTTP tem resolução de segundos.
-    assert 10.0 <= _primeira_espera({"retry-after": _data_http(12)}, monkeypatch) <= 12.0
+    assert 10.0 <= primeira_espera(_falha_com({"retry-after": _data_http(12)})) <= 12.0
+
+
+# =============================================================================
+# A espera respeita o retryDelay do RetryInfo do Gemini
+# =============================================================================
+
+
+def _429_do_google(corpo):
+    def resposta(http, request):
+        return http.Response(429, json=corpo, request=request)
+
+    return resposta
+
+
+@pytest.mark.parametrize(
+    ("atraso", "espera"),
+    [
+        ("12.5s", 12.5),
+        # Menor que o backoff: vale o backoff.
+        ("0.2s", 1.0),
+        # Acima de max_delay: vale o teto.
+        ("120s", 20.0),
+        # Fora do formato da Duration em JSON: vale o backoff.
+        ("12", 1.0),
+        ("infs", 1.0),
+        (12, 1.0),
+    ],
+)
+def test_espera_usa_o_retry_delay_do_gemini(
+    atraso, espera, erro_do_google, primeira_espera, corpo_429_do_google
+):
+    cota = {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": []}
+    corpo = corpo_429_do_google(cota, retry_info=atraso)
+
+    assert primeira_espera(erro_do_google(_429_do_google(corpo))) == espera
+
+
+def test_espera_usa_o_retry_delay_do_vertex_ai(
+    erro_do_google, pedidos_http, primeira_espera, corpo_429_do_google
+):
+    corpo = corpo_429_do_google(retry_info="8s")
+    erro = erro_do_google(_429_do_google(corpo), provider="google_vertexai")
+
+    assert primeira_espera(erro) == 8.0
+    assert pedidos_http.feitos[0].host == "aiplatform.googleapis.com"
+
+
+def test_429_do_gemini_sem_retry_info_usa_o_backoff(
+    erro_do_google, primeira_espera, corpo_429_do_google
+):
+    erro = erro_do_google(_429_do_google(corpo_429_do_google()))
+
+    assert primeira_espera(erro) == 1.0
+
+
+def test_429_do_gemini_sem_corpo_json_usa_o_backoff(erro_do_google, primeira_espera):
+    erro = erro_do_google(
+        lambda http, request: http.Response(429, text="slow down", request=request)
+    )
+
+    assert primeira_espera(erro) == 1.0
+
+
+def test_retry_after_prevalece_sobre_o_retry_info(
+    erro_do_google, primeira_espera, corpo_429_do_google
+):
+    def resposta(http, request):
+        corpo = corpo_429_do_google(retry_info="12s")
+        return http.Response(429, headers={"retry-after": "3"}, json=corpo, request=request)
+
+    assert primeira_espera(erro_do_google(resposta)) == 3.0
+
+
+def test_retry_info_no_corpo_do_erro_do_sdk_da_anthropic(primeira_espera, corpo_429_do_google):
+    """O Claude no Vertex AI: o SDK da Anthropic guarda o corpo JSON do erro em ``body``."""
+    anthropic = pytest.importorskip("anthropic")
+    resposta = httpx.Response(429, request=httpx.Request("POST", "https://vertex.local"))
+    erro = anthropic.RateLimitError(
+        "429", response=resposta, body=corpo_429_do_google(retry_info="6s")
+    )
+
+    assert primeira_espera(erro) == 6.0
+
+
+def test_retry_after_da_causa_prevalece_sobre_o_retry_info_do_embrulho(
+    primeira_espera, corpo_429_do_google
+):
+    erro = _falha_com({"retry-after": "3"})
+    erro.details = corpo_429_do_google(retry_info="12s")
+
+    assert primeira_espera(erro) == 3.0
+
+
+def test_detalhe_que_nao_e_dict_e_ignorado(primeira_espera, corpo_429_do_google):
+    erro = ProviderTransientError("429")
+    erro.details = corpo_429_do_google("texto", retry_info="4s")  # ty: ignore[unresolved-attribute]
+
+    assert primeira_espera(erro) == 4.0
 
 
 # Agente de busca: a nova tentativa repete só a chamada ao modelo que falhou.

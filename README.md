@@ -89,7 +89,7 @@ Field and class names are arbitrary; the examples in the [`example/`](https://gi
 
 ## Features
 
-- **Multiple providers**: OpenAI, Google Gemini, Anthropic and Groq with their own extras, any other LangChain provider (Cohere, Mistral, Vertex AI, Bedrock, Azure) by installing its package, plus Claude Code and Codex through their official SDKs and Antigravity through its CLI, which use the tool's subscription instead of an API key
+- **Multiple providers**: OpenAI, Google Gemini (also on Vertex AI), Anthropic and Groq with their own extras, any other LangChain provider (Cohere, Mistral, Bedrock, Azure) by installing its package, plus Claude Code and Codex through their official SDKs and Antigravity through its CLI, which use the tool's subscription instead of an API key
 - **Multiple input types**: pandas or Polars DataFrame and Series, list, dict
 - **Structured output**: Pydantic validation; with the LangChain providers, a rejected answer goes back to the model with the error
 - **Resilience**: Automatic retry with exponential backoff, and periodic checkpoints (`batch_size` + `checkpoint_path`) to resume long runs
