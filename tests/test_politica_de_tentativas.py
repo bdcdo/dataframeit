@@ -10,22 +10,35 @@ precisam do grupo ``claude-cloud``, têm os mesmos testes em
 """
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from importlib.metadata import version
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain.agents.structured_output import StructuredOutputValidationError
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
+from pydantic import BaseModel
 
+from dataframeit.agent import (
+    _model_call_retries,
+    _model_call_retry,
+    _ModelCallRetries,
+    call_agent,
+)
 from dataframeit.core import DEFAULT_MODELS
 from dataframeit.errors import (
     _PROVIDER_OVERRIDES,
     ProviderTransientError,
+    ProviderUsageLimitError,
     _infer_provider_info,
+    is_rate_limit_error,
     retry_with_backoff,
 )
-from dataframeit.llm import _SDK_SINGLE_ATTEMPT, LLMConfig, chat_model
+from dataframeit.llm import _SDK_SINGLE_ATTEMPT, LLMConfig, SearchConfig, chat_model
 
 httpx = pytest.importorskip("httpx")
 
@@ -208,3 +221,143 @@ def test_espera_usa_o_retry_after_da_resposta(cabecalhos, espera, monkeypatch):
 def test_espera_usa_a_data_http_do_retry_after(monkeypatch):
     # A data HTTP tem resolução de segundos.
     assert 10.0 <= _primeira_espera({"retry-after": _data_http(12)}, monkeypatch) <= 12.0
+
+
+# Agente de busca: a nova tentativa repete só a chamada ao modelo que falhou.
+
+
+class _Resposta(BaseModel):
+    campo: str
+
+
+def _resposta_da_anthropic(http, request, conteudo, parada):
+    return http.Response(
+        200,
+        json={
+            "id": "msg",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-5",
+            "content": conteudo,
+            "stop_reason": parada,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        },
+        request=request,
+    )
+
+
+def _agente_com_429_depois_da_busca(monkeypatch, pedidos, falhas):
+    """O modelo pede uma busca e, na chamada seguinte, recebe ``falhas`` 429 antes de responder.
+
+    Devolve a lista das buscas feitas.
+    """
+    pytest.importorskip("langchain_anthropic")
+    buscas = []
+
+    @tool
+    def busca_web(query: str) -> str:
+        """Busca na web."""
+        buscas.append(query)
+        return "resultado"
+
+    provider = MagicMock()
+    provider.name = "tavily"
+    provider.create_tool = lambda **_kwargs: busca_web
+    provider.calculate_credits.return_value = 0
+    monkeypatch.setattr("dataframeit.agent.get_provider", lambda _nome: provider)
+
+    restantes = [falhas]
+
+    def responder(http, request):
+        # Sem o resultado da busca no pedido, o agente começou de novo: busca.
+        if b"tool_result" not in request.read():
+            uso = {"type": "tool_use", "id": "tu1", "name": "busca_web", "input": {"query": "q"}}
+            return _resposta_da_anthropic(http, request, [uso], "tool_use")
+        if restantes[0]:
+            restantes[0] -= 1
+            return resposta_429(http, request)
+        texto = {"type": "text", "text": '{"campo": "ok"}'}
+        return _resposta_da_anthropic(http, request, [texto], "end_turn")
+
+    resposta_429 = pedidos.falha
+    pedidos.falha = responder
+    return buscas
+
+
+def _config_de_busca():
+    config = _config("anthropic", "claude-sonnet-5")
+    return replace(config, max_retries=3, search_config=SearchConfig(enabled=True))
+
+
+def test_429_no_agente_repete_so_a_chamada_ao_modelo(monkeypatch, pedidos_http):
+    buscas = _agente_com_429_depois_da_busca(monkeypatch, pedidos_http, falhas=1)
+
+    with pytest.warns(UserWarning, match="Tentativa 1/3 falhou"):
+        resultado = call_agent("texto", _Resposta, "Analise {texto}", _config_de_busca())
+
+    assert resultado["data"] == {"campo": "ok"}
+    assert len(buscas) == 1
+    # A busca, o 429 e a chamada repetida.
+    assert len(pedidos_http.feitos) == 3
+    assert resultado["_retry_info"]["retries"] == 1
+
+
+def test_429_que_esgota_as_tentativas_no_agente_nao_repete_as_buscas(
+    monkeypatch, pedidos_http, registro_da_falha
+):
+    buscas = _agente_com_429_depois_da_busca(monkeypatch, pedidos_http, falhas=3)
+
+    with (
+        pytest.warns(UserWarning, match=r"Tentativa [12]/3 falhou"),
+        pytest.raises(Exception) as falha,  # noqa: PT011 (a classe é a do langchain-anthropic)
+    ):
+        call_agent("texto", _Resposta, "Analise {texto}", _config_de_busca())
+
+    # Sai o erro da chamada, e não o embrulho que atravessa o laço de call_agent.
+    assert is_rate_limit_error(falha.value)
+    assert len(buscas) == 1
+    # A busca e as 3 tentativas da chamada seguinte.
+    assert len(pedidos_http.feitos) == 4
+    assert registro_da_falha(falha.value).attempts == 3
+
+
+def _tentar(handler, *, na_linha=True):
+    """Uma chamada pelo middleware das tentativas, na linha de call_agent ou fora dela."""
+    middleware = _model_call_retry(_config("anthropic", "claude-sonnet-5"))
+    token = _model_call_retries.set(_ModelCallRetries() if na_linha else None)
+    try:
+        return middleware.wrap_model_call(MagicMock(), handler)
+    finally:
+        _model_call_retries.reset(token)
+
+
+def test_middleware_repassa_a_resposta_fora_do_schema_sem_nova_tentativa():
+    chamadas = []
+
+    def handler(_request):
+        chamadas.append(1)
+        ferramenta = "Resposta"
+        raise StructuredOutputValidationError(ferramenta, ValueError("x"), AIMessage("{}"))
+
+    with pytest.raises(StructuredOutputValidationError):
+        _tentar(handler)
+    assert len(chamadas) == 1
+
+
+def test_middleware_repassa_a_parada_da_execucao():
+    def handler(_request):
+        msg = "cota"
+        raise ProviderUsageLimitError(msg)
+
+    with pytest.raises(ProviderUsageLimitError):
+        _tentar(handler)
+
+
+def test_middleware_fora_de_call_agent_chama_o_modelo_direto():
+    def handler(_request):
+        msg = "sem conexão"
+        raise ConnectionError(msg)
+
+    # Sem nova tentativa e sem o embrulho que só call_agent desfaz.
+    with pytest.raises(ConnectionError):
+        _tentar(handler, na_linha=False)

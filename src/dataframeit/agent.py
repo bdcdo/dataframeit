@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypedDict, cast
@@ -554,7 +555,8 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
         tools=[search_tool],
         system_prompt=system_prompt,
         response_format=response_format,
-        middleware=middleware,
+        # A última da lista é a mais próxima do modelo: repete só a chamada.
+        middleware=[*middleware, _model_call_retry(config)],
     )
     return SearchAgent(
         agent=agent,
@@ -642,13 +644,37 @@ def call_agent(  # noqa: PLR0913, PLR0917 (assinatura comum aos modos de busca, 
     def _on_failure(error: Exception, attempts: int) -> None:
         _set_failed_usage(error, usage_total, attempts=attempts)
 
-    return retry_with_backoff(
-        _call,
-        config.max_retries,
-        config.base_delay,
-        config.max_delay,
-        on_failure=_on_failure,
-    )
+    return _retry_agent(_call, config, usage_total, _on_failure)
+
+
+def _retry_agent(
+    call: Callable[[], dict[str, Any]],
+    config: LLMConfig,
+    usage_total: Usage,
+    on_failure: Callable[[Exception, int], None],
+) -> dict[str, Any]:
+    """O ``retry_with_backoff`` de uma linha do agente, com as tentativas de ``_model_call_retry``.
+
+    A falha da chamada ao modelo que já esgotou as tentativas dela sai sem
+    nova execução do agente, e as novas tentativas das chamadas entram nas da
+    linha.
+    """
+    retries = _ModelCallRetries()
+    token = _model_call_retries.set(retries)
+    try:
+        response = retry_with_backoff(
+            call, config.max_retries, config.base_delay, config.max_delay, on_failure=on_failure
+        )
+    except _ModelCallError as failed:
+        failure = failed
+    else:
+        response["_retry_info"]["retries"] += retries.count
+        return response
+    finally:
+        _model_call_retries.reset(token)
+    # Levantado fora do except, o erro da chamada não ganha o embrulho como contexto.
+    _set_failed_usage(failure.error, usage_total, attempts=failure.attempts)
+    raise failure.error
 
 
 def _run_agent(
@@ -752,6 +778,81 @@ def _without_thinking(messages: list[BaseMessage]) -> list[BaseMessage]:
 
 # Prefixo do id dos pedidos de correção da saída nativa no estado do agente.
 _CORRECTION_ID = "dataframeit-correcao-"
+
+
+@dataclass
+class _ModelCallRetries:
+    """As novas tentativas das chamadas ao modelo numa linha do agente."""
+
+    count: int = 0
+
+
+# O agente compilado é compartilhado entre linhas e threads; a contagem é a da
+# chamada de call_agent em curso.
+_model_call_retries: ContextVar[_ModelCallRetries | None] = ContextVar(
+    "_model_call_retries", default=None
+)
+
+
+class _ModelCallError(ProviderAbortError):
+    """Falha de uma chamada ao modelo do agente que já passou pelas tentativas.
+
+    Atravessa o laço de call_agent sem nova tentativa, como toda
+    ProviderAbortError, e call_agent levanta no lugar dela o erro da chamada.
+    """
+
+    def __init__(self, error: Exception, attempts: int) -> None:
+        super().__init__()
+        self.error = error
+        self.attempts = attempts
+
+
+def _model_call_retry(config: LLMConfig) -> AgentMiddleware[Any, Any]:
+    """Middleware que aplica o ``max_retries`` a cada chamada ao modelo do agente.
+
+    O SDK faz uma chamada por tentativa (``_sdk_single_attempt``), e repetir a
+    execução inteira do agente pagaria as buscas de novo: a nova tentativa
+    repete só a chamada que falhou, com a espera de ``retry_with_backoff``. A
+    resposta fora do schema não é falha da chamada e sai sem nova tentativa,
+    para a correção de ``_native_output_correction``.
+    """
+    from langchain.agents.middleware import ModelResponse, wrap_model_call  # noqa: PLC0415
+    from langchain.agents.structured_output import (  # noqa: PLC0415
+        StructuredOutputValidationError,
+    )
+
+    @wrap_model_call
+    def tentar(
+        request: ModelRequest[Any], handler: Callable[[ModelRequest[Any]], ModelResponse[Any]]
+    ) -> ModelResponse[Any]:
+        retries = _model_call_retries.get()
+        if retries is None:
+            # Fora de call_agent, sem o laço da linha, a chamada vai direto.
+            return handler(request)
+        attempts = 0
+
+        def call() -> dict[str, Any]:
+            nonlocal attempts
+            attempts += 1
+            try:
+                return {"response": handler(request)}
+            except StructuredOutputValidationError as error:
+                return {"output_error": error}
+
+        try:
+            result = retry_with_backoff(
+                call, config.max_retries, config.base_delay, config.max_delay
+            )
+        except ProviderAbortError:
+            raise
+        except Exception as error:
+            raise _ModelCallError(error, attempts) from error
+        retries.count += result["_retry_info"]["retries"]
+        if "output_error" in result:
+            raise result["output_error"]
+        return result["response"]
+
+    return tentar
 
 
 def _with_model_settings(settings: dict[str, Any]) -> AgentMiddleware[Any, Any]:
