@@ -18,7 +18,7 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from dataframeit import dataframeit
+from dataframeit import claude_code, dataframeit
 from dataframeit.claude_code import _build_json_system_prompt, call_claude_code
 from dataframeit.core import _empty_token_stats, _format_token_stats
 from dataframeit.errors import (
@@ -332,6 +332,40 @@ class TestEventLoopAtivo:
     def test_funciona_sem_loop_ativo(self, sdk_falso):
         resultado = _chamar()
 
+        assert resultado["data"]["sentimento"] == "positivo"
+
+    def test_resultado_chega_depois_de_varias_fatias_de_espera(self, sdk_falso, monkeypatch):
+        """A espera pela query que passa de uma fatia continua até o resultado."""
+        fatia_vencida = threading.Event()
+
+        class EventoObservado:
+            def __init__(self):
+                self._evento = threading.Event()
+
+            def set(self):
+                self._evento.set()
+
+            def wait(self, timeout=None):
+                if not (pronto := self._evento.wait(timeout)):
+                    fatia_vencida.set()
+                return pronto
+
+        async def query_lenta(prompt, options):
+            # Só termina depois de o thread principal esgotar uma fatia.
+            await asyncio.to_thread(fatia_vencida.wait, 30)
+            for mensagem in sdk_falso["mensagens_do_sdk"]:
+                yield mensagem
+
+        async def main():
+            return _chamar()
+
+        monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
+        monkeypatch.setattr(claude_code, "threading", types.SimpleNamespace(Event=EventoObservado))
+        monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
+
+        resultado = asyncio.run(main())
+
+        assert fatia_vencida.is_set()
         assert resultado["data"]["sentimento"] == "positivo"
 
     def test_ctrl_c_chega_ao_chamador_sem_esperar_a_query(self, sdk_falso, monkeypatch):
