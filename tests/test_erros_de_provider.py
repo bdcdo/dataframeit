@@ -292,6 +292,101 @@ def test_cota_esgotada_embrulhada_por_outra_excecao_tambem_interrompe():
     assert len(chamadas) == 1
 
 
+class _ErroDaAws(Exception):
+    """Exceção com a resposta e o corpo onde o botocore e o SDK da Anthropic guardam o erro."""
+
+    def __init__(self, response, body=None):
+        super().__init__("erro da AWS")
+        self.response = response
+        self.body = body
+
+
+def _no_botocore(codigo, mensagem):
+    return _ErroDaAws({"Error": {"Code": codigo, "Message": mensagem}})
+
+
+def _no_sdk_da_anthropic(codigo, mensagem, cabecalho="{}:http://internal.amazon.com/"):
+    """O código vem no cabeçalho, com um sufixo que é descartado, e a mensagem no corpo."""
+    resposta = SimpleNamespace(headers={"x-amzn-errortype": cabecalho.format(codigo)})
+    return _ErroDaAws(resposta, {"message": mensagem})
+
+
+def _com_namespace(codigo, mensagem):
+    """O namespace antes do '#', que o botocore também descarta."""
+    return _no_sdk_da_anthropic(codigo, mensagem, "com.amazon.bedrock#{}")
+
+
+POR_DIA = "Too many tokens per day, please wait before trying again."
+
+
+@pytest.mark.parametrize("fabrica", [_no_botocore, _no_sdk_da_anthropic, _com_namespace])
+@pytest.mark.parametrize(
+    ("codigo", "mensagem", "detalhe"),
+    [
+        ("ServiceQuotaExceededException", "exceeds the service quota", "cota de serviço"),
+        ("ThrottlingException", POR_DIA, "cota diária de tokens"),
+    ],
+)
+def test_cota_da_conta_na_aws_interrompe(fabrica, codigo, mensagem, detalhe):
+    chamadas, func = _falha_sempre(_embrulhada(fabrica(codigo, mensagem)))
+
+    with pytest.raises(ProviderUsageLimitError, match=detalhe):
+        retry_with_backoff(func, max_retries=3, base_delay=0.0)
+
+    assert len(chamadas) == 1
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [
+        pytest.param(
+            _ErroDaAws(
+                SimpleNamespace(headers={"x-amzn-errortype": "ThrottlingException"}),
+                {"type": "error", "error": {"type": "rate_limit_error", "message": POR_DIA}},
+            ),
+            id="corpo-da-api-da-anthropic",
+        ),
+        # O erro no meio do streaming traz o nome do membro do evento.
+        pytest.param(_no_botocore("throttlingException", POR_DIA), id="evento-do-streaming"),
+    ],
+)
+def test_cota_diaria_em_outros_formatos_do_erro_da_aws(erro):
+    assert "cota diária de tokens" in str(errors._usage_limit_error(erro))
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [
+        # O limite por minuto passa quando a janela vira.
+        pytest.param(
+            _no_botocore("ThrottlingException", "Too many requests, please wait"),
+            id="minuto-boto",
+        ),
+        pytest.param(
+            _no_sdk_da_anthropic("ThrottlingException", "Too many requests, please wait"),
+            id="minuto-anthropic",
+        ),
+        pytest.param(
+            _ErroDaAws({"Error": {"Code": "ThrottlingException"}}), id="boto-sem-mensagem"
+        ),
+        pytest.param(
+            _ErroDaAws(SimpleNamespace(headers={"x-amzn-errortype": "ThrottlingException"})),
+            id="anthropic-sem-corpo",
+        ),
+        # O "per day" só vale no ThrottlingException, e só na mensagem da AWS.
+        pytest.param(_no_botocore("ValidationException", POR_DIA), id="outro-codigo"),
+        # Sem o código da AWS na resposta.
+        pytest.param(_ErroDaAws({"ResponseMetadata": {"HTTPStatusCode": 429}}), id="sem-error"),
+        pytest.param(
+            _ErroDaAws(SimpleNamespace(headers={}), {"message": POR_DIA}), id="sem-cabecalho"
+        ),
+        pytest.param(_ErroDaAws(None), id="sem-resposta"),
+    ],
+)
+def test_outras_respostas_da_aws_nao_viram_cota(erro):
+    assert errors._usage_limit_error(erro) is None
+
+
 @pytest.mark.parametrize(
     ("fabrica", "detalhe"),
     [
