@@ -1951,24 +1951,60 @@ def is_rate_limit_error(error: Exception) -> bool:
     return any(_matches_error_pattern(pattern, error_str) for pattern in rate_limit_patterns)
 
 
+def _aws_error_code(error: BaseException) -> str | None:
+    """O código de erro da AWS que a própria exceção declara, se houver.
+
+    No ClientError do botocore (bedrock, bedrock_converse), é o
+    `response["Error"]["Code"]`. No SDK da Anthropic (anthropic_bedrock,
+    bedrock_mantle_anthropic), é o cabeçalho `x-amzn-errortype` da resposta,
+    de onde o botocore também o tira, como 'ThrottlingException:http://...',
+    sem o sufixo depois dos dois-pontos.
+    """
+    response = getattr(error, "response", None)
+    if isinstance(response, Mapping):
+        details = response.get("Error")
+        code = details.get("Code") if isinstance(details, Mapping) else None
+    else:
+        headers = getattr(response, "headers", None)
+        code = headers.get("x-amzn-errortype") if isinstance(headers, Mapping) else None
+    return code.split(":", 1)[0] if isinstance(code, str) else None
+
+
 def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
     """Cota de uso esgotada, que só se resolve na conta e interrompe a execução.
 
-    O `insufficient_quota` da OpenAI chega como 429: repetir a linha não traz
-    crédito, e reduzir os workers não ajuda. O código é lido do atributo `code`
-    que o SDK preenche com o corpo da resposta, na exceção ou numa causa
-    explícita. O limite do plano do Tavily e o crédito esgotado do Exa são
-    convertidos na própria ferramenta de busca, onde o status é lido.
+    Repetir a linha não resolve, e reduzir os workers não ajuda. Os códigos são
+    lidos da exceção ou de uma causa explícita:
+
+    - o `insufficient_quota` da OpenAI, que chega como 429, no atributo `code`
+      que o SDK preenche com o corpo da resposta;
+    - o `ServiceQuotaExceededException` da AWS, a cota de serviço da conta, que
+      o InvokeModel devolve como 400 (`_aws_error_code`);
+    - a cota diária de tokens da conta na AWS, que chega como o mesmo
+      `ThrottlingException` 429 do limite por minuto. Só o texto os distingue:
+      o diário diz "per day", e o por minuto, que a execução repete reduzindo
+      os workers, não.
+
+    O limite do plano do Tavily e o crédito esgotado do Exa são convertidos na
+    própria ferramenta de busca, onde o status é lido.
     """
-    if any(
-        getattr(current, "code", None) == "insufficient_quota"
-        for current in _explicit_cause_chain(error)
-    ):
-        return ProviderUsageLimitError(
-            "cota da conta no provider de LLM esgotada; adicione crédito "
-            f"({shown_error_text(error)})"
-        )
-    return None
+    for current in _explicit_cause_chain(error):
+        if getattr(current, "code", None) == "insufficient_quota":
+            reason = "cota da conta no provider de LLM esgotada; adicione crédito"
+            break
+        aws_code = _aws_error_code(current)
+        if aws_code == "ServiceQuotaExceededException":
+            reason = "cota de serviço da conta na AWS excedida; peça aumento no Service Quotas"
+            break
+        if aws_code == "ThrottlingException" and "per day" in _matched_text(current):
+            reason = (
+                "cota diária de tokens da conta na AWS esgotada; espere a renovação "
+                "ou peça aumento no Service Quotas"
+            )
+            break
+    else:
+        return None
+    return ProviderUsageLimitError(f"{reason} ({shown_error_text(error)})")
 
 
 # Maior expoente do backoff. Com base_delay float, base_delay * 2**1024

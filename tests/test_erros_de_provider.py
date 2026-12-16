@@ -292,6 +292,70 @@ def test_cota_esgotada_embrulhada_por_outra_excecao_tambem_interrompe():
     assert len(chamadas) == 1
 
 
+class _ErroDaAws(Exception):
+    """Exceção com a resposta onde o botocore e o SDK da Anthropic guardam o código da AWS."""
+
+    def __init__(self, mensagem, response):
+        super().__init__(mensagem)
+        self.response = response
+
+
+def _no_botocore(codigo):
+    return {"Error": {"Code": codigo}, "ResponseMetadata": {"HTTPStatusCode": 400}}
+
+
+def _no_sdk_da_anthropic(codigo):
+    """O cabeçalho do Bedrock traz o código com um sufixo, que é descartado."""
+    return SimpleNamespace(headers={"x-amzn-errortype": f"{codigo}:http://internal.amazon.com/"})
+
+
+POR_DIA = "Too many tokens per day, please wait before trying again."
+
+
+@pytest.mark.parametrize("resposta", [_no_botocore, _no_sdk_da_anthropic])
+@pytest.mark.parametrize(
+    ("codigo", "mensagem", "detalhe"),
+    [
+        ("ServiceQuotaExceededException", "exceeds the service quota", "cota de serviço"),
+        ("ThrottlingException", POR_DIA, "cota diária de tokens"),
+    ],
+)
+def test_cota_da_conta_na_aws_interrompe(resposta, codigo, mensagem, detalhe):
+    erro = _embrulhada(_ErroDaAws(mensagem, resposta(codigo)))
+    chamadas, func = _falha_sempre(erro)
+
+    with pytest.raises(ProviderUsageLimitError, match=detalhe):
+        retry_with_backoff(func, max_retries=3, base_delay=0.0)
+
+    assert len(chamadas) == 1
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [
+        # O limite por minuto passa quando a janela vira.
+        _ErroDaAws("Too many requests, please wait", _no_botocore("ThrottlingException")),
+        _ErroDaAws("Too many requests, please wait", _no_sdk_da_anthropic("ThrottlingException")),
+        # O "per day" só vale no ThrottlingException.
+        _ErroDaAws(POR_DIA, _no_botocore("ValidationException")),
+        # Sem o código da AWS na resposta.
+        _ErroDaAws(POR_DIA, {"ResponseMetadata": {"HTTPStatusCode": 429}}),
+        _ErroDaAws(POR_DIA, SimpleNamespace(headers={})),
+        _ErroDaAws(POR_DIA, None),
+    ],
+    ids=[
+        "minuto-boto",
+        "minuto-anthropic",
+        "outro-codigo",
+        "sem-error",
+        "sem-cabecalho",
+        "sem-resposta",
+    ],
+)
+def test_outras_respostas_da_aws_nao_viram_cota(erro):
+    assert errors._usage_limit_error(erro) is None
+
+
 @pytest.mark.parametrize(
     ("fabrica", "detalhe"),
     [

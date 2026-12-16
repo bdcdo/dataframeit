@@ -9,6 +9,7 @@ import json
 import sys
 from typing import Any
 
+import pandas as pd
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -17,9 +18,11 @@ from pydantic import BaseModel, Field
 from dataframeit import dataframeit
 from dataframeit.agent import build_search_agent
 from dataframeit.errors import (
+    ProviderUsageLimitError,
     get_friendly_error_message,
     is_rate_limit_error,
     is_recoverable_error,
+    retry_with_backoff,
     validate_provider_dependencies,
 )
 from dataframeit.llm import (
@@ -39,7 +42,11 @@ pytest.importorskip("langchain_google_vertexai")
 botocore_client = pytest.importorskip("botocore.client")
 ClientError = pytest.importorskip("botocore.exceptions").ClientError
 ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+import httpx2  # noqa: E402
+from anthropic import APIStatusError  # noqa: E402
+from anthropic._error_classes import make_status_error  # noqa: E402
 from anthropic.resources.messages import Messages  # noqa: E402
+from anthropic.types import Message  # noqa: E402
 
 TEMPLATE = "Instruções fixas.\n\nTexto a analisar:\n{texto}"
 MARCA = {"type": "ephemeral"}
@@ -89,8 +96,8 @@ def _interceptar(monkeypatch, *respostas):
     """Guarda o corpo de cada chamada; sem ``respostas``, interrompe antes da rede.
 
     O ChatBedrockConverse e o ChatBedrock chamam o boto3, que devolve as
-    ``respostas`` em ordem; os derivados do ChatAnthropic passam por
-    ``_create``; o ChatAnthropicVertex, pelo SDK.
+    ``respostas`` em ordem, e levanta a que for exceção; os derivados do
+    ChatAnthropic passam por ``_create``; o ChatAnthropicVertex, pelo SDK.
     """
     corpos: list[dict[str, Any]] = []
     fila = iter(respostas)
@@ -99,7 +106,10 @@ def _interceptar(monkeypatch, *respostas):
         if "body" in params:
             params = {**params, "body": json.loads(params["body"])}
         corpos.append(params.get("body", params))
-        return next(fila) if respostas else _interromper()
+        resposta = next(fila) if respostas else _interromper()
+        if isinstance(resposta, Exception):
+            raise resposta
+        return resposta
 
     def guardar(payload):
         corpos.append(payload)
@@ -652,3 +662,169 @@ def test_status_do_client_error_decide_a_tentativa(codigo, status, recuperavel, 
 
     assert is_recoverable_error(erro) is recuperavel
     assert is_rate_limit_error(erro) is limite
+
+
+# =============================================================================
+# Cota da conta esgotada na AWS
+# =============================================================================
+
+# Os textos do ThrottlingException vêm de relatos de usuários (o re:Post da AWS e
+# runbooks de terceiros): a documentação da AWS descreve a cota diária de tokens
+# ("Cross-Model Max Tokens Per Day"), mas não o erro que ela devolve.
+POR_DIA = "Too many tokens per day, please wait before trying again."
+POR_MINUTO = ("Too many requests, please wait before trying again.", "Too many tokens, please wait")
+# O texto do ServiceQuotaExceededException no modelo de serviço do botocore.
+COTA_DE_SERVICO = "Your request exceeds the service quota for your account."
+
+
+def _erro_do_sdk_da_anthropic(codigo, status, mensagem):
+    """O erro que o SDK da Anthropic monta da resposta do Bedrock.
+
+    O Bedrock devolve o código no cabeçalho x-amzn-errortype e o corpo com
+    `message` no topo, sem o objeto `error` da API da Anthropic.
+    """
+    url = "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/invoke"
+    resposta = httpx2.Response(
+        status,
+        headers={
+            "x-amzn-errortype": f"{codigo}:http://internal.amazon.com/coral/com.amazon.bedrock/"
+        },
+        json={"message": mensagem},
+        request=httpx2.Request("POST", url),
+    )
+    return make_status_error(f"Error code: {status}", body={"message": mensagem}, response=resposta)
+
+
+def _falha_sempre(erro):
+    chamadas = []
+
+    def func():
+        chamadas.append(1)
+        raise erro
+
+    return chamadas, func
+
+
+@pytest.mark.parametrize("fabrica", [_client_error, _erro_do_sdk_da_anthropic])
+@pytest.mark.parametrize(
+    ("codigo", "status", "mensagem", "detalhe"),
+    [
+        ("ServiceQuotaExceededException", 400, COTA_DE_SERVICO, "cota de serviço da conta"),
+        ("ThrottlingException", 429, POR_DIA, "cota diária de tokens"),
+    ],
+)
+def test_cota_da_conta_na_aws_interrompe_sem_nova_tentativa(
+    fabrica, codigo, status, mensagem, detalhe
+):
+    """O botocore (bedrock, bedrock_converse) e o SDK da Anthropic (anthropic_bedrock e Mantle)."""
+    erro = fabrica(codigo, status, mensagem)
+    chamadas, func = _falha_sempre(erro)
+
+    with pytest.raises(ProviderUsageLimitError, match=detalhe) as levantado:
+        retry_with_backoff(func, max_retries=3, base_delay=0.0)
+
+    assert len(chamadas) == 1
+    assert levantado.value.__cause__ is erro
+    caixa = get_friendly_error_message(erro, "bedrock_converse")
+    assert "COTA DE USO ESGOTADA" in caixa
+    assert "LIMITE DE REQUISIÇÕES" not in caixa
+
+
+@pytest.mark.filterwarnings("ignore:Tentativa:UserWarning")
+@pytest.mark.parametrize("fabrica", [_client_error, _erro_do_sdk_da_anthropic])
+@pytest.mark.parametrize("mensagem", POR_MINUTO)
+def test_limite_por_minuto_da_aws_segue_com_nova_tentativa(fabrica, mensagem):
+    """O ThrottlingException sem "per day" passa quando a janela de um minuto vira."""
+    erro = fabrica("ThrottlingException", 429, mensagem)
+    chamadas, func = _falha_sempre(erro)
+
+    with pytest.raises(APIStatusError if fabrica is _erro_do_sdk_da_anthropic else ClientError):
+        retry_with_backoff(func, max_retries=2, base_delay=0.0)
+
+    assert len(chamadas) == 2
+    assert is_rate_limit_error(erro) is True
+
+
+def _linhas():
+    return pd.DataFrame({"texto": ["a", "b", "c", "d"]})
+
+
+def _confere_interrupcao(resultado):
+    """A linha 1 foi processada; a da cota e as seguintes ficam sem status, para o resume."""
+    status = resultado["_dataframeit_status"]
+    assert status[0] == "processed"
+    assert status[1:].isna().all()
+
+
+@pytest.mark.parametrize(
+    ("codigo", "status", "mensagem", "detalhe"),
+    [
+        ("ServiceQuotaExceededException", 400, COTA_DE_SERVICO, "cota de serviço"),
+        ("ThrottlingException", 429, POR_DIA, "cota diária"),
+    ],
+)
+def test_execucao_no_converse_para_na_cota_e_deixa_as_linhas_para_o_resume(
+    monkeypatch, codigo, status, mensagem, detalhe
+):
+    _interceptar(
+        monkeypatch,
+        _resposta_em_texto('{"campo": "x"}'),
+        _client_error(codigo, status, mensagem),
+    )
+
+    with pytest.warns(UserWarning, match=rf"interrompida.*{detalhe}.*resume=True"):
+        resultado = dataframeit(
+            _linhas(),
+            Resposta,
+            TEMPLATE,
+            provider="bedrock_converse",
+            model="us.anthropic.claude-opus-5-5",
+        )
+
+    _confere_interrupcao(resultado)
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("anthropic_bedrock", "global.anthropic.claude-sonnet-5"),
+        ("bedrock_mantle_anthropic", "anthropic.claude-sonnet-5"),
+    ],
+)
+def test_execucao_no_sdk_da_anthropic_para_na_cota_diaria(monkeypatch, provider, model):
+    """A resposta da linha 1 passa pelo langchain-anthropic; a da linha 2 é a cota."""
+    chamadas = []
+    cota = _erro_do_sdk_da_anthropic("ThrottlingException", 429, POR_DIA)
+
+    class _Bruta:
+        def parse(self):
+            return Message(
+                id="m",
+                type="message",
+                role="assistant",
+                model=model,
+                content=[{"type": "text", "text": '{"campo": "x"}'}],
+                stop_reason="end_turn",
+                usage={"input_tokens": 1, "output_tokens": 1},
+            )
+
+    def criar(self, payload):
+        chamadas.append(payload)
+        if len(chamadas) == 1:
+            return _Bruta()
+        raise cota
+
+    monkeypatch.setattr(ChatAnthropic, "_create", criar)
+
+    with pytest.warns(UserWarning, match=r"interrompida.*cota diária.*resume=True"):
+        resultado = dataframeit(
+            _linhas(),
+            Resposta,
+            TEMPLATE,
+            provider=provider,
+            model=model,
+            model_kwargs={"region_name": "us-east-1"},
+        )
+
+    _confere_interrupcao(resultado)
+    assert len(chamadas) == 2
