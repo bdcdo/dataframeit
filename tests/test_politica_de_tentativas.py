@@ -181,22 +181,6 @@ def _data_http(segundos, *, com_fuso=True):
     return format_datetime(instante if com_fuso else instante.replace(tzinfo=None), usegmt=com_fuso)
 
 
-def _primeira_espera(cabecalhos, monkeypatch):
-    """A espera antes da segunda tentativa, com backoff de 1 s e teto de 20 s."""
-    esperas = []
-    monkeypatch.setattr("dataframeit.errors.time.sleep", esperas.append)
-    monkeypatch.setattr("dataframeit.errors.random.uniform", lambda *_: 0)
-    erro = _falha_com(cabecalhos)
-
-    def falha():
-        raise erro
-
-    with pytest.warns(UserWarning, match="Tentativa 1/2"), pytest.raises(ProviderTransientError):
-        retry_with_backoff(falha, max_retries=2, base_delay=1.0, max_delay=20.0)
-    (espera,) = esperas
-    return espera
-
-
 @pytest.mark.parametrize(
     ("cabecalhos", "espera"),
     [
@@ -214,13 +198,104 @@ def _primeira_espera(cabecalhos, monkeypatch):
         ({}, 1.0),
     ],
 )
-def test_espera_usa_o_retry_after_da_resposta(cabecalhos, espera, monkeypatch):
-    assert _primeira_espera(cabecalhos, monkeypatch) == espera
+def test_espera_usa_o_retry_after_da_resposta(cabecalhos, espera, primeira_espera):
+    assert primeira_espera(_falha_com(cabecalhos)) == espera
 
 
-def test_espera_usa_a_data_http_do_retry_after(monkeypatch):
+def test_espera_usa_a_data_http_do_retry_after(primeira_espera):
     # A data HTTP tem resolução de segundos.
-    assert 10.0 <= _primeira_espera({"retry-after": _data_http(12)}, monkeypatch) <= 12.0
+    assert 10.0 <= primeira_espera(_falha_com({"retry-after": _data_http(12)})) <= 12.0
+
+
+# =============================================================================
+# A espera respeita o retryDelay do RetryInfo do Gemini
+# =============================================================================
+
+
+def _erro_do_gemini(pedidos_http, resposta):
+    """A exceção que o ChatGoogleGenerativeAI levanta quando a API responde ``resposta``."""
+    pytest.importorskip("langchain_google_genai")
+    if _versao("langchain-google-genai") < (4,):
+        pytest.skip("langchain-google-genai anterior ao 4.0 não passa pelo httpx")
+    pedidos_http.falha = lambda http, request: resposta(http, request)
+    llm = chat_model(_config("google_genai", "gemini-3.8-flash"))
+    with pytest.raises(Exception) as falha:  # noqa: PT011 (a classe muda com a versão da integração)
+        llm.invoke([HumanMessage("oi")])
+    return falha.value
+
+
+def _429_do_google(corpo):
+    def resposta(http, request):
+        return http.Response(429, json=corpo, request=request)
+
+    return resposta
+
+
+@pytest.mark.parametrize(
+    ("atraso", "espera"),
+    [
+        ("12.5s", 12.5),
+        # Menor que o backoff: vale o backoff.
+        ("0.2s", 1.0),
+        # Acima de max_delay: vale o teto.
+        ("120s", 20.0),
+        # Fora do formato da Duration em JSON: vale o backoff.
+        ("12", 1.0),
+        ("infs", 1.0),
+        (12, 1.0),
+    ],
+)
+def test_espera_usa_o_retry_delay_do_gemini(
+    atraso, espera, pedidos_http, primeira_espera, corpo_429_do_google
+):
+    cota = {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": []}
+    corpo = corpo_429_do_google(cota, retry_info=atraso)
+
+    assert primeira_espera(_erro_do_gemini(pedidos_http, _429_do_google(corpo))) == espera
+
+
+def test_429_do_gemini_sem_retry_info_usa_o_backoff(
+    pedidos_http, primeira_espera, corpo_429_do_google
+):
+    erro = _erro_do_gemini(pedidos_http, _429_do_google(corpo_429_do_google()))
+
+    assert primeira_espera(erro) == 1.0
+
+
+def test_429_do_gemini_sem_corpo_json_usa_o_backoff(pedidos_http, primeira_espera):
+    erro = _erro_do_gemini(
+        pedidos_http, lambda http, request: http.Response(429, text="slow down", request=request)
+    )
+
+    assert primeira_espera(erro) == 1.0
+
+
+def test_retry_after_prevalece_sobre_o_retry_info(
+    pedidos_http, primeira_espera, corpo_429_do_google
+):
+    def resposta(http, request):
+        corpo = corpo_429_do_google(retry_info="12s")
+        return http.Response(429, headers={"retry-after": "3"}, json=corpo, request=request)
+
+    assert primeira_espera(_erro_do_gemini(pedidos_http, resposta)) == 3.0
+
+
+def test_retry_info_no_corpo_do_erro_do_sdk_da_anthropic(primeira_espera, corpo_429_do_google):
+    """O Claude no Vertex AI: o SDK da Anthropic guarda o corpo JSON do erro em ``body``."""
+    anthropic = pytest.importorskip("anthropic")
+    resposta = httpx.Response(429, request=httpx.Request("POST", "https://vertex.local"))
+    erro = anthropic.RateLimitError(
+        "429", response=resposta, body=corpo_429_do_google(retry_info="6s")
+    )
+
+    assert primeira_espera(erro) == 6.0
+
+
+def test_detalhe_que_nao_e_dict_nem_protobuf_e_ignorado(primeira_espera, corpo_429_do_google):
+    erro = ProviderTransientError("429")
+    erro.details = corpo_429_do_google("texto", retry_info="4s")  # ty: ignore[unresolved-attribute]
+
+    assert primeira_espera(erro) == 4.0
 
 
 # Agente de busca: a nova tentativa repete só a chamada ao modelo que falhou.

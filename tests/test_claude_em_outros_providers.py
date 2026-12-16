@@ -1001,3 +1001,116 @@ def test_config_do_botocore_com_retries_prevalece(provider, pedidos):
     _invocar(provider, {"config": config_do_botocore(retries={"total_max_attempts": 2})})
 
     assert len(pedidos) == 2
+
+
+# =============================================================================
+# A espera respeita o retryDelay do RetryInfo do Vertex AI
+# =============================================================================
+#
+# O 429 é montado como cada SDK o monta: o google.api_core tira os detalhes do
+# status do gRPC (protobuf) ou do corpo JSON do REST, e o SDK da Anthropic
+# guarda o corpo JSON em `body`.
+
+
+def _status_do_grpc(*detalhes):
+    """O google.rpc.Status do 429 com os detalhes, como o servidor o manda no gRPC."""
+    any_pb2 = importlib.import_module("google.protobuf.any_pb2")
+    status_pb2 = importlib.import_module("google.rpc.status_pb2")
+    # 8 é o RESOURCE_EXHAUSTED do gRPC.
+    status = status_pb2.Status(code=8, message="Quota exceeded")
+    for detalhe in detalhes:
+        empacotado = any_pb2.Any()
+        empacotado.Pack(detalhe)
+        status.details.append(empacotado)
+    return status
+
+
+def _erro_do_grpc(status):
+    """A exceção do google.api_core para a chamada gRPC que terminou com ``status``."""
+    grpc = importlib.import_module("grpc")
+
+    class Chamada(grpc.RpcError, grpc.Call):
+        def code(self):
+            return grpc.StatusCode.RESOURCE_EXHAUSTED
+
+        def details(self):
+            return status.message
+
+        def trailing_metadata(self):
+            return (("grpc-status-details-bin", status.SerializeToString()),)
+
+        def initial_metadata(self):
+            return ()
+
+        def is_active(self):
+            return False
+
+        def time_remaining(self):
+            return None
+
+        def cancel(self):
+            return False
+
+        def add_callback(self, callback):
+            return False
+
+    return importlib.import_module("google.api_core.exceptions").from_grpc_error(Chamada())
+
+
+def _erro_do_rest(corpo):
+    """A exceção do google.api_core para a resposta REST com o corpo JSON ``corpo``."""
+    requests = importlib.import_module("requests")
+    resposta = requests.Response()
+    resposta.status_code = 429
+    resposta._content = json.dumps(corpo).encode()
+    resposta.request = requests.Request("POST", "https://us-east5-aiplatform.googleapis.com").prepare()
+    return importlib.import_module("google.api_core.exceptions").from_http_response(resposta)
+
+
+def _erro_do_chat_vertex_ai(monkeypatch, erro):
+    """A exceção que o ChatVertexAI levanta quando o cliente GAPIC levanta ``erro``."""
+    cliente_gapic = importlib.import_module(
+        "google.cloud.aiplatform_v1beta1.services.prediction_service"
+    ).PredictionServiceClient
+
+    def gapic(self, request=None, **kwargs):
+        raise erro
+
+    monkeypatch.setattr(cliente_gapic, "generate_content", gapic)
+    with pytest.raises(type(erro)) as falha:
+        _modelo("google_vertexai", {}).invoke("oi")
+    return falha.value
+
+
+def test_espera_usa_o_retry_delay_do_gapic_pelo_grpc(monkeypatch, primeira_espera):
+    error_details_pb2 = importlib.import_module("google.rpc.error_details_pb2")
+    duration_pb2 = importlib.import_module("google.protobuf.duration_pb2")
+    status = _status_do_grpc(
+        error_details_pb2.QuotaFailure(),
+        error_details_pb2.RetryInfo(retry_delay=duration_pb2.Duration(seconds=7, nanos=500_000_000)),
+    )
+
+    erro = _erro_do_chat_vertex_ai(monkeypatch, _erro_do_grpc(status))
+
+    assert primeira_espera(erro) == 7.5
+
+
+def test_espera_usa_o_retry_delay_do_gapic_pelo_rest(
+    monkeypatch, primeira_espera, corpo_429_do_google
+):
+    erro = _erro_do_rest(corpo_429_do_google(retry_info="9s"))
+
+    assert primeira_espera(_erro_do_chat_vertex_ai(monkeypatch, erro)) == 9.0
+
+
+def test_espera_usa_o_retry_delay_do_claude_no_vertex_ai(
+    pedidos, pedidos_http, primeira_espera, corpo_429_do_google
+):
+    def resposta(http, request):
+        return http.Response(429, json=corpo_429_do_google(retry_info="6s"), request=request)
+
+    pedidos_http.falha = resposta
+    with pytest.raises(anthropic.RateLimitError) as falha:
+        _modelo("google_anthropic_vertex", {}).invoke("oi")
+
+    assert primeira_espera(falha.value) == 6.0

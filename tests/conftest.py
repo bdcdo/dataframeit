@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dataframeit.errors import retry_with_backoff
 from dataframeit.llm import _FailedCallUsage, _take_failed_usage
 
 
@@ -85,3 +86,54 @@ def pedidos_http(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     # As esperas do laço do SDK, quando ele repete, não alongam o teste.
     monkeypatch.setattr("time.sleep", lambda _segundos: None)
     return estado
+
+
+@pytest.fixture
+def primeira_espera(monkeypatch: pytest.MonkeyPatch) -> Callable[[BaseException], float]:
+    """A espera de ``retry_with_backoff`` antes da segunda tentativa, quando a primeira levanta o erro.
+
+    O backoff da primeira espera é 1 s, e o teto (``max_delay``), 20 s. O
+    ``time.sleep`` é trocado na medição, depois das demais fixtures, como
+    ``pedidos_http``, que também o trocam.
+    """
+
+    def medir(erro: BaseException) -> float:
+        esperas: list[float] = []
+        monkeypatch.setattr("dataframeit.errors.time.sleep", esperas.append)
+        monkeypatch.setattr("dataframeit.errors.random.uniform", lambda *_: 0)
+
+        def falha() -> dict:
+            raise erro
+
+        with pytest.warns(UserWarning, match="Tentativa 1/2"), pytest.raises(type(erro)):
+            retry_with_backoff(falha, max_retries=2, base_delay=1.0, max_delay=20.0)
+        (espera,) = esperas
+        return espera
+
+    return medir
+
+
+@pytest.fixture
+def corpo_429_do_google() -> Callable[..., dict]:
+    """O corpo JSON do 429 do Gemini e do Vertex AI, com os detalhes do erro.
+
+    ``retry_info`` monta o detalhe ``google.rpc.RetryInfo``; os demais
+    detalhes vão como vierem.
+    """
+
+    def corpo(*detalhes: object, retry_info: object = None) -> dict:
+        if retry_info is not None:
+            detalhes = (*detalhes, {"@type": RETRY_INFO, "retryDelay": retry_info})
+        return {
+            "error": {
+                "code": 429,
+                "message": "Resource exhausted. Please try again later.",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": list(detalhes),
+            }
+        }
+
+    return corpo
+
+
+RETRY_INFO = "type.googleapis.com/google.rpc.RetryInfo"

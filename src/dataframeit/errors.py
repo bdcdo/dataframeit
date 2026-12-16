@@ -2052,29 +2052,85 @@ _MAX_BACKOFF_EXPONENT = 1023
 
 
 def _retry_after_seconds(error: BaseException) -> float | None:
-    """A espera, em segundos, que a resposta HTTP do erro pede; None sem ela.
+    """A espera, em segundos, que a resposta do erro pede; None sem ela.
 
-    Lê o `retry-after-ms` e o `retry-after` (em segundos ou data HTTP) da
-    resposta que a exceção, ou uma causa explícita, guarda, como os SDKs da
-    OpenAI, da Anthropic e do Groq, que respondem com eles ao 429, faziam nas
-    tentativas próprias, desligadas pelo dataframeit.
+    Na exceção e em cada causa explícita, nesta ordem, lê os cabeçalhos HTTP
+    `retry-after-ms` e `retry-after` (em segundos ou data HTTP), com que a
+    OpenAI, a Anthropic e o Groq respondem ao 429, e o `retryDelay` do
+    `google.rpc.RetryInfo`, com que o Gemini e o Vertex AI respondem.
     """
     for current in _explicit_cause_chain(error):
-        headers = getattr(getattr(current, "response", None), "headers", None)
-        if not isinstance(headers, Mapping):
-            continue
-        milliseconds = _finite_float(headers.get("retry-after-ms"))
-        if milliseconds is not None:
-            return milliseconds / 1000
-        value = headers.get("retry-after")
-        seconds = _finite_float(value)
+        seconds = _header_retry_after(current)
         if seconds is None:
-            # Sem o cabeçalho, o parsedate_to_datetime levanta ValueError; a data
-            # sem fuso ('-0000') sai ingênua, e a subtração levanta TypeError.
-            with suppress(TypeError, ValueError):
-                seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+            seconds = _retry_info_delay(current)
         if seconds is not None:
             return seconds
+    return None
+
+
+def _header_retry_after(error: BaseException) -> float | None:
+    """O `retry-after-ms` ou o `retry-after` da resposta HTTP que a exceção guarda."""
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    milliseconds = _finite_float(headers.get("retry-after-ms"))
+    if milliseconds is not None:
+        return milliseconds / 1000
+    value = headers.get("retry-after")
+    seconds = _finite_float(value)
+    if seconds is None:
+        # Sem o cabeçalho, o parsedate_to_datetime levanta ValueError; a data
+        # sem fuso ('-0000') sai ingênua, e a subtração levanta TypeError.
+        with suppress(TypeError, ValueError):
+            seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+    return seconds
+
+
+# O `@type` do RetryInfo nos detalhes do erro em JSON e o nome da mensagem
+# protobuf, nos detalhes que o google.api_core tira do status do gRPC.
+_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo"
+_RETRY_INFO_MESSAGE = "google.rpc.RetryInfo"
+
+
+def _retry_info_delay(error: BaseException) -> float | None:
+    """O `retryDelay` do `google.rpc.RetryInfo` nos detalhes da exceção; None sem ele.
+
+    Cada SDK guarda os detalhes num lugar: o google-genai, o corpo JSON do erro
+    em `details`; o SDK da Anthropic (o Claude no Vertex AI), em `body`; o
+    google.api_core, a lista dos detalhes em `details`, em JSON no REST e em
+    mensagens protobuf no gRPC.
+    """
+    for detail in _google_error_details(error):
+        if isinstance(detail, Mapping):
+            if detail.get("@type") == _RETRY_INFO_TYPE:
+                return _json_duration_seconds(detail.get("retryDelay"))
+        elif getattr(getattr(detail, "DESCRIPTOR", None), "full_name", None) == _RETRY_INFO_MESSAGE:
+            delay = detail.retry_delay  # ty: ignore[unresolved-attribute]
+            return delay.seconds + delay.nanos / 1e9
+    return None
+
+
+def _google_error_details(error: BaseException) -> list[object]:
+    """Os detalhes do erro do Google, como a exceção os guarda; vazio sem eles.
+
+    O `body` vem antes: no SDK da Anthropic, `details` é a conversão do mesmo
+    campo nos modelos do SDK, e o `body` guarda o JSON cru.
+    """
+    for name in ("body", "details"):
+        value = getattr(error, name, None)
+        if isinstance(value, Mapping):
+            # O corpo JSON: {"error": {"details": [...]}}.
+            body = value.get("error")
+            value = body.get("details") if isinstance(body, Mapping) else None
+        if isinstance(value, list):
+            return value
+    return []
+
+
+def _json_duration_seconds(value: object) -> float | None:
+    """Os segundos da `google.protobuf.Duration` em JSON ('20s', '0.5s'); None se inválida."""
+    if isinstance(value, str) and value.endswith("s"):
+        return _finite_float(value[:-1])
     return None
 
 
