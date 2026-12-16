@@ -12,6 +12,7 @@ precisam do grupo ``claude-cloud``, têm os mesmos testes em
 import re
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -87,9 +88,17 @@ CASOS = {
 }
 
 
+def _versao(pacote):
+    return tuple(int(parte) for parte in re.findall(r"\d+", version(pacote))[:3])
+
+
 def _invocar(pedidos, provider, do_usuario):
     modelo, model_kwargs, _ = CASOS[provider]
     pytest.importorskip(_infer_provider_info(provider)["package"])
+    # Antes do 4.0, o langchain-google-genai chama a API pelo gRPC, fora do
+    # transporte httpx que o teste observa.
+    if provider == "google_genai" and _versao("langchain-google-genai") < (4,):
+        pytest.skip("langchain-google-genai anterior ao 4.0 não passa pelo httpx")
     # O laço do ChatMistralAI repete só a falha de conexão.
     if provider == "mistralai":
         pedidos.falha = _sem_conexao

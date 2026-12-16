@@ -982,6 +982,19 @@ def test_config_do_botocore_mantem_os_prazos_e_ganha_as_tentativas(provider, ped
 
 
 @pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_config_do_botocore_com_timeout_fica_em_uma_chamada(provider, pedidos):
+    """Com timeout, o langchain-aws mescla retries None sobre o config."""
+    config_do_botocore = importlib.import_module("botocore.config").Config
+
+    llm = _modelo(provider, {"config": config_do_botocore(read_timeout=9), "timeout": 5})
+
+    assert llm.client.meta.config.read_timeout == 5
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        llm.invoke("oi")
+    assert len(pedidos) == 1
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
 def test_config_do_botocore_com_retries_prevalece(provider, pedidos):
     config_do_botocore = importlib.import_module("botocore.config").Config
 

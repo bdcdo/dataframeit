@@ -1069,10 +1069,12 @@ def _sdk_single_attempt(provider: str, kwargs: dict[str, Any]) -> dict[str, Any]
 
     O que o usuário escolheu em ``model_kwargs`` prevalece: o ``max_retries``, o
     alias ``retries`` do ChatGoogleGenerativeAI e, no Bedrock, o ``config`` do
-    botocore que traz ``retries``. No Bedrock com ``config`` sem ``retries``, as
-    tentativas entram nesse ``config``: o langchain-aws mesclaria o
-    ``max_retries`` com ``connect_timeout`` e ``read_timeout`` None, que apagam
-    os prazos do ``config`` do usuário.
+    botocore que traz ``retries``. No Bedrock com ``config`` sem ``retries`` e
+    sem ``timeout``, as tentativas entram nesse ``config``: o langchain-aws
+    mesclaria o ``max_retries`` com ``connect_timeout`` e ``read_timeout`` None,
+    que apagam os prazos do ``config`` do usuário. Com ``timeout``, o
+    langchain-aws mescla os prazos dele com ``retries`` None, que apagaria as
+    tentativas postas no ``config``, e o ``max_retries`` vai junto com eles.
     """
     config = kwargs.get("config")
     if (
@@ -1082,7 +1084,7 @@ def _sdk_single_attempt(provider: str, kwargs: dict[str, Any]) -> dict[str, Any]
         or getattr(config, "retries", None) is not None
     ):
         return {}
-    if provider in _BOTOCORE_PROVIDERS and config is not None:
+    if provider in _BOTOCORE_PROVIDERS and config is not None and kwargs.get("timeout") is None:
         # type(config) é o Config do botocore, que o langchain-aws traz.
         return {"config": config.merge(type(config)(retries={"max_attempts": 0}))}
     return {"max_retries": _SDK_SINGLE_ATTEMPT[provider]}
