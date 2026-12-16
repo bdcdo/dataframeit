@@ -868,9 +868,8 @@ def test_execucao_no_sdk_da_anthropic_para_na_cota_diaria(monkeypatch, provider,
 #
 # Os mesmos testes de tests/test_politica_de_tentativas.py, para os providers
 # deste grupo. O 429 é devolvido abaixo do laço de tentativas de cada SDK: no
-# envio do botocore (`Endpoint._send`), no transporte do httpx e do httpx2 (SDK
-# da Anthropic) e no método do cliente GAPIC, dentro do tenacity do
-# ChatVertexAI.
+# envio do botocore (`Endpoint._send`) e no transporte do httpx e do httpx2 (SDK
+# da Anthropic).
 
 
 class _Bytes:
@@ -883,14 +882,10 @@ class _Bytes:
 
 @pytest.fixture
 def pedidos(monkeypatch, pedidos_http):
-    """As chamadas do transporte HTTP (``pedidos_http``), do botocore e do cliente GAPIC."""
-    # Pelo importlib: o botocore e o cliente GAPIC só existem no grupo claude-cloud.
+    """As chamadas do transporte HTTP (``pedidos_http``) e do botocore."""
+    # Pelo importlib: o botocore só existe no grupo claude-cloud.
     aws_response = importlib.import_module("botocore.awsrequest").AWSResponse
     endpoint = importlib.import_module("botocore.endpoint").Endpoint
-    muitos_pedidos = importlib.import_module("google.api_core.exceptions").TooManyRequests
-    cliente_gapic = importlib.import_module(
-        "google.cloud.aiplatform_v1beta1.services.prediction_service"
-    ).PredictionServiceClient
 
     feitos = pedidos_http.feitos
 
@@ -900,42 +895,24 @@ def pedidos(monkeypatch, pedidos_http):
         cabecalhos = {"x-amzn-errortype": "ThrottlingException", "content-type": "application/json"}
         return aws_response(request.url, 429, cabecalhos, _Bytes(corpo))
 
-    def gapic(self, request=None, **kwargs):
-        feitos.append(kwargs.get("retry", "sem retry"))
-        msg = "slow down"
-        raise muitos_pedidos(msg)
-
     monkeypatch.setattr(endpoint, "_send", boto)
-    monkeypatch.setattr(cliente_gapic, "generate_content", gapic)
     return feitos
 
 
-def _anonimas():
-    from google.auth.credentials import AnonymousCredentials  # noqa: PLC0415
-
-    return AnonymousCredentials()
-
-
 # provider, modelo, model_kwargs e o max_retries do usuário que dá 3 chamadas.
-# No Vertex AI, o tenacity conta o total de chamadas.
+# No ChatAnthropicVertex, o tenacity conta o total de chamadas.
 TENTATIVAS = {
     "bedrock": ("global.anthropic.claude-sonnet-5", {}, 2),
     "bedrock_converse": ("us.amazon.nova-pro-v1:0", {}, 2),
     "anthropic_bedrock": ("global.anthropic.claude-sonnet-5", {"region_name": "us-east-1"}, 2),
     "bedrock_mantle_anthropic": ("anthropic.claude-sonnet-5", {"region_name": "us-east-1"}, 2),
-    "google_vertexai": ("gemini-3.8-flash", VERTEX, 3),
     "google_anthropic_vertex": ("claude-sonnet-5", {**VERTEX, "access_token": "token"}, 3),
 }
 
 
 def _modelo(provider, model_kwargs):
     modelo, base, _ = TENTATIVAS[provider]
-    if provider != "google_vertexai":
-        return chat_model(_config(provider, modelo, {**base, **model_kwargs}))
-    # O langchain-google-vertexai marca o ChatVertexAI como obsoleto.
-    config = _config(provider, modelo, {**base, "credentials": _anonimas(), **model_kwargs})
-    with pytest.warns(DeprecationWarning, match="ChatGoogleGenerativeAI"):
-        return chat_model(config)
+    return chat_model(_config(provider, modelo, {**base, **model_kwargs}))
 
 
 def _invocar(provider, model_kwargs):
@@ -956,12 +933,6 @@ def test_tentativas_do_sdk_em_model_kwargs_prevalecem(provider, pedidos):
     _invocar(provider, {"max_retries": TENTATIVAS[provider][2]})
 
     assert len(pedidos) == 3
-
-
-def test_vertex_ai_tira_o_retry_do_gapic(pedidos):
-    _invocar("google_vertexai", {})
-
-    assert pedidos == [None]
 
 
 @pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
@@ -1006,106 +977,13 @@ def test_config_do_botocore_com_retries_prevalece(provider, pedidos):
 # =============================================================================
 # A espera respeita o retryDelay do RetryInfo do Vertex AI
 # =============================================================================
-#
-# O 429 é montado como cada SDK o monta: o google.api_core tira os detalhes do
-# status do gRPC (protobuf) ou do corpo JSON do REST, e o SDK da Anthropic
-# guarda o corpo JSON em `body`.
-
-
-def _status_do_grpc(*detalhes):
-    """O google.rpc.Status do 429 com os detalhes, como o servidor o manda no gRPC."""
-    any_pb2 = importlib.import_module("google.protobuf.any_pb2")
-    status_pb2 = importlib.import_module("google.rpc.status_pb2")
-    # 8 é o RESOURCE_EXHAUSTED do gRPC.
-    status = status_pb2.Status(code=8, message="Quota exceeded")
-    for detalhe in detalhes:
-        empacotado = any_pb2.Any()
-        empacotado.Pack(detalhe)
-        status.details.append(empacotado)
-    return status
-
-
-def _erro_do_grpc(status):
-    """A exceção do google.api_core para a chamada gRPC que terminou com ``status``."""
-    grpc = importlib.import_module("grpc")
-
-    class Chamada(grpc.RpcError, grpc.Call):
-        def code(self):
-            return grpc.StatusCode.RESOURCE_EXHAUSTED
-
-        def details(self):
-            return status.message
-
-        def trailing_metadata(self):
-            return (("grpc-status-details-bin", status.SerializeToString()),)
-
-        def initial_metadata(self):
-            return ()
-
-        def is_active(self):
-            return False
-
-        def time_remaining(self):
-            return None
-
-        def cancel(self):
-            return False
-
-        def add_callback(self, callback):
-            return False
-
-    return importlib.import_module("google.api_core.exceptions").from_grpc_error(Chamada())
-
-
-def _erro_do_rest(corpo):
-    """A exceção do google.api_core para a resposta REST com o corpo JSON ``corpo``."""
-    requests = importlib.import_module("requests")
-    resposta = requests.Response()
-    resposta.status_code = 429
-    resposta._content = json.dumps(corpo).encode()
-    resposta.request = requests.Request("POST", "https://us-east5-aiplatform.googleapis.com").prepare()
-    return importlib.import_module("google.api_core.exceptions").from_http_response(resposta)
-
-
-def _erro_do_chat_vertex_ai(monkeypatch, erro):
-    """A exceção que o ChatVertexAI levanta quando o cliente GAPIC levanta ``erro``."""
-    cliente_gapic = importlib.import_module(
-        "google.cloud.aiplatform_v1beta1.services.prediction_service"
-    ).PredictionServiceClient
-
-    def gapic(self, request=None, **kwargs):
-        raise erro
-
-    monkeypatch.setattr(cliente_gapic, "generate_content", gapic)
-    with pytest.raises(type(erro)) as falha:
-        _modelo("google_vertexai", {}).invoke("oi")
-    return falha.value
-
-
-def test_espera_usa_o_retry_delay_do_gapic_pelo_grpc(monkeypatch, primeira_espera):
-    error_details_pb2 = importlib.import_module("google.rpc.error_details_pb2")
-    duration_pb2 = importlib.import_module("google.protobuf.duration_pb2")
-    status = _status_do_grpc(
-        error_details_pb2.QuotaFailure(),
-        error_details_pb2.RetryInfo(retry_delay=duration_pb2.Duration(seconds=7, nanos=500_000_000)),
-    )
-
-    erro = _erro_do_chat_vertex_ai(monkeypatch, _erro_do_grpc(status))
-
-    assert primeira_espera(erro) == 7.5
-
-
-def test_espera_usa_o_retry_delay_do_gapic_pelo_rest(
-    monkeypatch, primeira_espera, corpo_429_do_google
-):
-    erro = _erro_do_rest(corpo_429_do_google(retry_info="9s"))
-
-    assert primeira_espera(_erro_do_chat_vertex_ai(monkeypatch, erro)) == 9.0
 
 
 def test_espera_usa_o_retry_delay_do_claude_no_vertex_ai(
     pedidos, pedidos_http, primeira_espera, corpo_429_do_google
 ):
+    """O SDK da Anthropic guarda em ``body`` o corpo JSON do 429 do Vertex AI."""
+
     def resposta(http, request):
         return http.Response(429, json=corpo_429_do_google(retry_info="6s"), request=request)
 

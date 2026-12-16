@@ -168,6 +168,41 @@ def test_403_do_vertex_ai_aponta_o_papel_e_a_api(provider):
     assert_moldura_de_80(caixa)
 
 
+def test_403_do_gemini_no_vertex_ai_aponta_o_papel_e_a_api(pedidos_http):
+    """O 403 que o ChatGoogleGenerativeAI levanta no Vertex AI, com o corpo do Google."""
+    pytest.importorskip("langchain_google_genai")
+    from google.oauth2.credentials import Credentials  # noqa: PLC0415
+
+    from dataframeit.llm import LLMConfig, chat_model  # noqa: PLC0415
+
+    def negado(http, request):
+        corpo = {
+            "error": {"code": 403, "message": _NEGADO_NO_GOOGLE, "status": "PERMISSION_DENIED"}
+        }
+        return http.Response(403, json=corpo, request=request)
+
+    pedidos_http.falha = negado
+    credenciais = Credentials(token="token-falso")  # noqa: S106 (sem rede)
+    config = LLMConfig(
+        model="gemini-3.8-flash",
+        provider="google_vertexai",
+        api_key=None,
+        max_retries=1,
+        base_delay=0.0,
+        max_delay=0.0,
+        rate_limit_delay=0.0,
+        model_kwargs={"project": "projeto", "credentials": credenciais},
+    )
+    with pytest.raises(Exception) as falha:  # noqa: PT011 (a classe muda com a versão da integração)
+        chat_model(config).invoke("oi")
+
+    caixa = get_friendly_error_message(falha.value, "google_vertexai")
+
+    assert "O Google Cloud recusou o acesso ao modelo" in caixa
+    assert "roles/aiplatform.user" in caixa
+    assert_moldura_de_80(caixa)
+
+
 def test_403_pelo_texto_tambem_usa_a_caixa_do_provider():
     caixa = get_friendly_error_message(Exception("PermissionDenied: 403"), "google_vertexai")
 

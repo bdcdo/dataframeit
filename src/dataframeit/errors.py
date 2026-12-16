@@ -721,7 +721,13 @@ _PROVIDER_OVERRIDES = {
         "uses_langchain": False,
         "permission": _ANTIGRAVITY_PERMISSION,
     },
-    "google_vertexai": {**_VERTEX_BASE, "name": "Google Vertex AI"},
+    # O ChatGoogleGenerativeAI, do mesmo pacote do google_genai, no Vertex AI.
+    "google_vertexai": {
+        **_VERTEX_BASE,
+        "package": "langchain_google_genai",
+        "install": "langchain-google-genai",
+        "name": "Google Vertex AI",
+    },
     # O Claude no Vertex AI e no Bedrock: `requires` lista os módulos que o
     # extra anthropic da integração traz além do pacote.
     "google_anthropic_vertex": {
@@ -2086,51 +2092,30 @@ def _header_retry_after(error: BaseException) -> float | None:
     return seconds
 
 
-# O `@type` do RetryInfo nos detalhes do erro em JSON e o nome da mensagem
-# protobuf, nos detalhes que o google.api_core tira do status do gRPC.
 _RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo"
-_RETRY_INFO_MESSAGE = "google.rpc.RetryInfo"
 
 
 def _retry_info_delay(error: BaseException) -> float | None:
     """O `retryDelay` do `google.rpc.RetryInfo` nos detalhes da exceção; None sem ele.
 
-    Cada SDK guarda os detalhes num lugar: o google-genai, o corpo JSON do erro
-    em `details`; o SDK da Anthropic (o Claude no Vertex AI), em `body`; o
-    google.api_core, a lista dos detalhes em `details`, em JSON no REST e em
-    mensagens protobuf no gRPC.
-    """
-    for detail in _google_error_details(error):
-        if isinstance(detail, Mapping):
-            if detail.get("@type") == _RETRY_INFO_TYPE:
-                return _json_duration_seconds(detail.get("retryDelay"))
-        elif getattr(getattr(detail, "DESCRIPTOR", None), "full_name", None) == _RETRY_INFO_MESSAGE:
-            delay = detail.retry_delay  # ty: ignore[unresolved-attribute]
-            return delay.seconds + delay.nanos / 1e9
-    return None
-
-
-def _google_error_details(error: BaseException) -> list[object]:
-    """Os detalhes do erro do Google, como a exceção os guarda; vazio sem eles.
-
-    O `body` vem antes: no SDK da Anthropic, `details` é a conversão do mesmo
-    campo nos modelos do SDK, e o `body` guarda o JSON cru.
+    O corpo JSON do erro do Google (`{"error": {"details": [...]}}`) fica em
+    `details` no google-genai e em `body` no SDK da Anthropic (o Claude no
+    Vertex AI). No SDK da Anthropic, `details` é a conversão do mesmo campo nos
+    modelos do SDK, e o `body`, lido antes, guarda o JSON cru.
     """
     for name in ("body", "details"):
-        value = getattr(error, name, None)
-        if isinstance(value, Mapping):
-            # O corpo JSON: {"error": {"details": [...]}}.
-            body = value.get("error")
-            value = body.get("details") if isinstance(body, Mapping) else None
-        if isinstance(value, list):
-            return value
-    return []
-
-
-def _json_duration_seconds(value: object) -> float | None:
-    """Os segundos da `google.protobuf.Duration` em JSON ('20s', '0.5s'); None se inválida."""
-    if isinstance(value, str) and value.endswith("s"):
-        return _finite_float(value[:-1])
+        body = getattr(error, name, None)
+        error_body = body.get("error") if isinstance(body, Mapping) else None
+        details = error_body.get("details") if isinstance(error_body, Mapping) else None
+        if not isinstance(details, list):
+            continue
+        for detail in details:
+            if isinstance(detail, Mapping) and detail.get("@type") == _RETRY_INFO_TYPE:
+                # A google.protobuf.Duration em JSON: '20s', '0.5s'.
+                delay = detail.get("retryDelay")
+                if isinstance(delay, str) and delay.endswith("s"):
+                    return _finite_float(delay[:-1])
+                return None
     return None
 
 

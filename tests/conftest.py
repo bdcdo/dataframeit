@@ -4,6 +4,7 @@ import importlib
 import signal
 from collections.abc import Callable
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -102,7 +103,7 @@ def primeira_espera(monkeypatch: pytest.MonkeyPatch) -> Callable[[BaseException]
         monkeypatch.setattr("dataframeit.errors.time.sleep", esperas.append)
         monkeypatch.setattr("dataframeit.errors.random.uniform", lambda *_: 0)
 
-        def falha() -> dict:
+        def falha() -> dict[str, Any]:
             raise erro
 
         with pytest.warns(UserWarning, match="Tentativa 1/2"), pytest.raises(type(erro)):
@@ -114,14 +115,14 @@ def primeira_espera(monkeypatch: pytest.MonkeyPatch) -> Callable[[BaseException]
 
 
 @pytest.fixture
-def corpo_429_do_google() -> Callable[..., dict]:
+def corpo_429_do_google() -> Callable[..., dict[str, Any]]:
     """O corpo JSON do 429 do Gemini e do Vertex AI, com os detalhes do erro.
 
     ``retry_info`` monta o detalhe ``google.rpc.RetryInfo``; os demais
     detalhes vão como vierem.
     """
 
-    def corpo(*detalhes: object, retry_info: object = None) -> dict:
+    def corpo(*detalhes: object, retry_info: object = None) -> dict[str, Any]:
         if retry_info is not None:
             detalhes = (*detalhes, {"@type": RETRY_INFO, "retryDelay": retry_info})
         return {

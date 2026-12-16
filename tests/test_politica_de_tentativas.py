@@ -13,8 +13,8 @@ import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
-from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -36,7 +36,6 @@ from dataframeit.errors import (
     ProviderUsageLimitError,
     _infer_provider_info,
     is_rate_limit_error,
-    retry_with_backoff,
 )
 from dataframeit.llm import _SDK_SINGLE_ATTEMPT, LLMConfig, SearchConfig, chat_model
 
@@ -51,7 +50,6 @@ TESTADOS_NO_CLAUDE_CLOUD = frozenset(
         "bedrock_converse",
         "anthropic_bedrock",
         "bedrock_mantle_anthropic",
-        "google_vertexai",
         "google_anthropic_vertex",
     }
 )
@@ -81,7 +79,8 @@ def _sem_conexao(http, request):
 
 
 # provider, modelo, model_kwargs e o max_retries do usuário que dá 3 chamadas.
-# No google-genai e no Mistral, o valor é o total de chamadas.
+# No google-genai e no Mistral, o valor é o total de chamadas. O google_vertexai
+# ganha as credenciais anônimas em _invocar, depois do importorskip.
 CASOS = {
     "openai": ("gpt-6-luna", {}, {"max_retries": 2}),
     "azure_openai": (
@@ -97,25 +96,29 @@ CASOS = {
     "anthropic": ("claude-sonnet-5", {}, {"max_retries": 2}),
     "groq": ("openai/gpt-oss-120b", {}, {"max_retries": 2}),
     "google_genai": ("gemini-3.8-flash", {}, {"retries": 3}),
+    "google_vertexai": ("gemini-3.8-flash", {"project": "projeto"}, {"retries": 3}),
     "mistralai": ("mistral-large-latest", {}, {"max_retries": 3}),
 }
 
 
-def _versao(pacote):
-    return tuple(int(parte) for parte in re.findall(r"\d+", version(pacote))[:3])
+def _credenciais():
+    """Credenciais do Google Cloud com token, que o google-genai usa sem renovar."""
+    from google.oauth2.credentials import Credentials  # noqa: PLC0415
+
+    return Credentials(token="token-falso")  # noqa: S106 (sem rede)
 
 
 def _invocar(pedidos, provider, do_usuario):
     modelo, model_kwargs, _ = CASOS[provider]
     pytest.importorskip(_infer_provider_info(provider)["package"])
-    # Antes do 4.0, o langchain-google-genai chama a API pelo gRPC, fora do
-    # transporte httpx que o teste observa.
-    if provider == "google_genai" and _versao("langchain-google-genai") < (4,):
-        pytest.skip("langchain-google-genai anterior ao 4.0 não passa pelo httpx")
+    api_key = "chave-falsa"
+    if provider == "google_vertexai":
+        model_kwargs = {**model_kwargs, "credentials": _credenciais()}
+        api_key = None
     # O laço do ChatMistralAI repete só a falha de conexão.
     if provider == "mistralai":
         pedidos.falha = _sem_conexao
-    llm = chat_model(_config(provider, modelo, {**model_kwargs, **do_usuario}))
+    llm = chat_model(_config(provider, modelo, {**model_kwargs, **do_usuario}, api_key=api_key))
     with pytest.raises(Exception):  # noqa: B017, PT011 (a exceção muda de um SDK para outro)
         llm.invoke([HumanMessage("oi")])
 
@@ -157,6 +160,80 @@ def test_todo_provider_do_langchain_tem_politica_de_tentativas():
 def test_todo_provider_da_tabela_tem_teste_da_camada_do_sdk():
     """O módulo do claude-cloud não se importa aqui, e a lista dele vem à mão."""
     assert set(CASOS) | TESTADOS_NO_CLAUDE_CLOUD == set(_SDK_SINGLE_ATTEMPT)
+
+
+# =============================================================================
+# google_vertexai: o ChatGoogleGenerativeAI no Vertex AI, pelas credenciais do Google Cloud
+# =============================================================================
+
+
+@pytest.fixture
+def ambiente_do_google(monkeypatch):
+    """Sem as variáveis do google-genai no ambiente, com o ADC devolvendo o projeto."""
+    pytest.importorskip("langchain_google_genai")
+    for nome in (
+        "GOOGLE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+    ):
+        monkeypatch.delenv(nome, raising=False)
+    monkeypatch.setattr("google.auth.default", lambda **_: (_credenciais(), "projeto-do-adc"))
+    return monkeypatch
+
+
+def _cliente_do_vertex_ai(model_kwargs=None, api_key=None):
+    llm: Any = chat_model(
+        _config("google_vertexai", "gemini-3.8-flash", model_kwargs, api_key=api_key)
+    )
+    assert llm.vertexai is True
+    return llm.client._api_client
+
+
+def test_vertex_ai_usa_o_adc_mesmo_com_a_chave_do_gemini_no_ambiente(ambiente_do_google):
+    """Sem região explícita, o google-genai usaria a GOOGLE_API_KEY (modo express)."""
+    ambiente_do_google.setenv("GOOGLE_API_KEY", "chave-do-gemini")
+
+    cliente = _cliente_do_vertex_ai()
+
+    assert (cliente.api_key, cliente.project, cliente.location) == (
+        None,
+        "projeto-do-adc",
+        "global",
+    )
+
+
+@pytest.mark.parametrize(
+    ("model_kwargs", "ambiente", "regiao"),
+    [
+        ({"location": "southamerica-east1"}, {}, "southamerica-east1"),
+        ({}, {"GOOGLE_CLOUD_LOCATION": "europe-west4"}, "europe-west4"),
+    ],
+)
+def test_regiao_do_usuario_prevalece_no_vertex_ai(
+    model_kwargs, ambiente, regiao, ambiente_do_google
+):
+    for nome, valor in ambiente.items():
+        ambiente_do_google.setenv(nome, valor)
+
+    cliente = _cliente_do_vertex_ai(model_kwargs)
+
+    assert (cliente.api_key, cliente.location) == (None, regiao)
+
+
+@pytest.mark.parametrize(
+    ("model_kwargs", "api_key"),
+    [
+        ({}, "chave-do-vertex"),
+        ({"api_key": "chave-do-vertex"}, None),
+        ({"google_api_key": "chave-do-vertex"}, None),
+    ],
+)
+def test_vertex_ai_com_chave_de_api_usa_o_modo_express(model_kwargs, api_key, ambiente_do_google):
+    cliente = _cliente_do_vertex_ai(model_kwargs, api_key=api_key)
+
+    assert (cliente.api_key, cliente.location) == ("chave-do-vertex", None)
 
 
 # =============================================================================
@@ -212,13 +289,20 @@ def test_espera_usa_a_data_http_do_retry_after(primeira_espera):
 # =============================================================================
 
 
-def _erro_do_gemini(pedidos_http, resposta):
+def _erro_do_gemini(pedidos_http, resposta, provider="google_genai"):
     """A exceção que o ChatGoogleGenerativeAI levanta quando a API responde ``resposta``."""
     pytest.importorskip("langchain_google_genai")
-    if _versao("langchain-google-genai") < (4,):
-        pytest.skip("langchain-google-genai anterior ao 4.0 não passa pelo httpx")
-    pedidos_http.falha = lambda http, request: resposta(http, request)
-    llm = chat_model(_config("google_genai", "gemini-3.8-flash"))
+    pedidos_http.falha = resposta
+    if provider == "google_vertexai":
+        config = _config(
+            provider,
+            "gemini-3.8-flash",
+            {"project": "projeto", "credentials": _credenciais()},
+            api_key=None,
+        )
+    else:
+        config = _config(provider, "gemini-3.8-flash")
+    llm = chat_model(config)
     with pytest.raises(Exception) as falha:  # noqa: PT011 (a classe muda com a versão da integração)
         llm.invoke([HumanMessage("oi")])
     return falha.value
@@ -252,6 +336,14 @@ def test_espera_usa_o_retry_delay_do_gemini(
     corpo = corpo_429_do_google(cota, retry_info=atraso)
 
     assert primeira_espera(_erro_do_gemini(pedidos_http, _429_do_google(corpo))) == espera
+
+
+def test_espera_usa_o_retry_delay_do_vertex_ai(pedidos_http, primeira_espera, corpo_429_do_google):
+    corpo = corpo_429_do_google(retry_info="8s")
+    erro = _erro_do_gemini(pedidos_http, _429_do_google(corpo), provider="google_vertexai")
+
+    assert primeira_espera(erro) == 8.0
+    assert pedidos_http.feitos[0].host == "aiplatform.googleapis.com"
 
 
 def test_429_do_gemini_sem_retry_info_usa_o_backoff(

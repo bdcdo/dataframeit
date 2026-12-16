@@ -69,7 +69,11 @@ dependencies = [
 
 [project.optional-dependencies]
 google = [
-    "langchain-google-genai>=2.1.11",
+    # A primeira versão sobre o SDK google-genai: aceita o Vertex AI
+    # (vertexai=True, o provider google_vertexai) e põe o max_retries do modelo
+    # nas tentativas do SDK. Antes dela, o cliente gRPC repetia o 503 por conta
+    # própria, fora do max_retries.
+    "langchain-google-genai>=4.0",
 ]
 openai = [
     # A primeira versão que aceita o openai 3.
@@ -117,7 +121,7 @@ search-all = [
     "exa-py>=2.0.2",
 ]
 all = [
-    "langchain-google-genai>=2.1.11",
+    "langchain-google-genai>=4.0",
     "langchain-openai>=1.5",
     "langchain-anthropic>=1.7.13",
     "langchain-groq>=1.0.0",
@@ -335,11 +339,13 @@ type_check_command = ["ty", "check", "--output-format", "gitlab", "--ignore", "u
 also_copy = ["example/", "docs/", "README.md", "README.pt-BR.md", "README.es.md", ".github/"]
 
 [dependency-groups]
-# O Claude pelo Bedrock e pelo Vertex AI, só nos testes de
+# O Claude pelo Bedrock e pelo Vertex AI (o ChatAnthropicVertex, do
+# langchain-google-vertexai), só nos testes de
 # tests/test_claude_em_outros_providers.py, que montam o corpo real dessas
-# integrações. O langchain-google-vertexai limita o google-genai abaixo do que
-# o langchain-google-genai usa, e por isso o grupo é resolvido à parte dos
-# extras google e all ([tool.uv] conflicts) e roda num job próprio.
+# integrações. O google-cloud-aiplatform, que o langchain-google-vertexai traz,
+# limita o google-genai abaixo do que o langchain-google-genai usa, e por isso
+# o grupo é resolvido à parte dos extras google e all ([tool.uv] conflicts) e
+# roda num job próprio.
 claude-cloud = [
     "langchain-aws[anthropic]>=1.10.3",
     "langchain-google-vertexai[anthropic]>=3.3.0",
