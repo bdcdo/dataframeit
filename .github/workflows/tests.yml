@@ -106,14 +106,16 @@ jobs:
 
       # Todos os extras menos o codex, que tem job próprio. Os dados de cobertura
       # de cada job vão para o job coverage, que os combina e exige 100%; aqui
-      # cada job cobre só a sua parte, e o limite fica desligado.
+      # cada job cobre só a sua parte, e o limite fica desligado. O -n auto
+      # roda a suíte num worker por CPU, e o pytest-cov junta os dados deles no
+      # COVERAGE_FILE.
       - name: Run tests
         env:
           COVERAGE_FILE: .coverage.unit-${{ matrix.python-version }}
         run: >-
           uv run --python "${{ matrix.python-version }}"
           --extra dev --extra all --extra search-all
-          pytest --cov --cov-branch --cov-report= --cov-fail-under=0
+          pytest -n auto --cov --cov-branch --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -127,7 +129,9 @@ jobs:
   # primeira execução, porque depende de estado que um teste anterior, ou ele
   # mesmo, deixou para trás: atributo de classe, logger global, variável de
   # módulo. Instala todos os extras, para que nenhum teste fique pulado, e roda
-  # sem cobertura, que o job coverage já mede.
+  # sem cobertura, que o job coverage já mede. Roda sem -n: com o xdist, a
+  # segunda execução de um teste pode cair noutro worker, que não viu a
+  # primeira.
   repeat:
     runs-on: ubuntu-latest
     env:
@@ -189,7 +193,7 @@ jobs:
           export VIRTUAL_ENV="$RUNNER_TEMP/venv"
           uv pip install -r "$RUNNER_TEMP/requisitos.txt"
           uv pip install --no-deps -e .
-          "$VIRTUAL_ENV/bin/python" -m pytest
+          "$VIRTUAL_ENV/bin/python" -m pytest -n auto
 
   codex-provider:
     runs-on: ubuntu-latest
@@ -218,7 +222,7 @@ jobs:
         run: >-
           uv run --python "${{ matrix.python-version }}"
           --extra dev --extra codex
-          pytest --cov --cov-branch --cov-report= --cov-fail-under=0
+          pytest -n auto --cov --cov-branch --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

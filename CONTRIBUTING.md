@@ -10,7 +10,7 @@ O projeto usa [uv](https://docs.astral.sh/uv/). Os testes e o build da documenta
 git clone https://github.com/bdcdo/dataframeit.git
 cd dataframeit
 
-uv run --extra dev pytest                     # suíte de testes
+uv run --extra dev pytest -n auto             # suíte de testes, um worker por CPU
 uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest --count=2 --repeat-scope=session  # suíte duas vezes no mesmo processo, sem pular teste
 uv run --extra dev ruff check src tests example  # lint
 uv run --extra docs mkdocs serve              # documentação em http://127.0.0.1:8000
@@ -20,11 +20,13 @@ O `uv run` instala as versões do `uv.lock`, as mesmas do CI. Quem muda uma depe
 
 Os testes não chamam nenhum provider de verdade e não precisam de chave de API. Alguns testes só rodam com o extra correspondente instalado, como `--extra codex` ou `--extra search-all`; sem ele, são pulados.
 
+O CI roda a suíte em paralelo, com o [pytest-xdist](https://pytest-xdist.readthedocs.io/) (`-n auto`): cada worker é um processo, e os testes se dividem entre eles numa ordem que muda de uma execução a outra. Por isso, um teste não depende de outro ter rodado antes nem do estado que outro deixou, e não grava fora do `tmp_path`: arquivo em caminho fixo, porta fixa (use a porta 0, que o sistema escolhe), variável de ambiente ou diretório de trabalho mudados sem `monkeypatch`. O job `repeat` roda a suíte duas vezes num processo só, sem `-n`, e reprova o teste que deixa estado para trás. Sem `-n`, a suíte roda num processo só, como na depuração com `--pdb`.
+
 A cobertura de ramos exigida, 100%, é a soma de duas execuções, como no CI: o ramo de `codex.py` que trata o SDK ausente só roda sem o extra `codex`, e o código que usa o SDK só roda com ele. O `--exact` tira do ambiente os pacotes dos extras não pedidos, que o `uv run` deixaria instalados. O relatório confronta as linhas gravadas com o fonte no disco quando é gerado, e um arquivo de `src/` editado durante a execução sai com linhas executadas dadas como não cobertas.
 
 ```bash
-COVERAGE_FILE=.coverage.unit uv run --exact --extra dev --extra all --extra search-all pytest --cov --cov-report= --cov-fail-under=0
-COVERAGE_FILE=.coverage.codex uv run --exact --extra dev --extra codex pytest --cov --cov-report= --cov-fail-under=0
+COVERAGE_FILE=.coverage.unit uv run --exact --extra dev --extra all --extra search-all pytest -n auto --cov --cov-report= --cov-fail-under=0
+COVERAGE_FILE=.coverage.codex uv run --exact --extra dev --extra codex pytest -n auto --cov --cov-report= --cov-fail-under=0
 uv run --extra dev coverage combine .coverage.unit .coverage.codex
 uv run --extra dev coverage report  # exige 100%
 ```

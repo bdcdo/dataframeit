@@ -134,6 +134,7 @@ dev = [
     "pytest>=8.0",
     "pytest-cov>=4.0",
     "pytest-repeat>=0.9.4",
+    "pytest-xdist>=3.6",
     "ruff>=0.16,<0.18",
     "ty==0.0.99",
     "vulture>=2.16,<3",
@@ -285,6 +286,11 @@ DEP003 = ["codex_cli_bin", "numpy", "anthropic"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+# Com -n, o xdist distribui os testes entre processos, e cada worker ocioso
+# toma testes da fila dos outros: os testes de alguns segundos, como os do
+# runtime do Codex, não deixam um worker sozinho no fim. Sem -n, a suíte roda
+# num processo só, como no job repeat, no mutmut e na depuração de um teste.
+addopts = ["--dist=worksteal"]
 # Os ignores casam pela mensagem, sem o módulo: o pytest.warns devolve o aviso
 # que não casa com o módulo "warnings", e o filtro por módulo deixaria de valer.
 filterwarnings = [
