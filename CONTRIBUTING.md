@@ -40,13 +40,13 @@ Os jobs `unit`, `repeat`, `codex-provider` e `lowest-direct` do `tests.yml` pass
 | Job | Passo de testes (referência) |
 |---|---|
 | `quality` | ~15–20 s (job inteiro) |
-| `unit` (3.11 / 3.13 / 3.14) | ~55–70 s |
-| `codex-provider` (3.11 / 3.13 / 3.14) | ~40–55 s |
-| `repeat` (`--count=2`, em série) | ~150–180 s |
-| `lowest-direct` (base / com extras) | ~30–50 s |
+| `unit` (3.11 / 3.13 / 3.14) | ~45–70 s |
+| `codex-provider` (3.11 / 3.13 / 3.14) | ~35–55 s |
+| `repeat` (`--count=2`, em série) | ~155–175 s |
+| `lowest-direct` (base / com extras) | ~20–45 s |
 | `claude-cloud` (`--count=2`) | ~40–50 s |
-| `coverage` | ~10–15 s (job inteiro) |
-| `codex-windows` | ~160–210 s (dois passos) |
+| `coverage` | ~15–20 s (job inteiro) |
+| `codex-windows` | ~110–130 s (dois passos) |
 
 Regras para manter o `repeat` e o CI curtos:
 
