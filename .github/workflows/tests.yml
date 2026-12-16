@@ -115,7 +115,8 @@ jobs:
         run: >-
           uv run --python "${{ matrix.python-version }}"
           --extra dev --extra all --extra search-all
-          pytest -n auto --cov --cov-branch --cov-report= --cov-fail-under=0
+          pytest -n auto --durations=20 --durations-min=1.0
+          --cov --cov-branch --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -152,7 +153,9 @@ jobs:
           enable-cache: true
 
       - name: Run tests twice in one session
-        run: uv run --python 3.13 $EXTRAS pytest --count=2 --repeat-scope=session
+        run: >-
+          uv run --python 3.13 $EXTRAS
+          pytest --count=2 --repeat-scope=session --durations=20 --durations-min=1.0
 
   # Instala cada dependência direta na menor versão que o pyproject.toml aceita,
   # resolvendo cada conjunto de extras à parte: num lock universal, um extra
@@ -193,7 +196,7 @@ jobs:
           export VIRTUAL_ENV="$RUNNER_TEMP/venv"
           uv pip install -r "$RUNNER_TEMP/requisitos.txt"
           uv pip install --no-deps -e .
-          "$VIRTUAL_ENV/bin/python" -m pytest -n auto
+          "$VIRTUAL_ENV/bin/python" -m pytest -n auto --durations=20 --durations-min=1.0
 
   codex-provider:
     runs-on: ubuntu-latest
@@ -222,7 +225,8 @@ jobs:
         run: >-
           uv run --python "${{ matrix.python-version }}"
           --extra dev --extra codex
-          pytest -n auto --cov --cov-branch --cov-report= --cov-fail-under=0
+          pytest -n auto --durations=20 --durations-min=1.0
+          --cov --cov-branch --cov-report= --cov-fail-under=0
 
       - name: Upload coverage data
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

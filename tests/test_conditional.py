@@ -10,6 +10,7 @@ import subprocess
 import sys
 import typing
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from enum import Enum
 from typing import Annotated, Any, Literal, Optional, Union
@@ -822,17 +823,19 @@ def test_ordem_de_execucao_nao_depende_do_hash_seed():
         "    zeta: str\n    alfa: str\n    meio: str\n    beta: str\n"
         "print(get_field_execution_order(M, {})[0])\n"
     )
-    saidas = set()
-    for semente in ("0", "1", "2", "3"):
-        ambiente = {**os.environ, "PYTHONHASHSEED": semente}
-        saida = subprocess.run(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
+
+    def rodar(semente):
+        return subprocess.run(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
             [sys.executable, "-c", codigo],
-            env=ambiente,
+            env={**os.environ, "PYTHONHASHSEED": semente},
             capture_output=True,
             text=True,
             check=True,
+            timeout=60,
         ).stdout.strip()
-        saidas.add(saida)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        saidas = set(executor.map(rodar, ("0", "1", "2", "3")))
 
     assert saidas == {"['zeta', 'alfa', 'meio', 'beta']"}
 
