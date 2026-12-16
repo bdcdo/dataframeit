@@ -1185,7 +1185,8 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
                 "Repetir a linha não resolve, e a execução para.",
                 "",
                 "COMO RESOLVER:",
-                "1. Adicione crédito, mude de plano ou espere a renovação do período",
+                "1. Adicione crédito, peça aumento da cota, mude de plano ou espere a",
+                "   renovação do período",
                 "2. Rode de novo com resume=True para processar as linhas pendentes",
                 "3. Se a cota é da busca web, use_search=False ou outro search_provider",
             ],
@@ -1951,23 +1952,30 @@ def is_rate_limit_error(error: Exception) -> bool:
     return any(_matches_error_pattern(pattern, error_str) for pattern in rate_limit_patterns)
 
 
-def _aws_error_code(error: BaseException) -> str | None:
-    """O código de erro da AWS que a própria exceção declara, se houver.
+def _aws_error(error: BaseException) -> tuple[str, str] | None:
+    """O código e a mensagem do erro da AWS que a própria exceção declara, se houver.
 
-    No ClientError do botocore (bedrock, bedrock_converse), é o
-    `response["Error"]["Code"]`. No SDK da Anthropic (anthropic_bedrock,
-    bedrock_mantle_anthropic), é o cabeçalho `x-amzn-errortype` da resposta,
-    de onde o botocore também o tira, como 'ThrottlingException:http://...',
-    sem o sufixo depois dos dois-pontos.
+    No ClientError do botocore (bedrock, bedrock_converse), são o `Code` e a
+    `Message` de `response["Error"]`. No SDK da Anthropic (anthropic_bedrock,
+    bedrock_mantle_anthropic), o código é o cabeçalho `x-amzn-errortype` da
+    resposta, de onde o botocore também o tira, e a mensagem é o `message` do
+    corpo, que o Bedrock devolve no topo. O código vem como
+    'ThrottlingException:http://...' e é normalizado como no botocore: sem o
+    sufixo depois dos dois-pontos nem o namespace antes do '#'.
     """
     response = getattr(error, "response", None)
     if isinstance(response, Mapping):
         details = response.get("Error")
-        code = details.get("Code") if isinstance(details, Mapping) else None
+        details = details if isinstance(details, Mapping) else {}
+        code, message = details.get("Code"), details.get("Message")
     else:
         headers = getattr(response, "headers", None)
+        body = getattr(error, "body", None)
         code = headers.get("x-amzn-errortype") if isinstance(headers, Mapping) else None
-    return code.split(":", 1)[0] if isinstance(code, str) else None
+        message = body.get("message") if isinstance(body, Mapping) else None
+    if not isinstance(code, str):
+        return None
+    return code.split(":", 1)[0].rsplit("#", 1)[-1], message if isinstance(message, str) else ""
 
 
 def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
@@ -1979,11 +1987,11 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
     - o `insufficient_quota` da OpenAI, que chega como 429, no atributo `code`
       que o SDK preenche com o corpo da resposta;
     - o `ServiceQuotaExceededException` da AWS, a cota de serviço da conta, que
-      o InvokeModel devolve como 400 (`_aws_error_code`);
+      o InvokeModel devolve como 400 (`_aws_error`);
     - a cota diária de tokens da conta na AWS, que chega como o mesmo
-      `ThrottlingException` 429 do limite por minuto. Só o texto os distingue:
-      o diário diz "per day", e o por minuto, que a execução repete reduzindo
-      os workers, não.
+      `ThrottlingException` 429 do limite por minuto. Só a mensagem da AWS os
+      distingue: a do diário diz "per day", e a do por minuto, que a execução
+      repete reduzindo os workers, não.
 
     O limite do plano do Tavily e o crédito esgotado do Exa são convertidos na
     própria ferramenta de busca, onde o status é lido.
@@ -1992,11 +2000,11 @@ def _usage_limit_error(error: Exception) -> ProviderUsageLimitError | None:
         if getattr(current, "code", None) == "insufficient_quota":
             reason = "cota da conta no provider de LLM esgotada; adicione crédito"
             break
-        aws_code = _aws_error_code(current)
+        aws_code, aws_message = _aws_error(current) or ("", "")
         if aws_code == "ServiceQuotaExceededException":
             reason = "cota de serviço da conta na AWS excedida; peça aumento no Service Quotas"
             break
-        if aws_code == "ThrottlingException" and "per day" in _matched_text(current):
+        if aws_code == "ThrottlingException" and "per day" in aws_message.lower():
             reason = (
                 "cota diária de tokens da conta na AWS esgotada; espere a renovação "
                 "ou peça aumento no Service Quotas"

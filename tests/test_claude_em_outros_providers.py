@@ -5,6 +5,7 @@ sem rede: o cliente do boto3 e o do SDK da Anthropic são interceptados antes do
 envio. As integrações vêm do grupo de dependências ``claude-cloud``.
 """
 
+import importlib
 import json
 import sys
 from typing import Any
@@ -42,9 +43,7 @@ pytest.importorskip("langchain_google_vertexai")
 botocore_client = pytest.importorskip("botocore.client")
 ClientError = pytest.importorskip("botocore.exceptions").ClientError
 ChatAnthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
-import httpx2  # noqa: E402
-from anthropic import APIStatusError  # noqa: E402
-from anthropic._error_classes import make_status_error  # noqa: E402
+import anthropic  # noqa: E402
 from anthropic.resources.messages import Messages  # noqa: E402
 from anthropic.types import Message  # noqa: E402
 
@@ -683,16 +682,20 @@ def _erro_do_sdk_da_anthropic(codigo, status, mensagem):
     O Bedrock devolve o código no cabeçalho x-amzn-errortype e o corpo com
     `message` no topo, sem o objeto `error` da API da Anthropic.
     """
+    # O httpx2 nas versões novas do SDK, o httpx nas antigas.
+    modulo = importlib.import_module(f"{anthropic.__name__}._exceptions")
+    http = getattr(modulo, "httpx2", None) or modulo.httpx
     url = "https://bedrock-runtime.us-east-1.amazonaws.com/model/x/invoke"
-    resposta = httpx2.Response(
+    resposta = http.Response(
         status,
         headers={
             "x-amzn-errortype": f"{codigo}:http://internal.amazon.com/coral/com.amazon.bedrock/"
         },
         json={"message": mensagem},
-        request=httpx2.Request("POST", url),
+        request=http.Request("POST", url),
     )
-    return make_status_error(f"Error code: {status}", body={"message": mensagem}, response=resposta)
+    classe = {400: anthropic.BadRequestError, 429: anthropic.RateLimitError}[status]
+    return classe(f"Error code: {status}", response=resposta, body={"message": mensagem})
 
 
 def _falha_sempre(erro):
@@ -730,7 +733,6 @@ def test_cota_da_conta_na_aws_interrompe_sem_nova_tentativa(
     assert "LIMITE DE REQUISIÇÕES" not in caixa
 
 
-@pytest.mark.filterwarnings("ignore:Tentativa:UserWarning")
 @pytest.mark.parametrize("fabrica", [_client_error, _erro_do_sdk_da_anthropic])
 @pytest.mark.parametrize("mensagem", POR_MINUTO)
 def test_limite_por_minuto_da_aws_segue_com_nova_tentativa(fabrica, mensagem):
@@ -738,7 +740,10 @@ def test_limite_por_minuto_da_aws_segue_com_nova_tentativa(fabrica, mensagem):
     erro = fabrica("ThrottlingException", 429, mensagem)
     chamadas, func = _falha_sempre(erro)
 
-    with pytest.raises(APIStatusError if fabrica is _erro_do_sdk_da_anthropic else ClientError):
+    with (
+        pytest.warns(UserWarning, match=r"Tentativa 1/2 falhou"),
+        pytest.raises(type(erro)),
+    ):
         retry_with_backoff(func, max_retries=2, base_delay=0.0)
 
     assert len(chamadas) == 2

@@ -293,26 +293,33 @@ def test_cota_esgotada_embrulhada_por_outra_excecao_tambem_interrompe():
 
 
 class _ErroDaAws(Exception):
-    """Exceção com a resposta onde o botocore e o SDK da Anthropic guardam o código da AWS."""
+    """Exceção com a resposta e o corpo onde o botocore e o SDK da Anthropic guardam o erro."""
 
-    def __init__(self, mensagem, response):
-        super().__init__(mensagem)
+    def __init__(self, response, body=None):
+        super().__init__("erro da AWS")
         self.response = response
+        self.body = body
 
 
-def _no_botocore(codigo):
-    return {"Error": {"Code": codigo}, "ResponseMetadata": {"HTTPStatusCode": 400}}
+def _no_botocore(codigo, mensagem):
+    return _ErroDaAws({"Error": {"Code": codigo, "Message": mensagem}})
 
 
-def _no_sdk_da_anthropic(codigo):
-    """O cabeçalho do Bedrock traz o código com um sufixo, que é descartado."""
-    return SimpleNamespace(headers={"x-amzn-errortype": f"{codigo}:http://internal.amazon.com/"})
+def _no_sdk_da_anthropic(codigo, mensagem, cabecalho="{}:http://internal.amazon.com/"):
+    """O código vem no cabeçalho, com um sufixo que é descartado, e a mensagem no corpo."""
+    resposta = SimpleNamespace(headers={"x-amzn-errortype": cabecalho.format(codigo)})
+    return _ErroDaAws(resposta, {"message": mensagem})
+
+
+def _com_namespace(codigo, mensagem):
+    """O namespace antes do '#', que o botocore também descarta."""
+    return _no_sdk_da_anthropic(codigo, mensagem, "com.amazon.bedrock#{}")
 
 
 POR_DIA = "Too many tokens per day, please wait before trying again."
 
 
-@pytest.mark.parametrize("resposta", [_no_botocore, _no_sdk_da_anthropic])
+@pytest.mark.parametrize("fabrica", [_no_botocore, _no_sdk_da_anthropic, _com_namespace])
 @pytest.mark.parametrize(
     ("codigo", "mensagem", "detalhe"),
     [
@@ -320,9 +327,8 @@ POR_DIA = "Too many tokens per day, please wait before trying again."
         ("ThrottlingException", POR_DIA, "cota diária de tokens"),
     ],
 )
-def test_cota_da_conta_na_aws_interrompe(resposta, codigo, mensagem, detalhe):
-    erro = _embrulhada(_ErroDaAws(mensagem, resposta(codigo)))
-    chamadas, func = _falha_sempre(erro)
+def test_cota_da_conta_na_aws_interrompe(fabrica, codigo, mensagem, detalhe):
+    chamadas, func = _falha_sempre(_embrulhada(fabrica(codigo, mensagem)))
 
     with pytest.raises(ProviderUsageLimitError, match=detalhe):
         retry_with_backoff(func, max_retries=3, base_delay=0.0)
@@ -334,18 +340,22 @@ def test_cota_da_conta_na_aws_interrompe(resposta, codigo, mensagem, detalhe):
     "erro",
     [
         # O limite por minuto passa quando a janela vira.
-        _ErroDaAws("Too many requests, please wait", _no_botocore("ThrottlingException")),
-        _ErroDaAws("Too many requests, please wait", _no_sdk_da_anthropic("ThrottlingException")),
-        # O "per day" só vale no ThrottlingException.
-        _ErroDaAws(POR_DIA, _no_botocore("ValidationException")),
+        _no_botocore("ThrottlingException", "Too many requests, please wait"),
+        _no_sdk_da_anthropic("ThrottlingException", "Too many requests, please wait"),
+        _ErroDaAws({"Error": {"Code": "ThrottlingException"}}),
+        _ErroDaAws(SimpleNamespace(headers={"x-amzn-errortype": "ThrottlingException"})),
+        # O "per day" só vale no ThrottlingException, e só na mensagem da AWS.
+        _no_botocore("ValidationException", POR_DIA),
         # Sem o código da AWS na resposta.
-        _ErroDaAws(POR_DIA, {"ResponseMetadata": {"HTTPStatusCode": 429}}),
-        _ErroDaAws(POR_DIA, SimpleNamespace(headers={})),
-        _ErroDaAws(POR_DIA, None),
+        _ErroDaAws({"ResponseMetadata": {"HTTPStatusCode": 429}}),
+        _ErroDaAws(SimpleNamespace(headers={}), {"message": POR_DIA}),
+        _ErroDaAws(None),
     ],
     ids=[
         "minuto-boto",
         "minuto-anthropic",
+        "boto-sem-mensagem",
+        "anthropic-sem-corpo",
         "outro-codigo",
         "sem-error",
         "sem-cabecalho",
