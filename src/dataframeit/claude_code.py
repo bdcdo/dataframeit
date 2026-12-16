@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
@@ -43,7 +44,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-# Status da API que indicam sobrecarga (429 Too Many Requests, 529 Overloaded).
+# Variável do CLI do Claude Code com o número de novas tentativas do pedido à API.
+_MAX_RETRIES_ENV = "CLAUDE_CODE_MAX_RETRIES"
 
 
 def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
@@ -273,6 +275,13 @@ def call_claude_code(
     effort = model_kwargs.get("effort")
     if effort:
         options_kwargs["effort"] = effort
+
+    # O CLI repete o pedido à API até CLAUDE_CODE_MAX_RETRIES vezes (10 por
+    # padrão) dentro de cada tentativa da linha; com 0, a única camada de nova
+    # tentativa é o retry_with_backoff. A variável que o usuário já definiu no
+    # ambiente prevalece; vazia, o CLI a trata como ausente.
+    if os.environ.get(_MAX_RETRIES_ENV, "") == "":
+        options_kwargs["env"] = {_MAX_RETRIES_ENV: "0"}
 
     options = ClaudeAgentOptions(**options_kwargs)
 

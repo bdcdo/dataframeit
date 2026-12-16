@@ -860,3 +860,144 @@ def test_execucao_no_sdk_da_anthropic_para_na_cota_diaria(monkeypatch, provider,
 
     _confere_interrupcao(resultado)
     assert len(chamadas) == 2
+
+
+# =============================================================================
+# Política de tentativas: o SDK faz uma chamada por tentativa do dataframeit
+# =============================================================================
+#
+# Os mesmos testes de tests/test_politica_de_tentativas.py, para os providers
+# deste grupo. O 429 é devolvido abaixo do laço de tentativas de cada SDK: no
+# envio do botocore (`Endpoint._send`), no transporte do httpx e do httpx2 (SDK
+# da Anthropic) e no método do cliente GAPIC, dentro do tenacity do
+# ChatVertexAI.
+
+
+class _Bytes:
+    def __init__(self, conteudo):
+        self._conteudo = conteudo
+
+    def stream(self, **_):
+        yield self._conteudo
+
+
+@pytest.fixture
+def pedidos(monkeypatch, pedidos_http):
+    """As chamadas do transporte HTTP (``pedidos_http``), do botocore e do cliente GAPIC."""
+    # Pelo importlib: o botocore e o cliente GAPIC só existem no grupo claude-cloud.
+    aws_response = importlib.import_module("botocore.awsrequest").AWSResponse
+    endpoint = importlib.import_module("botocore.endpoint").Endpoint
+    muitos_pedidos = importlib.import_module("google.api_core.exceptions").TooManyRequests
+    cliente_gapic = importlib.import_module(
+        "google.cloud.aiplatform_v1beta1.services.prediction_service"
+    ).PredictionServiceClient
+
+    feitos = pedidos_http.feitos
+
+    def boto(self, request):
+        feitos.append(request.url)
+        corpo = json.dumps({"message": "Too many requests, please wait"}).encode()
+        cabecalhos = {"x-amzn-errortype": "ThrottlingException", "content-type": "application/json"}
+        return aws_response(request.url, 429, cabecalhos, _Bytes(corpo))
+
+    def gapic(self, request=None, **kwargs):
+        feitos.append(kwargs.get("retry", "sem retry"))
+        msg = "slow down"
+        raise muitos_pedidos(msg)
+
+    monkeypatch.setattr(endpoint, "_send", boto)
+    monkeypatch.setattr(cliente_gapic, "generate_content", gapic)
+    return feitos
+
+
+def _anonimas():
+    from google.auth.credentials import AnonymousCredentials  # noqa: PLC0415
+
+    return AnonymousCredentials()
+
+
+# provider, modelo, model_kwargs e o max_retries do usuário que dá 3 chamadas.
+# No Vertex AI, o tenacity conta o total de chamadas.
+TENTATIVAS = {
+    "bedrock": ("global.anthropic.claude-sonnet-5", {}, 2),
+    "bedrock_converse": ("us.amazon.nova-pro-v1:0", {}, 2),
+    "anthropic_bedrock": ("global.anthropic.claude-sonnet-5", {"region_name": "us-east-1"}, 2),
+    "bedrock_mantle_anthropic": ("anthropic.claude-sonnet-5", {"region_name": "us-east-1"}, 2),
+    "google_vertexai": ("gemini-3.8-flash", VERTEX, 3),
+    "google_anthropic_vertex": ("claude-sonnet-5", {**VERTEX, "access_token": "token"}, 3),
+}
+
+
+def _modelo(provider, model_kwargs):
+    modelo, base, _ = TENTATIVAS[provider]
+    if provider != "google_vertexai":
+        return chat_model(_config(provider, modelo, {**base, **model_kwargs}))
+    # O langchain-google-vertexai marca o ChatVertexAI como obsoleto.
+    config = _config(provider, modelo, {**base, "credentials": _anonimas(), **model_kwargs})
+    with pytest.warns(DeprecationWarning, match="ChatGoogleGenerativeAI"):
+        return chat_model(config)
+
+
+def _invocar(provider, model_kwargs):
+    llm = _modelo(provider, model_kwargs)
+    with pytest.raises(Exception):  # noqa: B017, PT011 (a exceção muda de um SDK para outro)
+        llm.invoke("oi")
+
+
+@pytest.mark.parametrize("provider", sorted(TENTATIVAS))
+def test_sdk_faz_uma_chamada_por_tentativa(provider, pedidos):
+    _invocar(provider, {})
+
+    assert len(pedidos) == 1
+
+
+@pytest.mark.parametrize("provider", sorted(TENTATIVAS))
+def test_tentativas_do_sdk_em_model_kwargs_prevalecem(provider, pedidos):
+    _invocar(provider, {"max_retries": TENTATIVAS[provider][2]})
+
+    assert len(pedidos) == 3
+
+
+def test_vertex_ai_tira_o_retry_do_gapic(pedidos):
+    _invocar("google_vertexai", {})
+
+    assert pedidos == [None]
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_config_do_botocore_mantem_os_prazos_e_ganha_as_tentativas(provider, pedidos):
+    """O langchain-aws mesclaria o max_retries com prazos None, que apagam os do usuário."""
+    config_do_botocore = importlib.import_module("botocore.config").Config
+
+    config = config_do_botocore(connect_timeout=7, read_timeout=9)
+    llm = _modelo(provider, {"config": config})
+    cliente = llm.client.meta.config
+
+    assert (cliente.connect_timeout, cliente.read_timeout) == (7, 9)
+    # O config do usuário não muda: as tentativas vão numa cópia mesclada.
+    assert getattr(config, "retries", None) is None
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        llm.invoke("oi")
+    assert len(pedidos) == 1
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_config_do_botocore_com_timeout_fica_em_uma_chamada(provider, pedidos):
+    """Com timeout, o langchain-aws mescla retries None sobre o config."""
+    config_do_botocore = importlib.import_module("botocore.config").Config
+
+    llm = _modelo(provider, {"config": config_do_botocore(read_timeout=9), "timeout": 5})
+
+    assert llm.client.meta.config.read_timeout == 5
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        llm.invoke("oi")
+    assert len(pedidos) == 1
+
+
+@pytest.mark.parametrize("provider", ["bedrock", "bedrock_converse"])
+def test_config_do_botocore_com_retries_prevalece(provider, pedidos):
+    config_do_botocore = importlib.import_module("botocore.config").Config
+
+    _invocar(provider, {"config": config_do_botocore(retries={"total_max_attempts": 2})})
+
+    assert len(pedidos) == 2

@@ -108,6 +108,8 @@ Os testes do Claude pelo Bedrock e pelo Vertex AI (`tests/test_claude_em_outros_
 uv run --extra dev --extra search --group claude-cloud pytest tests/test_claude_em_outros_providers.py
 ```
 
+O grupo é incompatível com o extra `all`, e rodar o comando acima no `.venv` refaz o ambiente, que o próximo `uv run` com os extras do `quality` refaz de novo. Para alternar sem reinstalar, deixe o grupo num ambiente à parte: `UV_PROJECT_ENVIRONMENT=.venv-claude-cloud uv run --extra dev --extra search --group claude-cloud pytest tests/test_claude_em_outros_providers.py`.
+
 ## Lint e typecheck
 
 O job `quality` do `tests.yml` roda estes comandos. O pre-commit roda os mesmos, menos o `zizmor`, quando o commit toca `src/`, `tests/` ou `example/`, e roda também a suíte sem os testes lentos (hook `pytest-rapido`, menos de um minuto), que dispara ainda com `docs/`, os READMEs, `pyproject.toml` e `.github/workflows/docs.yml`, lidos pelos testes:

@@ -73,7 +73,7 @@ def dataframeit(
 
 | Parâmetro | Tipo | Padrão | Descrição |
 |-----------|------|--------|-----------|
-| `max_retries` | int | `3` | Total de tentativas por linha, contando a primeira (int >= 1) |
+| `max_retries` | int | `3` | Total de tentativas por linha, contando a primeira (int >= 1); com `use_search=True`, por chamada ao modelo do agente, para não repetir as buscas; é a única camada de novas tentativas, ver [Tentativas do SDK do provider](../guides/error-handling.md#tentativas-do-sdk-do-provider) |
 | `base_delay` | float | `1.0` | Espera antes da primeira nova tentativa (segundos); dobra a cada tentativa |
 | `max_delay` | float | `30.0` | Teto da espera entre tentativas (segundos) |
 | `rate_limit_delay` | float | `0.0` | Pausa de cada worker depois de cada linha bem-sucedida (segundos) |

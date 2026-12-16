@@ -1,0 +1,385 @@
+"""Política de tentativas: o max_retries do dataframeit é a única camada.
+
+Os modelos são montados como o dataframeit os monta (``chat_model``), e o 429
+é devolvido na camada de transporte do SDK (o ``HTTPTransport`` do httpx e do
+httpx2, que os SDKs da OpenAI e da Anthropic usam), abaixo do laço de
+tentativas dele, sem rede: o número de pedidos que chegam ao transporte é o
+número de chamadas que o SDK faz. Os providers do Bedrock e do Vertex AI, que
+precisam do grupo ``claude-cloud``, têm os mesmos testes em
+``tests/test_claude_em_outros_providers.py``.
+"""
+
+import re
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from importlib.metadata import version
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+from langchain.agents.structured_output import StructuredOutputValidationError
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.tools import tool
+from pydantic import BaseModel
+
+from dataframeit.agent import (
+    _model_call_retries,
+    _model_call_retry,
+    _ModelCallRetries,
+    call_agent,
+)
+from dataframeit.core import DEFAULT_MODELS
+from dataframeit.errors import (
+    _PROVIDER_OVERRIDES,
+    ProviderTransientError,
+    ProviderUsageLimitError,
+    _infer_provider_info,
+    is_rate_limit_error,
+    retry_with_backoff,
+)
+from dataframeit.llm import _SDK_SINGLE_ATTEMPT, LLMConfig, SearchConfig, chat_model
+
+httpx = pytest.importorskip("httpx")
+
+DOCS = Path(__file__).resolve().parent.parent / "docs"
+
+# Testados em tests/test_claude_em_outros_providers.py, no job claude-cloud.
+TESTADOS_NO_CLAUDE_CLOUD = frozenset(
+    {
+        "bedrock",
+        "bedrock_converse",
+        "anthropic_bedrock",
+        "bedrock_mantle_anthropic",
+        "google_vertexai",
+        "google_anthropic_vertex",
+    }
+)
+
+# Providers do LangChain sem como deixar o SDK em uma chamada, com o motivo.
+SEM_CONTROLE = {
+    "cohere": "o ChatCohere não expõe as tentativas do SDK (request_options)",
+}
+
+
+def _config(provider, model, model_kwargs=None, api_key="chave-falsa"):
+    return LLMConfig(
+        model=model,
+        provider=provider,
+        api_key=api_key,
+        max_retries=1,
+        base_delay=0.0,
+        max_delay=0.0,
+        rate_limit_delay=0.0,
+        model_kwargs=model_kwargs or {},
+    )
+
+
+def _sem_conexao(http, request):
+    msg = "sem conexão"
+    raise http.ConnectError(msg, request=request)
+
+
+# provider, modelo, model_kwargs e o max_retries do usuário que dá 3 chamadas.
+# No google-genai e no Mistral, o valor é o total de chamadas.
+CASOS = {
+    "openai": ("gpt-6-luna", {}, {"max_retries": 2}),
+    "azure_openai": (
+        "gpt-6-luna",
+        {"azure_endpoint": "https://recurso.openai.azure.com", "api_version": "2026-01-01"},
+        {"max_retries": 2},
+    ),
+    "azure_ai": (
+        "deployment",
+        {"endpoint": "https://recurso.services.ai.azure.com/openai/v1", "credential": "chave"},
+        {"max_retries": 2},
+    ),
+    "anthropic": ("claude-sonnet-5", {}, {"max_retries": 2}),
+    "groq": ("openai/gpt-oss-120b", {}, {"max_retries": 2}),
+    "google_genai": ("gemini-3.8-flash", {}, {"retries": 3}),
+    "mistralai": ("mistral-large-latest", {}, {"max_retries": 3}),
+}
+
+
+def _versao(pacote):
+    return tuple(int(parte) for parte in re.findall(r"\d+", version(pacote))[:3])
+
+
+def _invocar(pedidos, provider, do_usuario):
+    modelo, model_kwargs, _ = CASOS[provider]
+    pytest.importorskip(_infer_provider_info(provider)["package"])
+    # Antes do 4.0, o langchain-google-genai chama a API pelo gRPC, fora do
+    # transporte httpx que o teste observa.
+    if provider == "google_genai" and _versao("langchain-google-genai") < (4,):
+        pytest.skip("langchain-google-genai anterior ao 4.0 não passa pelo httpx")
+    # O laço do ChatMistralAI repete só a falha de conexão.
+    if provider == "mistralai":
+        pedidos.falha = _sem_conexao
+    llm = chat_model(_config(provider, modelo, {**model_kwargs, **do_usuario}))
+    with pytest.raises(Exception):  # noqa: B017, PT011 (a exceção muda de um SDK para outro)
+        llm.invoke([HumanMessage("oi")])
+
+
+@pytest.mark.parametrize("provider", sorted(CASOS))
+def test_sdk_faz_uma_chamada_por_tentativa(provider, pedidos_http):
+    _invocar(pedidos_http, provider, {})
+
+    assert len(pedidos_http.feitos) == 1
+
+
+@pytest.mark.parametrize("provider", sorted(CASOS))
+def test_tentativas_do_sdk_em_model_kwargs_prevalecem(provider, pedidos_http):
+    _invocar(pedidos_http, provider, CASOS[provider][2])
+
+    assert len(pedidos_http.feitos) == 3
+
+
+def _providers_suportados_da_documentacao():
+    """Os identificadores da tabela "Provedores Suportados" do guia de providers."""
+    texto = (DOCS / "guides" / "providers.md").read_text(encoding="utf-8")
+    tabela = texto.split("## Provedores Suportados", 1)[1].split("\n\n", 2)[1]
+    return set(re.findall(r"^\|[^|]+\| `([a-z_]+)` \|", tabela, flags=re.MULTILINE))
+
+
+def test_todo_provider_do_langchain_tem_politica_de_tentativas():
+    """Guarda: provider novo do LangChain entra na tabela ou em SEM_CONTROLE, com o motivo."""
+    documentados = _providers_suportados_da_documentacao()
+    assert {"openai", "cohere", "mistralai"} <= documentados
+    sem_langchain = {
+        nome for nome, dados in _PROVIDER_OVERRIDES.items() if dados.get("uses_langchain") is False
+    }
+    do_langchain = (set(_PROVIDER_OVERRIDES) | set(DEFAULT_MODELS) | documentados) - sem_langchain
+
+    assert do_langchain - set(_SDK_SINGLE_ATTEMPT) - set(SEM_CONTROLE) == set()
+    assert set(_SDK_SINGLE_ATTEMPT).isdisjoint(SEM_CONTROLE)
+
+
+def test_todo_provider_da_tabela_tem_teste_da_camada_do_sdk():
+    """O módulo do claude-cloud não se importa aqui, e a lista dele vem à mão."""
+    assert set(CASOS) | TESTADOS_NO_CLAUDE_CLOUD == set(_SDK_SINGLE_ATTEMPT)
+
+
+# =============================================================================
+# A espera respeita o retry-after da resposta
+# =============================================================================
+
+
+def _falha_com(cabecalhos):
+    erro = ProviderTransientError("429")
+    erro.__cause__ = _ComResposta(httpx.Response(429, headers=cabecalhos))
+    return erro
+
+
+class _ComResposta(Exception):
+    def __init__(self, response):
+        super().__init__("429")
+        self.response = response
+
+
+def _data_http(segundos, *, com_fuso=True):
+    instante = datetime.now(UTC) + timedelta(seconds=segundos)
+    return format_datetime(instante if com_fuso else instante.replace(tzinfo=None), usegmt=com_fuso)
+
+
+def _primeira_espera(cabecalhos, monkeypatch):
+    """A espera antes da segunda tentativa, com backoff de 1 s e teto de 20 s."""
+    esperas = []
+    monkeypatch.setattr("dataframeit.errors.time.sleep", esperas.append)
+    monkeypatch.setattr("dataframeit.errors.random.uniform", lambda *_: 0)
+    erro = _falha_com(cabecalhos)
+
+    def falha():
+        raise erro
+
+    with pytest.warns(UserWarning, match="Tentativa 1/2"), pytest.raises(ProviderTransientError):
+        retry_with_backoff(falha, max_retries=2, base_delay=1.0, max_delay=20.0)
+    (espera,) = esperas
+    return espera
+
+
+@pytest.mark.parametrize(
+    ("cabecalhos", "espera"),
+    [
+        ({"retry-after-ms": "2500"}, 2.5),
+        ({"Retry-After": "7"}, 7.0),
+        ({"retry-after-ms": "nan", "retry-after": "3"}, 3.0),
+        # Menor que o backoff: vale o backoff.
+        ({"retry-after": "0.2"}, 1.0),
+        # Acima de max_delay: vale o teto.
+        ({"retry-after": "120"}, 20.0),
+        ({"retry-after": "inf"}, 1.0),
+        ({"retry-after": "depois"}, 1.0),
+        # Data sem fuso ('-0000') é ignorada.
+        ({"retry-after": _data_http(10, com_fuso=False)}, 1.0),
+        ({}, 1.0),
+    ],
+)
+def test_espera_usa_o_retry_after_da_resposta(cabecalhos, espera, monkeypatch):
+    assert _primeira_espera(cabecalhos, monkeypatch) == espera
+
+
+def test_espera_usa_a_data_http_do_retry_after(monkeypatch):
+    # A data HTTP tem resolução de segundos.
+    assert 10.0 <= _primeira_espera({"retry-after": _data_http(12)}, monkeypatch) <= 12.0
+
+
+# Agente de busca: a nova tentativa repete só a chamada ao modelo que falhou.
+
+
+class _Resposta(BaseModel):
+    campo: str
+
+
+def _resposta_da_anthropic(http, request, conteudo, parada):
+    return http.Response(
+        200,
+        json={
+            "id": "msg",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-5",
+            "content": conteudo,
+            "stop_reason": parada,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        },
+        request=request,
+    )
+
+
+def _agente_com_429_depois_da_busca(monkeypatch, pedidos, falhas, antes=0):
+    """O modelo pede uma busca e, na chamada seguinte, recebe ``falhas`` 429 antes de responder.
+
+    Com ``antes``, a primeira chamada recebe esse número de 429 antes de pedir a busca.
+
+    Devolve a lista das buscas feitas.
+    """
+    pytest.importorskip("langchain_anthropic")
+    buscas = []
+
+    @tool
+    def busca_web(query: str) -> str:
+        """Busca na web."""
+        buscas.append(query)
+        return "resultado"
+
+    provider = MagicMock()
+    provider.name = "tavily"
+    provider.create_tool = lambda **_kwargs: busca_web
+    provider.calculate_credits.return_value = 0
+    monkeypatch.setattr("dataframeit.agent.get_provider", lambda _nome: provider)
+
+    restantes = [falhas]
+    restantes_antes = [antes]
+
+    def responder(http, request):
+        # Sem o resultado da busca no pedido, o agente começou de novo: busca.
+        if b"tool_result" not in request.read():
+            if restantes_antes[0]:
+                restantes_antes[0] -= 1
+                return resposta_429(http, request)
+            uso = {"type": "tool_use", "id": "tu1", "name": "busca_web", "input": {"query": "q"}}
+            return _resposta_da_anthropic(http, request, [uso], "tool_use")
+        if restantes[0]:
+            restantes[0] -= 1
+            return resposta_429(http, request)
+        texto = {"type": "text", "text": '{"campo": "ok"}'}
+        return _resposta_da_anthropic(http, request, [texto], "end_turn")
+
+    resposta_429 = pedidos.falha
+    pedidos.falha = responder
+    return buscas
+
+
+def _config_de_busca():
+    config = _config("anthropic", "claude-sonnet-5")
+    return replace(config, max_retries=3, search_config=SearchConfig(enabled=True))
+
+
+def test_429_no_agente_repete_so_a_chamada_ao_modelo(monkeypatch, pedidos_http):
+    buscas = _agente_com_429_depois_da_busca(monkeypatch, pedidos_http, falhas=1)
+
+    with pytest.warns(UserWarning, match="Tentativa 1/3 falhou"):
+        resultado = call_agent("texto", _Resposta, "Analise {texto}", _config_de_busca())
+
+    assert resultado["data"] == {"campo": "ok"}
+    assert len(buscas) == 1
+    # A busca, o 429 e a chamada repetida.
+    assert len(pedidos_http.feitos) == 3
+    assert resultado["_retry_info"]["retries"] == 1
+
+
+def test_429_que_esgota_as_tentativas_no_agente_nao_repete_as_buscas(
+    monkeypatch, pedidos_http, registro_da_falha
+):
+    buscas = _agente_com_429_depois_da_busca(monkeypatch, pedidos_http, falhas=3)
+
+    with (
+        pytest.warns(UserWarning, match=r"Tentativa [12]/3 falhou"),
+        pytest.raises(Exception) as falha,  # noqa: PT011 (a classe é a do langchain-anthropic)
+    ):
+        call_agent("texto", _Resposta, "Analise {texto}", _config_de_busca())
+
+    # Sai o erro da chamada, e não o embrulho que atravessa o laço de call_agent.
+    assert is_rate_limit_error(falha.value)
+    assert len(buscas) == 1
+    # A busca e as 3 tentativas da chamada seguinte.
+    assert len(pedidos_http.feitos) == 4
+    assert registro_da_falha(falha.value).attempts == 3
+
+
+def test_falha_no_agente_registra_as_tentativas_de_todas_as_chamadas(
+    monkeypatch, pedidos_http, registro_da_falha
+):
+    _agente_com_429_depois_da_busca(monkeypatch, pedidos_http, falhas=3, antes=1)
+
+    with (
+        pytest.warns(UserWarning, match=r"Tentativa [12]/3 falhou"),
+        pytest.raises(Exception) as falha,  # noqa: PT011 (a classe é a do langchain-anthropic)
+    ):
+        call_agent("texto", _Resposta, "Analise {texto}", _config_de_busca())
+
+    # A primeira chamada e a nova tentativa dela, e as 3 tentativas da seguinte.
+    assert len(pedidos_http.feitos) == 5
+    assert registro_da_falha(falha.value).attempts == 4
+
+
+def _tentar(handler, *, na_linha=True):
+    """Uma chamada pelo middleware das tentativas, na linha de call_agent ou fora dela."""
+    middleware = _model_call_retry(_config("anthropic", "claude-sonnet-5"))
+    token = _model_call_retries.set(_ModelCallRetries() if na_linha else None)
+    try:
+        return middleware.wrap_model_call(MagicMock(), handler)
+    finally:
+        _model_call_retries.reset(token)
+
+
+def test_middleware_repassa_a_resposta_fora_do_schema_sem_nova_tentativa():
+    chamadas = []
+
+    def handler(_request):
+        chamadas.append(1)
+        ferramenta = "Resposta"
+        raise StructuredOutputValidationError(ferramenta, ValueError("x"), AIMessage("{}"))
+
+    with pytest.raises(StructuredOutputValidationError):
+        _tentar(handler)
+    assert len(chamadas) == 1
+
+
+def test_middleware_repassa_a_parada_da_execucao():
+    def handler(_request):
+        msg = "cota"
+        raise ProviderUsageLimitError(msg)
+
+    with pytest.raises(ProviderUsageLimitError):
+        _tentar(handler)
+
+
+def test_middleware_fora_de_call_agent_chama_o_modelo_direto():
+    def handler(_request):
+        msg = "sem conexão"
+        raise ConnectionError(msg)
+
+    # Sem nova tentativa e sem o embrulho que só call_agent desfaz.
+    with pytest.raises(ConnectionError):
+        _tentar(handler, na_linha=False)

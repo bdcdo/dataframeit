@@ -493,6 +493,8 @@ def test_prazo_em_model_kwargs_nao_entra_na_assinatura():
     assert assinatura({"effort": "low", "timeout": 30}) == base
     assert assinatura({"effort": "low", "timeout": None}) == base
     assert assinatura({"effort": "high", "timeout": 30}) != base
+    assert assinatura({"effort": "low", "max_retries": 2}) == base
+    assert assinatura({"effort": "low", "retries": 3}) == base
 
 
 def test_linha_com_erro_no_checkpoint_tambem_vem_dele(tmp_path):

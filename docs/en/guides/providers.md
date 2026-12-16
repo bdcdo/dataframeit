@@ -50,7 +50,7 @@ result = dataframeit(
 )
 ```
 
-In `model_kwargs`, the provider reads `max_turns` (default 1), `max_budget_usd` (default 0.50) and `effort`; other keys are ignored. `max_budget_usd` caps the spending of each attempt: since an empty or off-schema answer is retried, a row can spend up to `max_retries` times that value. `use_search=True` is not supported.
+In `model_kwargs`, the provider reads `max_turns` (default 1), `max_budget_usd` (default 0.50) and `effort`; other keys are ignored. `max_budget_usd` caps the spending of each attempt: since an empty or off-schema answer is retried, a row can spend up to `max_retries` times that value. The CLI runs with `CLAUDE_CODE_MAX_RETRIES=0`, and retries are left to the row's `max_retries`; a variable with a non-empty value in the environment takes precedence. `use_search=True` is not supported.
 
 Row text is treated as untrusted content. The run has no tools, no user or project settings and uses `--strict-mcp-config`, so MCP servers and `permissions.allow` rules configured in Claude Code do not reach it. A row that exceeds `max_budget_usd` or `max_turns` ends in a final error, with no retry.
 

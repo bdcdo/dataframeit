@@ -1722,6 +1722,7 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
                     Automático para Series/list/dict.
         api_key: Chave API específica.
         max_retries: Número total de tentativas por linha, contando a primeira (int >= 1).
+            Com busca, por chamada ao modelo do agente, para não repetir as buscas.
         base_delay: Delay base para retry.
         max_delay: Delay máximo para retry.
         rate_limit_delay: Pausa em segundos que cada worker faz depois de cada linha
@@ -2540,10 +2541,11 @@ _CHECKPOINT_EXT_REQUIRES = {
 }
 
 
-# Chaves de model_kwargs que não mudam a resposta da linha. O prazo do turno
-# fica de fora porque o caso típico de mudá-lo é retomar uma execução que
-# travou, e com ele na assinatura o checkpoint seria recusado.
-_UNSIGNED_MODEL_KWARGS = frozenset({"timeout"})
+# Chaves de model_kwargs que não mudam a resposta da linha. O prazo do turno e
+# as tentativas do SDK ficam de fora porque o caso típico de mudá-los é retomar
+# uma execução que travou ou entrou em throttling, e com eles na assinatura o
+# checkpoint seria recusado.
+_UNSIGNED_MODEL_KWARGS = frozenset({"timeout", "max_retries", "retries"})
 
 
 def _run_signature(  # noqa: PLR0913 (cada parâmetro muda o que a execução responde)

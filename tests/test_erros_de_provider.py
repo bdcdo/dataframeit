@@ -301,8 +301,11 @@ class _ErroDaAws(Exception):
         self.body = body
 
 
-def _no_botocore(codigo, mensagem):
-    return _ErroDaAws({"Error": {"Code": codigo, "Message": mensagem}})
+def _no_botocore(codigo, mensagem, status=None):
+    resposta = {"Error": {"Code": codigo, "Message": mensagem}}
+    if status is not None:
+        resposta["ResponseMetadata"] = {"HTTPStatusCode": status}
+    return _ErroDaAws(resposta)
 
 
 def _no_sdk_da_anthropic(codigo, mensagem, cabecalho="{}:http://internal.amazon.com/"):
@@ -385,6 +388,45 @@ def test_cota_diaria_em_outros_formatos_do_erro_da_aws(erro):
 )
 def test_outras_respostas_da_aws_nao_viram_cota(erro):
     assert errors._usage_limit_error(erro) is None
+
+
+def _cota_sob_model_rate_limit_error():
+    """Como o langchain-core embrulha o 429 do SDK."""
+    erro = ModelRateLimitError("rate limit")
+    erro.__cause__ = _cota_esgotada_da_openai()
+    return erro
+
+
+@pytest.mark.parametrize(
+    "fabrica",
+    [
+        _cota_esgotada_da_openai,
+        _cota_sob_model_rate_limit_error,
+        lambda: _no_botocore("ThrottlingException", POR_DIA, status=429),
+        lambda: _no_botocore("ServiceQuotaExceededException", "exceeds the service quota"),
+        lambda: _embrulhada(_no_sdk_da_anthropic("ThrottlingException", POR_DIA)),
+    ],
+    ids=[
+        "insufficient-quota",
+        "sob-model-rate-limit",
+        "por-dia-boto",
+        "service-quota",
+        "anthropic",
+    ],
+)
+def test_cota_esgotada_crua_nao_e_rate_limit_nem_recuperavel(fabrica):
+    """A regra "cota antes de rate limit" é dos classificadores, e não da ordem das chamadas."""
+    erro = fabrica()
+
+    assert is_rate_limit_error(erro) is False
+    assert is_recoverable_error(erro) is False
+
+
+def test_limite_por_minuto_da_aws_continua_rate_limit():
+    erro = _no_botocore("ThrottlingException", "Too many requests, please wait", status=429)
+
+    assert is_rate_limit_error(erro) is True
+    assert is_recoverable_error(erro) is True
 
 
 @pytest.mark.parametrize(

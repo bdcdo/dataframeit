@@ -77,7 +77,7 @@ class TestCreateLangchainLLM:
         """Varios modelos atuais rejeitam temperature com erro 400."""
         chamada = self._kwargs_repassados()
         assert chamada.args == ("modelo-x",)
-        assert chamada.kwargs == {"model_provider": "anthropic"}
+        assert chamada.kwargs == {"model_provider": "anthropic", "max_retries": 0}
 
     def test_repassa_temperature_explicita(self):
         chamada = self._kwargs_repassados(extra_kwargs={"temperature": 0, "seed": 42})
@@ -86,7 +86,11 @@ class TestCreateLangchainLLM:
 
     def test_repassa_api_key(self):
         chamada = self._kwargs_repassados(api_key="chave")
-        assert chamada.kwargs == {"model_provider": "anthropic", "api_key": "chave"}
+        assert chamada.kwargs == {
+            "model_provider": "anthropic",
+            "api_key": "chave",
+            "max_retries": 0,
+        }
 
     def test_copia_dicts_e_listas_e_compartilha_objetos(self):
         """A integração recebe cópia dos contêineres, e os objetos são os mesmos."""

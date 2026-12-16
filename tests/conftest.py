@@ -1,7 +1,9 @@
 """Configuração comum da suíte."""
 
+import importlib
 import signal
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,3 +48,40 @@ def registro_da_falha() -> Callable[[BaseException], _FailedCallUsage]:
         return registro
 
     return ler
+
+
+def resposta_429(http, request):
+    """O 429 com o corpo de erro que os SDKs da OpenAI, da Anthropic e do Groq leem."""
+    return http.Response(
+        429,
+        headers={"retry-after-ms": "1", "content-type": "application/json"},
+        json={"error": {"message": "slow down", "type": "rate_limit_error", "code": 429}},
+        request=request,
+    )
+
+
+@pytest.fixture
+def pedidos_http(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Conta os pedidos que chegam ao transporte do httpx e do httpx2, sem rede e sem esperas.
+
+    O ``HTTPTransport.handle_request`` fica abaixo do laço de tentativas dos
+    SDKs (os da OpenAI e da Anthropic usam o httpx2): cada pedido contado é
+    uma chamada do SDK. A resposta sai de ``falha``, ``resposta_429`` por
+    padrão, e ``feitos`` também recebe as chamadas que os testes contam em
+    outras camadas.
+    """
+    estado = SimpleNamespace(feitos=[], falha=resposta_429)
+    for nome in ("httpx", "httpx2"):
+        try:
+            http = importlib.import_module(nome)
+        except ImportError:
+            continue
+
+        def handle_request(self, request, http=http):
+            estado.feitos.append(request.url)
+            return estado.falha(http, request)
+
+        monkeypatch.setattr(http.HTTPTransport, "handle_request", handle_request)
+    # As esperas do laço do SDK, quando ele repete, não alongam o teste.
+    monkeypatch.setattr("time.sleep", lambda _segundos: None)
+    return estado
