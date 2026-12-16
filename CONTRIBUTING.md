@@ -33,6 +33,29 @@ uv run --extra dev coverage report  # exige 100%
 
 O grupo `claude-cloud` (`uv run --extra dev --extra search --group claude-cloud pytest tests/test_claude_em_outros_providers.py`) deixa no `.venv` o botocore e o langchain-aws, que os extras do job `quality` não instalam. Com eles no ambiente, o `ty` local aceita um `from botocore... import` num teste, e o `quality` o reprova. Antes do `ty`, refaça o ambiente com os extras do `quality` (`uv sync --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex`), e importe módulo opcional em teste por `pytest.importorskip`.
 
+### Tempo da suíte no CI
+
+Os jobs `unit`, `repeat`, `codex-provider` e `lowest-direct` do `tests.yml` passam `--durations=20 --durations-min=1.0` ao pytest, para que todo teste de 1 s ou mais apareça no fim do log do CI. Tempos de referência do passo de testes em `ubuntu-latest` (e `windows-latest` no `codex-windows`):
+
+| Job | Passo de testes (referência) |
+|---|---|
+| `quality` | ~15–20 s (job inteiro) |
+| `unit` (3.11 / 3.13 / 3.14) | ~55–70 s |
+| `codex-provider` (3.11 / 3.13 / 3.14) | ~40–55 s |
+| `repeat` (`--count=2`, em série) | ~150–180 s |
+| `lowest-direct` (base / com extras) | ~30–50 s |
+| `claude-cloud` (`--count=2`) | ~40–50 s |
+| `coverage` | ~10–15 s (job inteiro) |
+| `codex-windows` | ~160–210 s (dois passos) |
+
+Regras para manter o `repeat` e o CI curtos:
+
+- Teste novo que leve mais de 2 s no CI precisa de justificativa no docstring do teste ou no PR (por exemplo, um prazo real do runtime ou do SDK que não pode ser reduzido).
+- Varreduras sobre listas de modelos ou cenários que sobem subprocesso entram por `@pytest.mark.parametrize`, para o `pytest-xdist` dividi-las entre workers, e não num laço dentro de um único teste.
+- Quando vários testes no mesmo módulo precisam rodar código puro em subprocessos Python com sementes ou ambientes distintos (sem mutar estado global do interpretador), reutilize processos por fixture de módulo encerrada no teardown, em vez de abrir um interpretador por teste.
+- Em servidor HTTP local (`BaseHTTPRequestHandler`), passe `poll_interval=0.01` em `serve_forever` para evitar esperas de 0,5 s no `shutdown()`; ao testar o provider `openai` embutido do Codex, use `HTTP/1.1` com `500` no prewarm e `426` no turno para cair de imediato no `POST` HTTP sem retries de WebSocket; ao testar recusa imediata de conexão, feche o socket da porta antes da chamada (`bind` aberto sem `listen` causa timeout no macOS).
+- Em testes unitários do Codex com `_open_client` mockado que não verificam a leitura do catálogo, substitua `_write_model_catalog` em vez de executar o binário `codex debug models` em cada caso.
+
 ### Pre-commit
 
 Os hooks do [pre-commit](https://pre-commit.com/), definidos em `.pre-commit-config.yaml`, rodam a cada commit que toca `src/`, `tests/` ou `example/`. Eles fazem as conferências do job `quality` do CI, menos o `zizmor`. O `ruff format` reformata os arquivos e interrompe o commit; basta adicionar os arquivos reformatados e repetir. O hook `pytest-rapido` roda a suíte sem os testes lentos, listados no `.pre-commit-config.yaml`, e dispara também com `docs/` e os READMEs, cujos exemplos os testes rodam; a suíte completa fica com o CI e com os comandos `pytest` acima. A instalação é uma vez por clone:

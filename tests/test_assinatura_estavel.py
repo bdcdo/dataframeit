@@ -1,5 +1,6 @@
 """Assinatura do checkpoint igual em qualquer processo, com condição callable e conjunto."""
 
+import contextlib
 import dataclasses
 import functools
 import json
@@ -35,6 +36,117 @@ def _assinatura(modelo):
         text_column="texto",
         status_col="_dataframeit_status",
     )
+
+
+_LOOP_DO_FILHO = textwrap.dedent(
+    """
+    import contextlib
+    import io
+    import json
+    import sys
+    import traceback
+
+    saida_real = sys.stdout
+    for linha in sys.stdin:
+        codigo = json.loads(linha)
+        out = io.StringIO()
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                exec(compile(codigo, "<teste>", "exec"), {})
+            resposta = {"ok": True, "stdout": out.getvalue(), "stderr": err.getvalue()}
+        except BaseException:
+            resposta = {
+                "ok": False,
+                "stdout": out.getvalue(),
+                "stderr": err.getvalue() + traceback.format_exc(),
+            }
+        saida_real.write(json.dumps(resposta) + "\\n")
+        saida_real.flush()
+    """
+)
+
+
+class _ProcessosPorSemente:
+    """Mantém um processo Python por semente de hash durante o módulo.
+
+    Cada teste roda o próprio `codigo` num namespace vazio em cada filho,
+    pagando o custo de iniciar o interpretador e importar `dataframeit` uma vez
+    por semente em vez de três vezes por teste. Os filhos herdam a pasta de
+    trabalho do teste, onde o mutmut acha a própria configuração.
+    """
+
+    def __init__(self, sementes):
+        self._processos = {
+            semente: subprocess.Popen(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
+                [sys.executable, "-X", "faulthandler", "-c", _LOOP_DO_FILHO],
+                env={**os.environ, "PYTHONHASHSEED": semente},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            for semente in sementes
+        }
+
+    def rodar(self, codigo, sementes=("0", "1", "2")):
+        pedido = json.dumps(codigo) + "\n"
+        for semente in sementes:
+            proc = self._processos[semente]
+            assert proc.stdin is not None
+            proc.stdin.write(pedido)
+            proc.stdin.flush()
+
+        resultados = []
+        for semente in sementes:
+            proc = self._processos[semente]
+            assert proc.stdout is not None
+            assert proc.stderr is not None
+            linha = proc.stdout.readline()
+            if not linha:
+                stderr_proc = proc.stderr.read()
+                codigo_saida = proc.poll()
+                sys.stderr.write(
+                    f"--- stderr do processo filho (semente {semente}, código {codigo_saida}) ---\n"
+                    f"{stderr_proc}\n"
+                )
+                msg = f"processo filho (semente {semente}) encerrou sem responder: {stderr_proc[-1000:]}"
+                raise AssertionError(msg)
+            resposta = json.loads(linha)
+            sys.stderr.write(
+                f"--- stderr do processo filho (semente {semente}, ok={resposta['ok']}) ---\n"
+                f"{resposta['stderr']}\n"
+            )
+            assert resposta["ok"], resposta["stderr"][-1000:]
+            resultados.append(json.loads(resposta["stdout"]))
+        return resultados
+
+    def fechar(self):
+        for proc in self._processos.values():
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+        for proc in self._processos.values():
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            finally:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+                if proc.stderr is not None:
+                    proc.stderr.close()
+
+
+@pytest.fixture(scope="module")
+def processos_por_semente():
+    pool = _ProcessosPorSemente(("0", "1", "2"))
+    try:
+        yield pool
+    finally:
+        pool.fechar()
 
 
 def _roda_python(codigo, *argumentos, semente):
@@ -163,7 +275,7 @@ _MODELOS = textwrap.dedent(
 _NOMES = ("Pedido", "Cadastro", "Entrega", "Roteiro", "Oferta", "Promocao")
 
 
-def test_assinatura_igual_em_processos_com_sementes_diferentes():
+def test_assinatura_igual_em_processos_com_sementes_diferentes(processos_por_semente):
     """A assinatura não depende do endereço da função nem da ordem de hash do conjunto."""
     codigo = _MODELOS + textwrap.dedent(
         """
@@ -180,7 +292,7 @@ def test_assinatura_igual_em_processos_com_sementes_diferentes():
         """
     )
 
-    por_semente = [_roda_python(codigo, semente=semente) for semente in ("0", "1", "2")]
+    por_semente = processos_por_semente.rodar(codigo)
 
     distintas = {nome: len({assinaturas[nome] for assinaturas in por_semente}) for nome in _NOMES}
     assert distintas == dict.fromkeys(_NOMES, 1)
@@ -579,7 +691,7 @@ _ASSINA_CONDICOES = textwrap.dedent(
 )
 
 
-def _assinaturas_em_tres_sementes(definicoes, condicoes):
+def _assinaturas_em_tres_sementes(processos_por_semente, definicoes, condicoes):
     """Assinatura de cada condição em três processos; exige que elas não mudem entre eles.
 
     `definicoes` é o código que monta as condições, e `condicoes`, a expressão
@@ -592,7 +704,7 @@ def _assinaturas_em_tres_sementes(definicoes, condicoes):
         + f" for nome, condicao in ({condicoes}).items()}}))\n"
     )
 
-    por_semente = [_roda_python(codigo, semente=semente) for semente in ("0", "1", "2")]
+    por_semente = processos_por_semente.rodar(codigo)
 
     assert por_semente[0] == por_semente[1] == por_semente[2]
     return por_semente[0]
@@ -623,9 +735,15 @@ def ciclo(alvo):
 """
 
 
-def test_objeto_chamavel_com_ciclo_no_estado_assina_sem_recursao_e_igual_entre_sementes():
+def test_objeto_chamavel_com_ciclo_no_estado_assina_sem_recursao_e_igual_entre_sementes(
+    processos_por_semente,
+):
     """O ciclo entra por um marcador sem o endereço do objeto."""
-    _assinaturas_em_tres_sementes(_CICLOS, "{'auto': auto_referente('vip'), 'ciclo': ciclo('vip')}")
+    _assinaturas_em_tres_sementes(
+        processos_por_semente,
+        _CICLOS,
+        "{'auto': auto_referente('vip'), 'ciclo': ciclo('vip')}",
+    )
 
 
 @pytest.mark.parametrize("construtor", ["auto_referente", "ciclo"])
@@ -758,9 +876,10 @@ class Pedido(BaseModel):
 """
 
 
-def test_objeto_chamavel_com_slots_assina_igual_entre_sementes():
+def test_objeto_chamavel_com_slots_assina_igual_entre_sementes(processos_por_semente):
     """O slot entra igual em qualquer processo, e a referência fraca ao objeto não conta."""
     assinaturas = _assinaturas_em_tres_sementes(
+        processos_por_semente,
         _SLOTS + _PEDIDO_NO_MODULO,
         "{nome: montar() for nome, montar in VARIACOES.items()} | {'aberta-no-modulo': Pedido}",
     )
@@ -849,10 +968,12 @@ CONSTRUTORES = {"nula": Nula, "vazia": Vazia, "dicionario": Dicionario, "sombrea
 """
 
 
-def test_objeto_com_busca_de_atributo_propria_assina_igual_entre_sementes():
+def test_objeto_com_busca_de_atributo_propria_assina_igual_entre_sementes(processos_por_semente):
     """Nem o __getattr__ nem a property que levantam derrubam a assinatura."""
     _assinaturas_em_tres_sementes(
-        _BUSCA_PROPRIA, "{nome: montar('vip') for nome, montar in CONSTRUTORES.items()}"
+        processos_por_semente,
+        _BUSCA_PROPRIA,
+        "{nome: montar('vip') for nome, montar in CONSTRUTORES.items()}",
     )
 
 
@@ -917,10 +1038,12 @@ VARIACOES = {
 '''
 
 
-def test_metodo_como_condicao_assina_igual_entre_sementes():
+def test_metodo_como_condicao_assina_igual_entre_sementes(processos_por_semente):
     """O método, o partial dele e o dono entram igual em qualquer processo."""
     _assinaturas_em_tres_sementes(
-        _METODOS, "{nome: montar() for nome, montar in VARIACOES.items()}"
+        processos_por_semente,
+        _METODOS,
+        "{nome: montar() for nome, montar in VARIACOES.items()}",
     )
 
 
@@ -1138,10 +1261,14 @@ CONSTRUTORES = {"lista": lista, "mapa": mapa, "tupla": tupla, "parcial": parcial
 """
 
 
-def test_conteiner_que_contem_a_si_no_estado_assina_sem_recursao_e_igual_entre_sementes():
+def test_conteiner_que_contem_a_si_no_estado_assina_sem_recursao_e_igual_entre_sementes(
+    processos_por_semente,
+):
     """O contêiner reencontrado no caminho entra por um marcador, sem o endereço."""
     _assinaturas_em_tres_sementes(
-        _CONTEINERES_COM_CICLO, "{nome: montar('vip') for nome, montar in CONSTRUTORES.items()}"
+        processos_por_semente,
+        _CONTEINERES_COM_CICLO,
+        "{nome: montar('vip') for nome, montar in CONSTRUTORES.items()}",
     )
 
 
@@ -1267,9 +1394,11 @@ def _so_a_condicao(condicao):
     return Pedido
 
 
-def test_subclasse_chamavel_de_tipo_embutido_assina_igual_entre_sementes():
+def test_subclasse_chamavel_de_tipo_embutido_assina_igual_entre_sementes(processos_por_semente):
     _assinaturas_em_tres_sementes(
-        _EMBUTIDOS, "{nome: montar() for nome, montar in VARIACOES.items()}"
+        processos_por_semente,
+        _EMBUTIDOS,
+        "{nome: montar() for nome, montar in VARIACOES.items()}",
     )
 
 
@@ -1374,10 +1503,12 @@ ESTAVEIS = {
 """
 
 
-def test_tabela_no_estado_assina_igual_entre_sementes():
+def test_tabela_no_estado_assina_igual_entre_sementes(processos_por_semente):
     """O hash do pandas tem chave fixa, e o conjunto na célula entra em ordem."""
     _assinaturas_em_tres_sementes(
-        _TABELAS, "{nome: Regra(tabela) for nome, tabela in ESTAVEIS.items()}"
+        processos_por_semente,
+        _TABELAS,
+        "{nome: Regra(tabela) for nome, tabela in ESTAVEIS.items()}",
     )
 
 
@@ -1452,9 +1583,11 @@ CONSTRUTORES = {"raiz": raiz, "aninhado": aninhado, "lista": lista}
 """
 
 
-def test_conjunto_no_model_config_assina_igual_entre_sementes():
+def test_conjunto_no_model_config_assina_igual_entre_sementes(processos_por_semente):
     _assinaturas_em_tres_sementes(
-        _CONFIG_COM_CONJUNTO, "{nome: montar() for nome, montar in CONSTRUTORES.items()}"
+        processos_por_semente,
+        _CONFIG_COM_CONJUNTO,
+        "{nome: montar() for nome, montar in CONSTRUTORES.items()}",
     )
 
 
@@ -1566,7 +1699,7 @@ VARIACOES = {
 """
 
 
-def test_colecao_reconhecida_pela_abc_assina_igual_entre_sementes():
+def test_colecao_reconhecida_pela_abc_assina_igual_entre_sementes(processos_por_semente):
     codigo = _COLECOES_ABC + textwrap.dedent(
         """
         import json
@@ -1575,7 +1708,7 @@ def test_colecao_reconhecida_pela_abc_assina_igual_entre_sementes():
         """
     )
 
-    por_semente = [_roda_python(codigo, semente=semente) for semente in ("0", "1", "2")]
+    por_semente = processos_por_semente.rodar(codigo)
 
     assert por_semente[0] == por_semente[1] == por_semente[2]
 
@@ -1868,8 +2001,8 @@ ESTAVEIS = {nome: antes() for nome, (antes, _) in PARES.items()}
 """
 
 
-def test_array_e_valor_de_subclasse_assinam_igual_entre_sementes():
-    _assinaturas_em_tres_sementes(_ARRAYS_E_VALORES, "ESTAVEIS")
+def test_array_e_valor_de_subclasse_assinam_igual_entre_sementes(processos_por_semente):
+    _assinaturas_em_tres_sementes(processos_por_semente, _ARRAYS_E_VALORES, "ESTAVEIS")
 
 
 _PARES_DE_ARRAYS_E_VALORES = _funcao(_ARRAYS_E_VALORES, "PARES")
@@ -2127,9 +2260,11 @@ def test_modelo_com_model_json_schema_que_levanta_assina_o_modelo_aninhado():
     assert _assinatura(modelo("cidade")) != _assinatura(modelo("município"))
 
 
-def test_modelo_sem_json_schema_assina_igual_entre_sementes():
+def test_modelo_sem_json_schema_assina_igual_entre_sementes(processos_por_semente):
     _assinaturas_em_tres_sementes(
-        _SEM_JSON_SCHEMA, "{nome: cliente(extra) for nome, extra in EXTRAS.items()}"
+        processos_por_semente,
+        _SEM_JSON_SCHEMA,
+        "{nome: cliente(extra) for nome, extra in EXTRAS.items()}",
     )
 
 
@@ -2309,9 +2444,9 @@ _TOKEN_DO_ENTRA = textwrap.dedent(
 )
 
 
-def test_token_do_entra_id_em_model_kwargs_assina_igual_entre_processos():
+def test_token_do_entra_id_em_model_kwargs_assina_igual_entre_processos(processos_por_semente):
     """A execução do Azure com o token do Entra ID retoma em outro processo."""
-    por_semente = [_roda_python(_TOKEN_DO_ENTRA, semente=semente) for semente in ("0", "1")]
+    por_semente = processos_por_semente.rodar(_TOKEN_DO_ENTRA, sementes=("0", "1"))
 
     assert por_semente[0] == por_semente[1]
     assert len(set(por_semente[0].values())) == 2

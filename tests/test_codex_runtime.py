@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 import warnings
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pandas as pd
@@ -258,17 +258,36 @@ def test_model_catalog_keeps_every_model_without_tool_fields(tmp_path):
 
 
 class _RecordingProvider(BaseHTTPRequestHandler):
-    """Provider de modelo local: guarda cada corpo recebido e recusa o turno."""
+    """Provider de modelo local: guarda cada corpo recebido e recusa o turno.
 
+    Usa `HTTP/1.1` para que `426` no handshake WebSocket do turno faça o
+    runtime cair de imediato no `POST` HTTP, sem os retries de backoff. O
+    prewarm da thread recebe `500`: um `426` já no prewarm desligaria o
+    WebSocket antes de o turno montar o `input` e pularia ramos que só rodam
+    enquanto o WebSocket segue ativo, como o de `configuration_update`.
+    """
+
+    protocol_version = "HTTP/1.1"
     bodies: list[tuple[str | None, bytes]]
+
+    def do_GET(self):
+        metadata = json.loads(self.headers.get("x-codex-turn-metadata", "{}"))
+        status = 500 if metadata.get("request_kind") == "prewarm" else 426
+        self.send_response(status)
+        self.send_header("content-length", "0")
+        self.send_header("connection", "close")
+        self.end_headers()
 
     def do_POST(self):
         length = int(self.headers.get("content-length", 0))
         self.bodies.append((self.headers.get("content-encoding"), self.rfile.read(length)))
+        payload = b'{"error":{"message":"mock","type":"invalid_request_error"}}'
         self.send_response(400)
         self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.send_header("connection", "close")
         self.end_headers()
-        self.wfile.write(b'{"error":{"message":"mock","type":"invalid_request_error"}}')
+        self.wfile.write(payload)
 
     @override
     def log_message(self, format, *args):
@@ -365,21 +384,41 @@ def _use_local_model_provider(  # noqa: PLR0913 (cada argumento troca uma parte 
     )
 
 
-def _bundled_models(tmp_path):
+def _load_bundled_models():
+    """Catálogo embutido no runtime fixado, lido uma vez na coleta do módulo."""
     from codex_cli_bin import bundled_codex_path  # noqa: PLC0415 (extra codex opcional)
 
-    home = tmp_path / "catalog-home"
-    home.mkdir()
-    listing = subprocess.run(  # noqa: S603 (binário empacotado, argumentos fixos)
-        [os.fspath(bundled_codex_path()), "debug", "models", "--bundled"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env={**os.environ, "CODEX_HOME": os.fspath(home), "HOME": os.fspath(home)},
-        check=True,
-        timeout=60,
-    )
-    return json.loads(listing.stdout)["models"]
+    with tempfile.TemporaryDirectory() as home:
+        listing = subprocess.run(  # noqa: S603 (binário empacotado, argumentos fixos)
+            [os.fspath(bundled_codex_path()), "debug", "models", "--bundled"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "CODEX_HOME": home, "HOME": home},
+            check=True,
+            timeout=60,
+        )
+    return tuple(json.loads(listing.stdout)["models"])
+
+
+def _select_one_model_per_request_shape(models):
+    """Um modelo do catálogo embutido para cada forma de request.
+
+    Com `use_responses_lite`, as ferramentas vão num item `additional_tools` do
+    `input`; sem, na chave `tools` do topo.
+    """
+    one_per_shape = {}
+    for model in models:
+        one_per_shape.setdefault(bool(model.get("use_responses_lite")), model["slug"])
+    # Sem modelo de uma das formas no catálogo embutido, ela fica sem medida.
+    assert set(one_per_shape) == {True, False}
+    return tuple(one_per_shape.values())
+
+
+_BUNDLED_MODELS = _load_bundled_models()
+_BUNDLED_SLUGS = tuple(model["slug"] for model in _BUNDLED_MODELS)
+assert _BUNDLED_SLUGS
+_ONE_MODEL_PER_REQUEST_SHAPE = _select_one_model_per_request_shape(_BUNDLED_MODELS)
 
 
 def _request_to_model(
@@ -388,8 +427,11 @@ def _request_to_model(
     """Corpo, em bytes, do primeiro request que uma linha manda ao modelo `slug`."""
     run_path = Path(tempfile.mkdtemp(prefix=f"{slug}-", dir=tmp_path))
     handler = type("Handler", (_RecordingProvider,), {"bodies": []})
-    server = HTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     port = server.server_address[1]
     config = _use_local_model_provider(
         monkeypatch,
@@ -419,20 +461,6 @@ def _request_to_model(
     return raw
 
 
-def _one_model_per_request_shape(tmp_path):
-    """Um modelo do catálogo embutido para cada forma de request.
-
-    Com `use_responses_lite`, as ferramentas vão num item `additional_tools` do
-    `input`; sem, na chave `tools` do topo.
-    """
-    one_per_shape = {}
-    for model in _bundled_models(tmp_path):
-        one_per_shape.setdefault(bool(model.get("use_responses_lite")), model["slug"])
-    # Sem modelo de uma das formas no catálogo embutido, ela fica sem medida.
-    assert set(one_per_shape) == {True, False}
-    return list(one_per_shape.values())
-
-
 def _assert_only_reviewed_tools(raw, slug):
     assert _offered_tools(_tool_lists(json.loads(raw), [])) == _REVIEWED_MODEL_TOOLS, slug
     # O nome da ferramenta de sub-agente não aparece em parte alguma do corpo.
@@ -441,7 +469,8 @@ def _assert_only_reviewed_tools(raw, slug):
     assert b"spawn_agent" not in raw, slug
 
 
-def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch):
+@pytest.mark.parametrize("slug", _BUNDLED_SLUGS)
+def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, slug):
     """O request de uma linha oferece ao modelo só as ferramentas revisadas.
 
     Vale para todo modelo do catálogo embutido, porque cada um traz os próprios
@@ -455,13 +484,11 @@ def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch):
     o runtime põe as ferramentas, quando há, é o que prova
     `test_tool_lists_find_tool_offered_by_runtime`.
     """
-    slugs = [model["slug"] for model in _bundled_models(tmp_path)]
-    assert slugs
-    for slug in slugs:
-        _assert_only_reviewed_tools(_request_to_model(tmp_path, monkeypatch, slug), slug)
+    _assert_only_reviewed_tools(_request_to_model(tmp_path, monkeypatch, slug), slug)
 
 
-def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("slug", _ONE_MODEL_PER_REQUEST_SHAPE)
+def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, slug):
     """Com uma ferramenta ligada, `_tool_lists` a acha no request.
 
     Sem este controle, a igualdade com o conjunto revisado, vazio, passaria
@@ -470,9 +497,8 @@ def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch):
     modelo de cada forma de request.
     """
     overrides = _without_override("features.view_image=false")
-    for slug in _one_model_per_request_shape(tmp_path):
-        raw = _request_to_model(tmp_path, monkeypatch, slug, overrides=overrides)
-        assert "view_image" in _offered_tools(_tool_lists(json.loads(raw), [])), slug
+    raw = _request_to_model(tmp_path, monkeypatch, slug, overrides=overrides)
+    assert "view_image" in _offered_tools(_tool_lists(json.loads(raw), [])), slug
 
 
 def _repeated_messages(raw):
@@ -494,9 +520,7 @@ def test_request_to_model_sends_each_message_once(tmp_path, monkeypatch):
     O segundo request, com a flag ligada, confere que o override ainda faz
     diferença no runtime fixado.
     """
-    slug = next(
-        model["slug"] for model in _bundled_models(tmp_path) if model.get("use_responses_lite")
-    )
+    slug = next(model["slug"] for model in _BUNDLED_MODELS if model.get("use_responses_lite"))
 
     assert _repeated_messages(_request_to_model(tmp_path, monkeypatch, slug)) == 0
 
@@ -526,9 +550,7 @@ def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
     diferença no runtime fixado.
     """
     slug = next(
-        model["slug"]
-        for model in _bundled_models(tmp_path)
-        if model.get("supports_reasoning_effort_updates")
+        model["slug"] for model in _BUNDLED_MODELS if model.get("supports_reasoning_effort_updates")
     )
 
     raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
@@ -545,20 +567,18 @@ def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
     )
 
 
+@pytest.mark.parametrize("slug", _ONE_MODEL_PER_REQUEST_SHAPE)
 def test_request_ao_provider_openai_oferece_so_ferramentas_revisadas_e_nao_repete_mensagem(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, slug
 ):
     """Pelo provider OpenAI embutido, o request também sai sem ferramenta nem repetição.
 
-    É o provider dos turnos de verdade, e os testes das ferramentas e das
-    mensagens repetidas rodam com o `mock`. Cada request pelo embutido leva
-    alguns segundos, porque o runtime tenta o WebSocket antes de cair no HTTP;
-    por isso roda um modelo de cada forma de request, e não o catálogo todo.
+    É o provider dos turnos de verdade, enquanto a varredura do catálogo inteiro
+    roda com o `mock`. Roda um modelo de cada forma de request.
     """
-    for slug in _one_model_per_request_shape(tmp_path):
-        raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
-        _assert_only_reviewed_tools(raw, slug)
-        assert _repeated_messages(raw) == 0, slug
+    raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
+    _assert_only_reviewed_tools(raw, slug)
+    assert _repeated_messages(raw) == 0, slug
 
 
 def _pipes_fechados(processo):
@@ -980,7 +1000,9 @@ def test_app_server_que_morre_no_turno_devolve_as_linhas_processadas(
     )
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     config = _use_local_model_provider(
         monkeypatch, tmp_path, f"http://127.0.0.1:{server.server_address[1]}/v1"
     )
@@ -1060,16 +1082,19 @@ def test_connection_failure_fails_turn_as_transient(tmp_path, monkeypatch):
         except Exception as err:  # noqa: BLE001 (o erro é conferido fora da thread)
             outcome["error"] = err
 
-    # Porta reservada sem `listen`: a conexão é recusada na hora.
+    # Porta fechada sem listener: a conexão é recusada na hora em qualquer SO
+    # (no macOS, manter o socket `bind` aberto sem `listen` faz o kernel
+    # descartar o SYN até estourar o timeout da conexão).
     with socket.socket() as closed_port:
         closed_port.bind(("127.0.0.1", 0))
         port = closed_port.getsockname()[1]
-        config = _use_local_model_provider(monkeypatch, tmp_path, f"http://127.0.0.1:{port}/v1")
-        with codex_provider.open_codex_backend(config, _Answer, "Responda: {texto}") as backend:
-            worker = threading.Thread(target=invoke_row, args=(backend,), daemon=True)
-            worker.start()
-            worker.join(deadline)
-            assert not worker.is_alive(), f"o turno não terminou em {deadline}s"
+
+    config = _use_local_model_provider(monkeypatch, tmp_path, f"http://127.0.0.1:{port}/v1")
+    with codex_provider.open_codex_backend(config, _Answer, "Responda: {texto}") as backend:
+        worker = threading.Thread(target=invoke_row, args=(backend,), daemon=True)
+        worker.start()
+        worker.join(deadline)
+        assert not worker.is_alive(), f"o turno não terminou em {deadline}s"
 
     assert isinstance(outcome.get("error"), ProviderTransientError)
     assert str(outcome["error"]).startswith("Turno Codex falhou:")

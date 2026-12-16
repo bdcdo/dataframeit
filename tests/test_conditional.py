@@ -822,17 +822,31 @@ def test_ordem_de_execucao_nao_depende_do_hash_seed():
         "    zeta: str\n    alfa: str\n    meio: str\n    beta: str\n"
         "print(get_field_execution_order(M, {})[0])\n"
     )
-    saidas = set()
-    for semente in ("0", "1", "2", "3"):
-        ambiente = {**os.environ, "PYTHONHASHSEED": semente}
-        saida = subprocess.run(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
+    processos = [
+        subprocess.Popen(  # noqa: S603 (roda o próprio interpretador com código fixo do teste)
             [sys.executable, "-c", codigo],
-            env=ambiente,
-            capture_output=True,
+            env={**os.environ, "PYTHONHASHSEED": semente},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=True,
-        ).stdout.strip()
-        saidas.add(saida)
+        )
+        for semente in ("0", "1", "2", "3")
+    ]
+    saidas = set()
+    try:
+        for processo in processos:
+            stdout, stderr = processo.communicate(timeout=60)
+            assert processo.returncode == 0, stderr
+            saidas.add(stdout.strip())
+    finally:
+        for processo in processos:
+            if processo.poll() is None:
+                processo.kill()
+                processo.wait(timeout=10)
+            if processo.stdout is not None:
+                processo.stdout.close()
+            if processo.stderr is not None:
+                processo.stderr.close()
 
     assert saidas == {"['zeta', 'alfa', 'meio', 'beta']"}
 
