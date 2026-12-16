@@ -47,6 +47,10 @@ T = TypeVar("T")
 # Variável do CLI do Claude Code com o número de novas tentativas do pedido à API.
 _MAX_RETRIES_ENV = "CLAUDE_CODE_MAX_RETRIES"
 
+# Prazo de cada espera de _run_coroutine pela query no outro thread: o atraso
+# máximo com que um Ctrl-C pendente chega ao chamador.
+_WAIT_SLICE_SECONDS = 0.1
+
 
 def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
     """Gera system prompt com instruções para output JSON estruturado.
@@ -181,6 +185,14 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
     espera sai na hora para o chamador, e a query já em curso termina sozinha
     no outro thread. O ``with`` do executor esperaria a query acabar antes de
     deixar a interrupção sair.
+
+    A espera pelo resultado vai em fatias de ``_WAIT_SLICE_SECONDS``. Uma
+    espera sem prazo num lock só entrega o Ctrl-C se o sinal a interromper, e
+    ele nem sempre interrompe: o SIGINT que chega um pouco antes de a espera
+    começar já não a acorda, e o handler com SA_RESTART que o polars instala
+    faz o kernel reiniciá-la. Nos dois casos o ``KeyboardInterrupt`` ficaria
+    pendente até a query acabar; a cada fatia, o interpretador volta ao laço e
+    levanta o que estiver pendente.
     """
     try:
         asyncio.get_running_loop()
@@ -189,8 +201,11 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
+        future = executor.submit(asyncio.run, coro)
+        while not future.done():
+            concurrent.futures.wait((future,), timeout=_WAIT_SLICE_SECONDS)
         # O ty não propaga o tipo do resultado por submit(asyncio.run, coro).
-        return executor.submit(asyncio.run, coro).result()  # ty: ignore[invalid-return-type]
+        return future.result()  # ty: ignore[invalid-return-type]
     finally:
         # wait=False deixa a interrupção sair sem esperar o thread, e a query
         # já submetida segue nele até o fim, por conta própria. cancel_futures

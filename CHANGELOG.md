@@ -22,6 +22,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
+- No `claude_code` chamado de dentro de um event loop ativo, como no Jupyter, o Ctrl-C chega ao chamador em até 0,1 s com a query ainda em curso. A espera sem prazo pelo resultado só o entregava ao fim da query quando o SIGINT chegava pouco antes de ela começar ou com o SA_RESTART do polars.
+
 - `is_rate_limit_error` e `is_recoverable_error` respondem `False` para a cota esgotada ainda não convertida em `ProviderUsageLimitError` (o `insufficient_quota` da OpenAI e, no Bedrock, o `ServiceQuotaExceededException` e a cota diária de tokens), que chega como 429. (#444)
 - No `bedrock`, `bedrock_converse`, `anthropic_bedrock` e `bedrock_mantle_anthropic`, a cota de serviço da conta (`ServiceQuotaExceededException`) e a cota diária de tokens (`ThrottlingException` com "per day" na mensagem) viram `ProviderUsageLimitError`: a execução para sem nova tentativa e deixa as linhas seguintes sem status para o `resume`. A cota diária era repetida e reduzia os workers em toda linha, e a cota de serviço falhava linha a linha. O código vem do `ClientError` do botocore ou, no SDK da Anthropic, do cabeçalho `x-amzn-errortype`; o limite por minuto continua com nova tentativa. (#443)
 - O `ValidationError` levantado na chamada ao modelo não grava mais o `api_key` no `_error_details` da linha, que vai à saída e ao checkpoint, nem o leva ao `on_row_done`. Todo texto de exceção gravado ou exibido (o `_error_details`, os avisos, os logs e as mensagens dos backends e da busca) e as decisões de repetir a linha e de reduzir os workers leem do `ValidationError` o caminho e a regra de cada erro, sem o `input_value`, que repete os parâmetros recebidos. (#442)

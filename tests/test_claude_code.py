@@ -1,5 +1,6 @@
 """Testes para o provider claude_code (Claude Code SDK)."""
 
+import _thread
 import asyncio
 import json
 import logging
@@ -333,21 +334,21 @@ class TestEventLoopAtivo:
 
         assert resultado["data"]["sentimento"] == "positivo"
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="pthread_kill só existe em POSIX")
     def test_ctrl_c_chega_ao_chamador_sem_esperar_a_query(self, sdk_falso, monkeypatch):
-        """No Jupyter, o Ctrl-C sai do loop ativo com a query ainda rodando no outro thread."""
-        principal = threading.get_ident()
+        """No Jupyter, o Ctrl-C sai do loop ativo com a query ainda rodando no outro thread.
+
+        O `interrupt_main` deixa o SIGINT pendente sem interromper a espera do
+        thread principal, como o sinal que chega pouco antes de a espera
+        começar ou o que o SA_RESTART do polars faz o kernel reiniciar. Uma
+        espera sem prazo só o entregaria quando a query terminasse.
+        """
         liberada = threading.Event()
         terminou = threading.Event()
 
         async def query_lenta(prompt, options):
-            # O Ctrl-C chega ao thread principal com a query em andamento, que
-            # só termina quando o teste a libera ou 5 s depois.
-            signal.pthread_kill(principal, signal.SIGINT)
-            for _ in range(500):
-                if liberada.is_set():
-                    break
-                await asyncio.sleep(0.01)
+            # A query só termina quando o teste a libera ou 30 s depois.
+            _thread.interrupt_main()
+            await asyncio.to_thread(liberada.wait, 30)
             terminou.set()
             for mensagem in sdk_falso["mensagens_do_sdk"]:
                 yield mensagem
@@ -368,7 +369,7 @@ class TestEventLoopAtivo:
         finally:
             signal.signal(signal.SIGINT, anterior)
             liberada.set()
-            terminou.wait(5)
+            terminou.wait(30)
 
         assert query_em_andamento
 
