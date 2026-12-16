@@ -9,7 +9,9 @@
 # restante dos workflows não tem hook: o passo zizmor do job quality os confere,
 # e o comando dele roda também na máquina local.
 # O hook pytest roda a suíte sem os testes lentos, em menos de um minuto; a
-# suíte completa fica para o CI e para `uv run --extra dev pytest`.
+# suíte completa fica para o CI e para `uv run --extra dev pytest -n auto`.
+# O hook roda num processo só: com -n, ele não fica mais rápido e usa o dobro
+# de CPU.
 files: ^(src|tests|example|docs)/|^README[^/]*\.md$|^pyproject\.toml$|^\.github/workflows/docs\.yml$
 repos:
   - repo: local
