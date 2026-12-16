@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_interrupcao import ctrl_c_em_cada_passo_da_espera
 from pydantic import BaseModel
 from typing_extensions import override
 
@@ -1402,3 +1403,21 @@ def test_interrupcao_marca_as_linhas_com_status_pd_na(paralelo, reprocess_column
         assert status.iloc[0] == "processed"
         assert detalhes.iloc[0] == core._INTERRUPTED_REPROCESS_DETAIL
         assert pd.isna(status.iloc[1])
+
+
+def test_ctrl_c_em_qualquer_passo_da_espera_das_linhas_nao_prende_o_worker(monkeypatch):
+    """O Ctrl-C que cai em qualquer passo da espera do laço paralelo sai sem travar o worker.
+
+    Um passo que tomasse o lock do futuro e não o soltasse travaria o worker ao
+    gravar o resultado, e a saída esperaria por ele para sempre.
+    """
+    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.001)
+
+    def executa(liberar):
+        def llm(texto, *args, **kwargs):
+            liberar.wait(timeout=10)
+            return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
+
+        _roda(pd.DataFrame({"texto": ["a", "b"]}), llm, parallel_requests=2)
+
+    ctrl_c_em_cada_passo_da_espera(executa, core._process_rows_parallel.__code__)

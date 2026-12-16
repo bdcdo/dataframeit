@@ -16,11 +16,12 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_interrupcao import ctrl_c_em_cada_passo_da_espera
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dataframeit import claude_code, dataframeit
 from dataframeit.claude_code import _build_json_system_prompt, call_claude_code
-from dataframeit.core import _empty_token_stats, _format_token_stats
+from dataframeit.core import _Completions, _empty_token_stats, _format_token_stats
 from dataframeit.errors import (
     ProviderAbortError,
     ProviderError,
@@ -338,17 +339,17 @@ class TestEventLoopAtivo:
         """A espera pela query que passa de uma fatia continua até o resultado."""
         fatia_vencida = threading.Event()
 
-        class EventoObservado:
+        class EsperaObservada:
             def __init__(self):
-                self._evento = threading.Event()
+                self._espera = _Completions()
 
-            def set(self):
-                self._evento.set()
+            def watch(self, future):
+                self._espera.watch(future)
 
-            def wait(self, timeout=None):
-                if not (pronto := self._evento.wait(timeout)):
+            def wait(self, timeout):
+                if not (prontos := self._espera.wait(timeout)):
                     fatia_vencida.set()
-                return pronto
+                return prontos
 
         async def query_lenta(prompt, options):
             # Só termina depois de o thread principal esgotar uma fatia.
@@ -360,7 +361,7 @@ class TestEventLoopAtivo:
             return _chamar()
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
-        monkeypatch.setattr(claude_code, "threading", types.SimpleNamespace(Event=EventoObservado))
+        monkeypatch.setattr(claude_code, "_Completions", EsperaObservada)
         monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
 
         resultado = asyncio.run(main())
@@ -404,6 +405,28 @@ class TestEventLoopAtivo:
             terminou.wait(30)
 
         assert query_em_andamento
+
+    def test_ctrl_c_em_qualquer_passo_da_espera_nao_prende_a_query(self, sdk_falso, monkeypatch):
+        """O Ctrl-C que cai em qualquer passo da espera sai sem travar o thread da query.
+
+        Um passo que tomasse um lock que o thread da query usa ao gravar o
+        resultado e não o soltasse deixaria esse thread preso para sempre.
+        """
+        monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.001)
+
+        def executa(liberar):
+            async def query_lenta(prompt, options):
+                await asyncio.to_thread(liberar.wait, 10)
+                for mensagem in sdk_falso["mensagens_do_sdk"]:
+                    yield mensagem
+
+            async def main():
+                return _chamar()
+
+            monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
+            asyncio.run(main())
+
+        ctrl_c_em_cada_passo_da_espera(executa, claude_code._run_coroutine.__code__)
 
 
 class TestUsageReal:

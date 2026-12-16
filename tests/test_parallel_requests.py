@@ -379,17 +379,18 @@ def test_rate_limit_baixa_o_teto_da_reposicao(monkeypatch):
 
     # A primeira espera do laço volta com 'a', a única que não fica presa; a
     # segunda começa depois de o laço recolher 'a' e decidir a reposição.
-    espera_original = core.wait
-    esperas_do_laco = []
+    espera_original = core._Completions.wait
+    esperas_do_laco = 0
     laco_recolheu_a = threading.Event()
 
-    def espera_contada(futures, **kwargs):
-        esperas_do_laco.append(len(futures))
-        if len(esperas_do_laco) == 2:
+    def espera_contada(self, timeout):
+        nonlocal esperas_do_laco
+        esperas_do_laco += 1
+        if esperas_do_laco == 2:
             laco_recolheu_a.set()
-        return espera_original(futures, **kwargs)
+        return espera_original(self, timeout)
 
-    monkeypatch.setattr(core, "wait", espera_contada)
+    monkeypatch.setattr(core._Completions, "wait", espera_contada)
 
     def llm(text, *args, **kwargs):
         with trava:
