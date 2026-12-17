@@ -870,11 +870,16 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
     textos = ["a", "b", "lenta"]
     ckpt = tmp_path / "ckpt.csv"
     pagas, llm_rapido = _llm_com_ctrl_c()
-    lenta_comecou = threading.Event()
+    trava = threading.Lock()
+    comecadas: list[str] = []
+    todas_comecaram = threading.Event()
 
     def llm(texto, *args, **kwargs):
+        with trava:
+            comecadas.append(texto)
+            if len(comecadas) == len(textos):
+                todas_comecaram.set()
         if texto == "lenta":
-            lenta_comecou.set()
             # Termina depois da gravação que esperasse só os futuros guardados.
             time.sleep(0.5)
         return llm_rapido(texto, *args, **kwargs)
@@ -884,13 +889,13 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
 
     def despacha_e_interrompe(self, *args):
         # O KeyboardInterrupt do pthread_kill sai do submit depois de a linha
-        # entrar na fila e antes de o laço guardar o futuro. O Ctrl-C espera a
-        # thread tirar a linha da fila: a que ainda estivesse nela seria
+        # entrar na fila e antes de o laço guardar o futuro. O Ctrl-C espera
+        # as três linhas começarem: a que ainda não tivesse começado seria
         # cancelada.
         futuro = despacha(self, *args)
         despachos.append(1)
         if len(despachos) == len(textos):
-            assert lenta_comecou.wait(timeout=10)
+            assert todas_comecaram.wait(timeout=10)
             _ctrl_c()
         return futuro
 
@@ -976,7 +981,7 @@ def test_ctrl_c_dentro_do_start_da_thread_deixa_as_linhas_pendentes(tmp_path):
         batch_size=100,
         checkpoint_path=ckpt,
     )
-    assert retomada == textos
+    assert sorted(retomada) == textos
 
 
 def test_execucao_nao_espera_as_threads_de_outra_chamada_concorrente():

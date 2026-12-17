@@ -299,7 +299,7 @@ Estado-alvo:
 
 - O thread principal só espera trabalho de outro thread em fatias de `_WAIT_SLICE_SECONDS`, por primitivas feitas em C (`SimpleQueue.get` com prazo, `Thread.join` com prazo) ou sem lock compartilhado com o worker. O polars instala um handler de SIGINT com `SA_RESTART`, e só a espera com prazo devolve o Ctrl-C ao interpretador.
 - O despacho de uma tarefa não abre thread: o `Thread.start` de threads não daemon fica na abertura do pool, antes de qualquer tarefa.
-- A saída por exceção cancela as tarefas que nenhuma thread começou e espera as threads, e não os futuros: a linha que uma thread já tirou da fila termina e entra no checkpoint, mesmo que o Ctrl-C tenha saído do `submit` antes de o laço guardar o futuro, e o `on_row_done` em curso termina antes de a chamada voltar. A linha cancelada não é paga e fica sem status, para a retomada. Um segundo Ctrl-C corta essa espera.
+- A saída por exceção cancela as tarefas que nenhuma thread começou e espera as threads, e não os futuros: a linha que uma thread já começou termina e entra no checkpoint, mesmo que o Ctrl-C tenha saído do `submit` antes de o laço guardar o futuro, e o `on_row_done` em curso termina antes de a chamada voltar. A linha cancelada não é paga e fica sem status, para a retomada. Um segundo Ctrl-C corta essa espera.
 - Todo ponto novo em que o thread principal espera ou despacha trabalho de outro thread ganha o teste de `tests/auxiliares_de_interrupcao.py`, que levanta o `KeyboardInterrupt` em cada passo em Python da função vigiada (`ctrl_c_em_cada_passo_da_espera` para a espera, `ctrl_c_em_cada_passo_do_despacho` para o `submit`) e reprova o thread não daemon que fica preso, inclusive o lançado que nunca marcou o início.
 
 Definição de pronto:

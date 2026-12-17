@@ -401,11 +401,13 @@ def _barra_que_falha(monkeypatch, ponto):
     """Barra cuja criação, avanço ou fechamento levanta BrokenPipeError, conforme o ponto.
 
     Devolve as barras criadas e o llm das linhas "a" e "b", em que "b" levanta
-    o erro pedido. No modo paralelo, quando a falha é no avanço, "b" espera o
-    avanço de "a": sem isso, as duas podiam terminar juntas, e a interrupção
-    sair antes dele.
+    o erro pedido. No modo paralelo, "b" espera a chamada de "a": sem isso, a
+    parada de "b" podia chegar antes de "a" ir ao provider, e "a" ficaria sem
+    status. Quando a falha é no avanço, "b" espera também o avanço de "a": sem
+    isso, as duas podiam terminar juntas, e a interrupção sair antes dele.
     """
     avancou = threading.Event()
+    a_chamada = threading.Event()
 
     def falha(onde):
         if onde in ponto:
@@ -434,8 +436,11 @@ def _barra_que_falha(monkeypatch, ponto):
         respostas = _llm({"b": erro} if erro else None)
 
         def responde(text, *args, **kwargs):
-            if text == "b" and erro and "avancar" in ponto:
-                assert avancou.wait(timeout=10)
+            if text == "a":
+                a_chamada.set()
+            elif erro:
+                assert a_chamada.wait(timeout=10)
+                assert "avancar" not in ponto or avancou.wait(timeout=10)
             return respostas(text)
 
         return responde

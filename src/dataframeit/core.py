@@ -4680,12 +4680,12 @@ class _WorkerPool:
     lock de que o worker ainda precise, e o despacho não abre thread: o
     `Thread.start`, cuja espera em Python tem esse risco, fica só em `start`.
 
-    `close` cancela as tarefas ainda na fila de entrada, que nenhuma thread
-    começa depois dele, e `join` espera as threads em fatias de
+    `close` cancela as tarefas que ainda não começaram, e nenhuma thread começa
+    outra depois dele; `join` espera as threads em fatias de
     `_WAIT_SLICE_SECONDS`, com prazo em cada espera, para que um segundo Ctrl-C
     a corte. A espera é pelas threads, e não pelos futuros: a tarefa que uma
-    thread já tirou da fila termina antes de `join` voltar, ainda que o
-    Ctrl-C tenha saído do `submit` antes de o chamador guardar o futuro dela,
+    thread já começou termina antes de `join` voltar, ainda que o Ctrl-C
+    tenha saído do `submit` antes de o chamador guardar o futuro dela,
     e o mesmo vale para o que a tarefa chama depois de pronta, como o
     `on_row_done`. `is_alive` deixa de fora a thread que ainda não marcou o
     início, que `join` recusaria: ela começa depois de `close` e sai sem rodar
@@ -4735,7 +4735,7 @@ class _WorkerPool:
             return None
 
     def close(self) -> None:
-        """Cancela as tarefas da fila de entrada e manda cada thread sair, sem esperá-las."""
+        """Cancela as tarefas que não começaram e manda cada thread sair, sem esperá-las."""
         self._closed = True
         for _thread in self._threads:
             self._tasks.put(None)
