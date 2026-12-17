@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from dataframeit import claude_code, dataframeit
 from dataframeit.claude_code import _build_json_system_prompt, call_claude_code
-from dataframeit.core import _Completions, _empty_token_stats, _format_token_stats
+from dataframeit.core import _empty_token_stats, _format_token_stats, _WorkerPool
 from dataframeit.errors import (
     ProviderAbortError,
     ProviderError,
@@ -339,7 +339,7 @@ class TestEventLoopAtivo:
         """A espera pela query que passa de uma fatia continua até o resultado."""
         fatia_vencida = threading.Event()
 
-        espera_original = _Completions.wait
+        espera_original = _WorkerPool.wait
 
         def espera_observada(self, timeout):
             if (pronto := espera_original(self, timeout)) is None:
@@ -356,7 +356,7 @@ class TestEventLoopAtivo:
             return _chamar()
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
-        monkeypatch.setattr(_Completions, "wait", espera_observada)
+        monkeypatch.setattr(_WorkerPool, "wait", espera_observada)
         monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
 
         resultado = asyncio.run(main())

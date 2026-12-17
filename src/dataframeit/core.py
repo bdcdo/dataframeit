@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import warnings
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -233,10 +233,6 @@ _MAX_RESULTS_LIMIT = 20
 # Prazo de cada espera do laço paralelo pelas linhas em andamento; ver o wait
 # de _process_rows_parallel.
 _WAIT_SLICE_SECONDS = 0.1
-
-# Numera os executores do laço paralelo, um por execução, para que o nome das
-# threads de cada um não se confunda com o das de outro; ver _closing_in_slices.
-_executor_ids = itertools.count()
 
 # Segundos que o aviso de rate limit supõe para cada execução do agente com
 # busca; a linha leva uma execução por campo no modo por campo, mais o
@@ -4672,34 +4668,77 @@ def _on_exception(
         raise
 
 
-class _Completions:
-    """Tarefas do executor que o thread principal espera em fatias, sem tomar lock do worker.
+class _WorkerPool:
+    """Threads de trabalho que o thread principal alimenta e espera sem tomar lock delas.
 
-    `submit` devolve um futuro próprio da tarefa, que o worker completa e põe
-    numa `queue.SimpleQueue`; o worker não o toca mais depois disso. A espera é
-    o `get` com prazo dessa fila, feito inteiro em C, e o thread principal só lê
-    o futuro que já saiu dela. Assim o Ctrl-C que sai de qualquer passo do
-    thread principal não deixa tomado um lock de que o worker ainda precise, e o
-    worker nunca trava ao gravar o resultado. O `put` nunca bloqueia.
+    As `workers` threads abrem de uma vez em `start`, antes de qualquer tarefa.
+    As tarefas entram numa `queue.SimpleQueue` e saem, terminadas, por outra:
+    `submit` e `wait` são o `put` e o `get` com prazo dessas filas, feitos
+    inteiros em C. O futuro de cada tarefa é dela, e o worker não o toca mais
+    depois de pô-lo na fila de saída; o thread principal só o lê depois. Assim
+    o Ctrl-C que sai de qualquer passo do thread principal não deixa tomado um
+    lock de que o worker ainda precise, e o despacho não abre thread: o
+    `Thread.start`, cuja espera em Python tem esse risco, fica só em `start`.
+
+    `close` cancela as tarefas que ainda não começaram, e nenhuma thread começa
+    outra depois dele. O fechamento é a primeira atribuição dele, que um Ctrl-C
+    não deixa pela metade; as sentinelas que vêm depois só acordam as threads
+    ociosas na hora. Sem elas, a thread ociosa relê o fechamento a cada fatia
+    de espera pela fila. Ela sai também quando o thread principal
+    termina, na saída do interpretador, depois de rodar o que ainda estiver na
+    fila, como as threads do `concurrent.futures`; assim o pool que um Ctrl-C
+    impediu de fechar não segura a saída. `join` espera as threads em fatias de
+    `_WAIT_SLICE_SECONDS`, com prazo em cada espera, para que um segundo Ctrl-C
+    a corte. A espera é pelas threads, e não pelos futuros: a tarefa que uma
+    thread já começou termina antes de `join` voltar, ainda que o Ctrl-C
+    tenha saído do `submit` antes de o chamador guardar o futuro dela,
+    e o mesmo vale para o que a tarefa chama depois de pronta, como o
+    `on_row_done`. `is_alive` deixa de fora a thread que ainda não marcou o
+    início, que `join` recusaria: ela começa depois de `close` e sai sem rodar
+    tarefa. A lista se refaz a cada fatia e pega também essa thread, se ela
+    começar durante a espera.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, workers: int, name: str) -> None:
+        self._workers = workers
+        self._name = name
+        self._tasks: queue.SimpleQueue[
+            tuple[Future[Any], Callable[..., Any], tuple[Any, ...]] | None
+        ] = queue.SimpleQueue()
         self._done: queue.SimpleQueue[Future[Any]] = queue.SimpleQueue()
+        self._threads: list[threading.Thread] = []
+        self._closed = False
 
-    def submit(
-        self, executor: ThreadPoolExecutor, fn: Callable[..., Any], *args: Any
-    ) -> Future[Any]:
-        """Agenda `fn(*args)` e devolve o futuro que `wait` entrega quando ela termina."""
-        outcome: Future[Any] = Future()
+    def start(self) -> None:
+        """Abre as threads; a que já abriu entra na lista que `join` percorre."""
+        for number in range(self._workers):
+            thread = threading.Thread(
+                target=self._work, name=f"{self._name}_{number}", daemon=False
+            )
+            self._threads.append(thread)
+            thread.start()
 
-        def run() -> None:
+    def _work(self) -> None:
+        while True:
+            try:
+                task = self._tasks.get(timeout=_WAIT_SLICE_SECONDS)
+            except queue.Empty:
+                if self._closed or not threading.main_thread().is_alive():
+                    return
+                continue
+            if task is None or self._closed:
+                return
+            outcome, fn, args = task
             try:
                 outcome.set_result(fn(*args))
             except BaseException as e:  # noqa: BLE001 (vai ao futuro, como no executor)
                 outcome.set_exception(e)
             self._done.put(outcome)
 
-        executor.submit(run)
+    def submit(self, fn: Callable[..., Any], *args: Any) -> Future[Any]:
+        """Agenda `fn(*args)` e devolve o futuro que `wait` entrega quando ela termina."""
+        outcome: Future[Any] = Future()
+        self._tasks.put((outcome, fn, args))
         return outcome
 
     def wait(self, timeout: float) -> Future[Any] | None:
@@ -4709,51 +4748,24 @@ class _Completions:
         except queue.Empty:
             return None
 
+    def close(self) -> None:
+        """Cancela as tarefas que não começaram e manda cada thread sair, sem esperá-las."""
+        self._closed = True
+        for _thread in self._threads:
+            self._tasks.put(None)
 
-@contextmanager
-def _closing_in_slices(max_workers: int) -> Generator[ThreadPoolExecutor, None, None]:
-    """Abre o executor da execução e, na saída, o encerra e espera as threads dele em fatias.
-
-    Faz as vezes do `with ThreadPoolExecutor`, cuja saída espera as threads sem
-    prazo: com prazo em cada espera, um segundo Ctrl-C a corta; ver o `wait` de
-    _process_rows_parallel. O encerramento cancela as linhas que ainda estão na
-    fila do executor, e nenhuma thread começa outra depois dele: a linha
-    cancelada não é paga e fica sem status, para a retomada. Isso cobre o
-    Ctrl-C que sai de dentro do `Thread.start()`, com a thread já lançada e
-    ainda sem marcar o início; sem o cancelamento, ela começaria depois da
-    gravação do checkpoint e pagaria fora dele a linha da fila. Sem exceção,
-    a saída chega com a fila vazia, porque o laço espera todos os futuros em
-    voo.
-
-    A espera é pelas threads, e não pelos futuros em voo, porque o Ctrl-C pode
-    sair de dentro do `submit` depois de uma thread tirar a linha da fila. A
-    linha roda e é paga sem que o futuro dela chegue ao laço, e a gravação do
-    checkpoint precisa encontrá-la registrada. A espera cobre também a linha
-    cujo `on_row_done` ainda roda: o callback vem da thread do worker, que não
-    recebe o KeyboardInterrupt, e a linha já está contada quando ele começa.
-
-    As threads são achadas pelo nome, com o prefixo deste executor, em
-    `threading.enumerate()`. O conjunto `_threads` do executor é privado e só
-    recebe a thread depois de `Thread.start()` voltar; `enumerate` a lista
-    desde antes. `is_alive` deixa de fora a thread que ainda não marcou o
-    início, que `join` recusaria: ela nunca começa ou, ao começar, encontra a
-    fila vazia e sai sem rodar linha. A lista se refaz a cada fatia e pega
-    também a thread que começa durante a espera. O número no prefixo separa as
-    threads de duas chamadas concorrentes, e o `_` depois dele impede que o
-    executor 1 tome por suas as threads do 10.
-    """
-    prefix = f"dataframeit-paralelo{next(_executor_ids)}"
-    executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=prefix)
-    try:
-        yield executor
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-        while alive := [
-            thread
-            for thread in threading.enumerate()
-            if thread.name.startswith(f"{prefix}_") and thread.is_alive()
-        ]:
+    def join(self) -> None:
+        """Espera, em fatias, as threads que começaram."""
+        while alive := [thread for thread in self._threads if thread.is_alive()]:
             alive[0].join(_WAIT_SLICE_SECONDS)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Na saída, com ou sem exceção, fecha o pool e espera as threads dele."""
+        self.close()
+        self.join()
 
 
 def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhado entre threads)
@@ -4796,7 +4808,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
         track_tokens: Se True, grava tokens por linha e soma o uso.
         reprocess_columns: Colunas a reprocessar nas linhas já processadas.
         parallel_requests: Teto inicial de linhas em voo, que também dimensiona
-            o executor. Reduzido pela metade a cada erro de rate limit (429).
+            o pool de threads. Reduzido pela metade a cada erro de rate limit (429).
         trace_mode: Modo de trace ("full", "minimal") ou None para desabilitar.
         checkpoint: Arquivo do checkpoint e intervalo de gravação, ou None.
         on_row_done: Chamado, na thread do worker, com o RowResult de cada
@@ -5053,7 +5065,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
     def save_registered_rows() -> None:
         """Grava o checkpoint quando uma exceção sai do laço.
 
-        O executor espera as linhas em andamento antes de chegar aqui, e elas
+        O pool espera as linhas em andamento antes de chegar aqui, e elas
         chegam registradas. Um Ctrl-C durante essa espera deixa threads
         rodando: a cópia sob `lock` leva só as linhas que terminaram, e as
         demais ficam pendentes para a retomada. Pelo rótulo, o _SnapshotWriter
@@ -5065,16 +5077,16 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                 frame, label = df.copy(), checkpoint_counter
             writer.save(frame, label, force=marked)
 
-    # Um executor para a execução inteira. O teto de linhas em voo é
-    # current_workers, lido a cada reposição: a redução por rate limit só deixa
-    # de despachar, sem cancelar o que já está em voo, e vale até o fim. Na
-    # saída por exceção, o executor fecha e espera as threads antes de
-    # save_registered_rows gravar: os `with` saem na ordem inversa. A barra
+    # Um pool para a execução inteira, com uma thread por linha em voo, até o
+    # número de linhas a processar. O teto de linhas em voo é current_workers,
+    # lido a cada reposição: a redução por rate limit só deixa de despachar,
+    # sem cancelar o que já está em voo, e vale até o fim. Na saída por exceção, o pool fecha e espera as threads
+    # antes de save_registered_rows gravar: os `with` saem na ordem inversa. A barra
     # fecha na saída do bloco de fora, depois das marcas e de toda gravação;
     # ver _ProgressBar.
     pending_rows = iter(rows_to_process)
     in_flight: dict[Future[None], tuple[_RowData, float]] = {}
-    completions = _Completions()
+    pool = _WorkerPool(min(parallel_requests, len(rows_to_process)), "dataframeit-paralelo")
 
     def collect(future: Future[None]) -> None:
         """Fecha a linha cujo futuro terminou, com o registro da que escapou da thread."""
@@ -5113,8 +5125,16 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
     with _ProgressBar(total=len(rows_to_process), desc=desc) as pbar:
         with (
             _on_exception(mark_uncounted_rows, save_registered_rows),
-            _closing_in_slices(parallel_requests) as executor,
+            pool,
         ):
+            # A linha que não foi despachada nunca rodou: falhar ao abrir as
+            # threads interrompe a execução e deixa as linhas sem status, para a
+            # retomada. Como 'error', o resume=True as preservaria.
+            try:
+                pool.start()
+            except Exception as e:  # noqa: BLE001 (ver o comentário acima)
+                token_stats["abort"] = error_text(e)
+                abort_event.set()
             while True:
                 with lock:
                     limit = current_workers
@@ -5122,16 +5142,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                     row = next(pending_rows, None)
                     if row is None:
                         break
-                    # A linha que não foi despachada nunca rodou: falhar ao
-                    # despachar interrompe a execução e a deixa sem status, para
-                    # a retomada. Como 'error', o resume=True a preservaria.
-                    try:
-                        future = completions.submit(executor, process_with_warning_site, row)
-                    except Exception as e:  # noqa: BLE001 (ver o comentário acima)
-                        with lock:
-                            token_stats.setdefault("abort", error_text(e))
-                        abort_event.set()
-                        break
+                    future = pool.submit(process_with_warning_site, row)
                     in_flight[future] = (row, time.monotonic())
 
                 if not in_flight:
@@ -5147,7 +5158,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                 # fatia curta só limita a demora numa plataforma que reinicie também
                 # a espera com prazo. Sem linha terminada no prazo, o laço só dá a
                 # volta: relê o teto e espera de novo.
-                if (future := completions.wait(_WAIT_SLICE_SECONDS)) is not None:
+                if (future := pool.wait(_WAIT_SLICE_SECONDS)) is not None:
                     collect(future)
                     pbar.update()
                 emit_pending_warnings()
