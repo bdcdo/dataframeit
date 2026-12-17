@@ -343,8 +343,8 @@ class TestEventLoopAtivo:
             def __init__(self):
                 self._espera = _Completions()
 
-            def watch(self, future):
-                self._espera.watch(future)
+            def submit(self, executor, fn, *args):
+                return self._espera.submit(executor, fn, *args)
 
             def wait(self, timeout):
                 if not (prontos := self._espera.wait(timeout)):

@@ -27,7 +27,10 @@ def _dentro_da_espera(frame: FrameType, chamador: CodeType) -> bool:
 
 
 def _ctrl_c_no_passo(
-    executa: Callable[[threading.Event], object], chamador: CodeType, passo: int, prazo: float
+    executa: Callable[[threading.Event], object],
+    chamador: CodeType,
+    passo: int,
+    prazo: float,
 ) -> tuple[bool, list[BaseException], list[str]]:
     """Roda `executa` num thread, com o Ctrl-C no `passo`-ésimo passo da espera.
 
@@ -69,9 +72,11 @@ def _ctrl_c_no_passo(
     thread.start()
     thread.join(prazo)
     liberar.set()
-    # Os workers não são daemon; os daemon de vida longa, como o monitor do
-    # tqdm, ficam de fora.
-    novos = [thread] + [t for t in set(threading.enumerate()) - antes if not t.daemon]
+    # O monitor do tqdm vive além da execução que o abriu; `join` recusa a
+    # thread que ainda não marcou o início.
+    novos = [
+        t for t in set(threading.enumerate()) - antes if t.name != "tqdm_monitor" and t.is_alive()
+    ]
     for novo in novos:
         novo.join(prazo)
     return disparou, excecoes, sorted(t.name for t in novos if t.is_alive())

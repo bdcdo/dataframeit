@@ -4673,27 +4673,40 @@ def _on_exception(
 
 
 class _Completions:
-    """Avisa o thread principal dos futuros que terminam, para ele os esperar em fatias.
+    """Tarefas do executor que o thread principal espera em fatias, sem tomar lock do worker.
 
-    O futuro observado com `watch` entra, ao terminar, numa `queue.SimpleQueue`,
-    pelo callback que roda no thread do worker. A espera é o `get` com prazo
-    dessa fila, feito inteiro em C: o Ctrl-C que chega durante ela não deixa
-    lock nenhum preso. Com `concurrent.futures.wait` ou `threading.Event.wait`,
-    o `KeyboardInterrupt` pode sair de um passo em Python que já tomou um lock
-    que o worker precisa (o do futuro, no `wait`; o do `Event`, no `set` do
-    callback), e o worker travaria ao gravar o resultado, com a saída da
-    execução esperando por ele. O `put` do callback nunca bloqueia.
+    `submit` devolve um futuro próprio da tarefa, que o worker completa e põe
+    numa `queue.SimpleQueue`; o worker não o toca mais depois disso. A espera é
+    o `get` com prazo dessa fila, feito inteiro em C, e o thread principal só lê
+    o futuro que já saiu dela. Assim o Ctrl-C que chega ao thread principal em
+    qualquer passo não deixa preso um lock que o worker ainda vá tomar. Com o
+    `concurrent.futures.wait`, o `add_done_callback` ou o `threading.Event`, o
+    `KeyboardInterrupt` pode sair de um passo em Python que já tomou o lock do
+    futuro do executor ou do evento, e o worker travaria ao gravar o resultado,
+    com a saída da execução esperando por ele. O `put` nunca bloqueia.
     """
 
     def __init__(self) -> None:
         self._done: queue.SimpleQueue[Future[Any]] = queue.SimpleQueue()
 
-    def watch(self, future: Future[Any]) -> None:
-        """Põe o futuro na fila quando ele terminar, ou já, se terminou."""
-        future.add_done_callback(self._done.put)
+    def submit(
+        self, executor: ThreadPoolExecutor, fn: Callable[..., Any], *args: Any
+    ) -> Future[Any]:
+        """Agenda `fn(*args)` e devolve o futuro que `wait` entrega quando ela termina."""
+        outcome: Future[Any] = Future()
+
+        def run() -> None:
+            try:
+                outcome.set_result(fn(*args))
+            except BaseException as e:  # noqa: BLE001 (vai ao futuro, como no executor)
+                outcome.set_exception(e)
+            self._done.put(outcome)
+
+        executor.submit(run)
+        return outcome
 
     def wait(self, timeout: float) -> list[Future[Any]]:
-        """Espera até `timeout` segundos o primeiro futuro e devolve os que terminaram."""
+        """Espera até `timeout` segundos a primeira tarefa e devolve as que terminaram."""
         try:
             done = [self._done.get(timeout=timeout)]
         except queue.Empty:
@@ -5119,14 +5132,13 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                     # despachar interrompe a execução e a deixa sem status, para
                     # a retomada. Como 'error', o resume=True a preservaria.
                     try:
-                        future = executor.submit(process_with_warning_site, row)
+                        future = completions.submit(executor, process_with_warning_site, row)
                     except Exception as e:  # noqa: BLE001 (ver o comentário acima)
                         with lock:
                             token_stats.setdefault("abort", error_text(e))
                         abort_event.set()
                         break
                     in_flight[future] = (row, time.monotonic())
-                    completions.watch(future)
 
                 if not in_flight:
                     break
