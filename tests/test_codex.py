@@ -24,6 +24,7 @@ from uuid import UUID
 
 import pandas as pd
 import pytest
+from auxiliares_de_interrupcao import ctrl_c_depois, requer_pthread_kill
 from pydantic import UUID4, AnyUrl, BaseModel, ConfigDict, Field, RootModel, field_validator
 from pydantic.errors import PydanticInvalidForJsonSchema
 from typing_extensions import override
@@ -34,6 +35,7 @@ from dataframeit.codex import (
     _READER_THREAD_JOIN,
     CodexBackend,
     _AppServerStop,
+    _AttemptDeadline,
     _build_schema,
     _close_client,
     _raise_classified_sdk_error,
@@ -3177,3 +3179,203 @@ def test_resposta_devolve_o_campo_pelo_nome_com_serialize_by_alias(codex_sdk, tm
     )
 
     assert backend.invoke("texto")["data"] == {"sentimento": "neutro"}
+
+
+def _threads_que_seguram_a_saida(antes: set[threading.Thread]) -> list[str]:
+    """Nomes dos threads não daemon abertos depois de `antes` que seguem vivos após 5 s."""
+    novos = [t for t in set(threading.enumerate()) - antes if not t.daemon and t.is_alive()]
+    for novo in novos:
+        novo.join(5)
+    return sorted(t.name for t in novos if t.is_alive())
+
+
+class TestCtrlCNaLinhaSequencial:
+    """Ctrl-C com a linha no thread principal, enquanto o SDK espera o app-server sem prazo.
+
+    Com o SA_RESTART que o polars põe no SIGINT, o Linux reinicia a espera sem
+    prazo do SDK quando o SIGINT chega, e o `KeyboardInterrupt` só sairia com o
+    próximo evento ou a resposta, liberados aqui só aos 5 s. No macOS a espera
+    sem prazo recebe o SIGINT mesmo com SA_RESTART: a falha sem a espera em
+    fatias só aparece no CI do Linux.
+    """
+
+    @requer_pthread_kill
+    @pytest.mark.usefixtures("sigint_reinicia_a_espera")
+    @pytest.mark.parametrize("fim", ["interrupt", "fechamento"])
+    def test_ctrl_c_no_turno_sai_na_hora_e_interrompe_o_turno(self, codex_sdk, tmp_path, fim):
+        """O turno em curso recebe o `interrupt`, e o thread da tentativa termina.
+
+        O thread termina com o turno interrompido, quando o app-server responde
+        ao `interrupt`, ou com o fechamento do backend, que acorda o stream.
+        """
+        from openai_codex.errors import (  # noqa: PLC0415 (SDK carregado pelo fixture)
+            TransportClosedError,
+        )
+
+        _, sdk_types, _ = codex_sdk
+        backend, _, thread, _ = initialized_backend(tmp_path, codex_sdk)
+        travado, protocol_client = stuck_turn(codex_sdk)
+        roteador = travado._subscription._router
+        no_stream = threading.Event()
+        thread.turn.side_effect = lambda *_, **__: no_stream.set() or travado
+        interrompido = threading.Event()
+
+        def conclui_interrompido():
+            for evento in make_result(
+                codex_sdk, response=None, status=sdk_types.TurnStatus.interrupted
+            ):
+                roteador.route_notification(evento)
+
+        def responde_ao_interrupt(*_):
+            interrompido.set()
+            if fim == "interrupt":
+                conclui_interrompido()
+
+        protocol_client.turn_interrupt.side_effect = responde_ao_interrupt
+        liberacao = threading.Timer(5, conclui_interrompido)
+        liberacao.daemon = True
+        liberacao.start()
+        antes = set(threading.enumerate())
+        try:
+            inicio = time.monotonic()
+            with ctrl_c_depois(no_stream, 0.3), pytest.raises(KeyboardInterrupt):
+                backend.invoke("texto")
+            decorrido = time.monotonic() - inicio
+            assert interrompido.wait(5)
+            if fim == "fechamento":
+                roteador.fail_all(TransportClosedError("O app-server do Codex foi fechado"))
+            assert _threads_que_seguram_a_saida(antes) == []
+        finally:
+            liberacao.cancel()
+
+        assert decorrido < 1
+        protocol_client.turn_interrupt.assert_called_once_with("thread-1", "turn-1")
+
+    @requer_pthread_kill
+    @pytest.mark.usefixtures("sigint_reinicia_a_espera")
+    def test_ctrl_c_no_thread_start_sai_na_hora_e_nao_abre_o_turno(self, codex_sdk, tmp_path):
+        """A resposta do `thread/start` que chega depois do Ctrl-C não abre turno."""
+        from openai_codex._message_router import (  # noqa: PLC0415 (SDK carregado pelo fixture)
+            MessageRouter,
+        )
+
+        backend, client, thread, _ = initialized_backend(tmp_path, codex_sdk)
+        fila = MessageRouter().create_response_waiter("thread-start")
+        no_pedido = threading.Event()
+
+        def thread_start(**_):
+            # A espera do SDK, sem prazo, como em `CodexClient._request_raw`.
+            no_pedido.set()
+            return fila.get()
+
+        client.thread_start.side_effect = thread_start
+        liberacao = threading.Timer(5, fila.put, args=(thread,))
+        liberacao.daemon = True
+        liberacao.start()
+        antes = set(threading.enumerate())
+        try:
+            inicio = time.monotonic()
+            with ctrl_c_depois(no_pedido, 0.3), pytest.raises(KeyboardInterrupt):
+                backend.invoke("texto")
+            decorrido = time.monotonic() - inicio
+            fila.put(thread)
+            assert _threads_que_seguram_a_saida(antes) == []
+        finally:
+            liberacao.cancel()
+
+        assert decorrido < 1
+        thread.turn.assert_not_called()
+        aguardar_descargas()
+        assert threads_descarregadas(client) == ["thread-1"]
+
+    @requer_pthread_kill
+    @pytest.mark.usefixtures("sigint_reinicia_a_espera")
+    def test_ctrl_c_na_conta_da_abertura_sai_na_hora_e_fecha_o_cliente(
+        self, codex_sdk, tmp_path, monkeypatch
+    ):
+        """O pedido `account/read` da abertura também espera sem prazo no SDK."""
+        sdk, _, _ = codex_sdk
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        (codex_home / "auth.json").write_text("{}")
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        client = as_context_manager(MagicMock(spec=sdk.Codex))
+        espera = unanswered_request(client)
+        na_conta = threading.Event()
+        client.account.side_effect = lambda: na_conta.set() or espera()
+        antes = set(threading.enumerate())
+
+        inicio = time.monotonic()
+        with (
+            _sem_catalogo(),
+            patch.object(codex_module, "_open_client", return_value=client),
+            ctrl_c_depois(na_conta, 0.3),
+            pytest.raises(KeyboardInterrupt),
+            open_codex_backend(make_config(), SampleModel, "{texto}"),
+        ):
+            pass
+
+        assert time.monotonic() - inicio < 1
+        client.close.assert_called()
+        assert _threads_que_seguram_a_saida(antes) == []
+
+    def test_linha_no_thread_principal_roda_em_thread_proprio(self, codex_sdk, tmp_path):
+        backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
+        threads = []
+        thread.turn.side_effect = lambda *_, **__: (
+            threads.append(threading.current_thread()) or turn
+        )
+
+        backend.invoke("texto")
+
+        assert threads[0] is not threading.main_thread()
+
+    def test_linha_do_modo_paralelo_roda_no_proprio_worker(self, codex_sdk, tmp_path):
+        backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
+        threads = []
+        thread.turn.side_effect = lambda *_, **__: (
+            threads.append(threading.current_thread()) or turn
+        )
+        worker = threading.Thread(target=backend.invoke, args=("texto",))
+
+        worker.start()
+        worker.join(5)
+
+        assert threads == [worker]
+
+
+class TestAbandonoDaTentativa:
+    """A tentativa abandonada pelo Ctrl-C, nos passos que vêm depois dele."""
+
+    def _abandonada(self, codex_sdk):
+        sdk, _, _ = codex_sdk
+        client = MagicMock(spec=sdk.Codex)
+        stop = _AppServerStop()
+        deadline = _AttemptDeadline(client, 60, stop)
+        deadline.abandon()
+        return deadline, client, stop
+
+    def test_nao_pede_o_turno(self, codex_sdk):
+        deadline, _, _ = self._abandonada(codex_sdk)
+
+        with pytest.raises(ProviderAbortError, match="abandonada pelo Ctrl-C"):
+            deadline.waiting_for("turn/start")
+
+    def test_turno_aberto_depois_do_ctrl_c_e_interrompido(self, codex_sdk):
+        sdk, _, _ = codex_sdk
+        deadline, _, _ = self._abandonada(codex_sdk)
+        turn = MagicMock(spec=sdk.TurnHandle)
+
+        with pytest.raises(ProviderAbortError, match="abandonada pelo Ctrl-C"):
+            deadline.watch_turn(turn)
+
+        turn.interrupt.assert_called_once_with()
+
+    def test_relogio_nao_derruba_o_app_server(self, codex_sdk):
+        deadline, client, stop = self._abandonada(codex_sdk)
+
+        deadline.expire()
+
+        assert not deadline.expired.is_set()
+        assert stop.reason is None
+        client.close.assert_not_called()

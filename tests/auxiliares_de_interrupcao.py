@@ -1,6 +1,8 @@
-"""Ctrl-C injetado em cada passo em Python de uma espera, para achar lock deixado preso.
+"""Ctrl-C simulado nos testes de interrupção.
 
-O `KeyboardInterrupt` sai do passo em Python em que o interpretador o levanta. Se
+`ctrl_c` e `ctrl_c_depois` mandam o SIGINT ao thread principal, como o terminal.
+`ctrl_c_em_cada_passo_da_espera` injeta o Ctrl-C em cada passo em Python de uma
+espera, para achar lock deixado preso. O `KeyboardInterrupt` sai do passo em Python em que o interpretador o levanta. Se
 esse passo já tomou um lock que o worker precisa para gravar o resultado e ainda
 não o soltou, o worker trava, e a saída que espera por ele também. O SIGINT de
 verdade cai num passo qualquer; aqui o `sys.settrace` levanta o
@@ -9,13 +11,72 @@ verdade cai num passo qualquer; aqui o `sys.settrace` levanta o
 
 from __future__ import annotations
 
+import signal
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from types import CodeType, FrameType
+
+requer_pthread_kill = pytest.mark.skipif(
+    not hasattr(signal, "pthread_kill"), reason="Ctrl-C simulado com signal.pthread_kill"
+)
+
+
+def ctrl_c() -> None:
+    """Manda SIGINT ao thread principal, como o Ctrl-C do terminal.
+
+    No modo sequencial a chamada roda no thread principal, e o
+    `KeyboardInterrupt` sai do próprio `pthread_kill`, antes de a chamada
+    terminar. No paralelo, ele chega ao thread principal enquanto este espera as
+    linhas, e a chamada do worker termina e é paga.
+    """
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    principal = threading.main_thread().ident
+    assert principal is not None
+    signal.pthread_kill(principal, signal.SIGINT)
+
+
+@contextmanager
+def ctrl_c_depois(gatilho: threading.Event, *folgas: float) -> Generator[None, None, None]:
+    """Manda um Ctrl-C a cada folga, contada desde `gatilho`, enquanto o bloco roda.
+
+    Na saída do bloco, o Ctrl-C que falta é cancelado e o envio em curso é
+    esperado: o `KeyboardInterrupt` cai dentro do teste, nunca num teste adiante.
+    """
+    saiu = threading.Event()
+    trava = threading.Lock()
+
+    def envia() -> None:
+        while not gatilho.wait(0.05):
+            if saiu.is_set():
+                return
+        inicio = time.monotonic()
+        for folga in folgas:
+            if saiu.wait(max(0.0, inicio + folga - time.monotonic())):
+                return
+            with trava:
+                if saiu.is_set():
+                    return
+                ctrl_c()
+
+    remetente = threading.Thread(target=envia, daemon=True)
+    remetente.start()
+    try:
+        yield
+    finally:
+        # `saiu` vem antes da trava: um KeyboardInterrupt que chegue enquanto o
+        # thread principal espera a trava já não deixa outro envio para depois.
+        saiu.set()
+        with trava:
+            pass
+        remetente.join()
 
 
 def _dentro_da_espera(frame: FrameType, chamador: CodeType) -> bool:

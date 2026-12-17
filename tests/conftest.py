@@ -2,7 +2,8 @@
 
 import importlib
 import signal
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any
 
@@ -184,3 +185,38 @@ def erro_do_google(
         return falha.value
 
     return levantada
+
+
+def _sigint_com_restart(reinicia: bool) -> Generator[None, None, None]:
+    """Liga ou desliga o SA_RESTART do SIGINT durante o teste.
+
+    Na volta, o SA_RESTART fica como o processo o tinha: ligado com o polars
+    importado, que instala um handler com ele, e desligado sem o polars.
+    """
+    com_polars = "polars" in sys.modules
+    signal.siginterrupt(signal.SIGINT, not reinicia)
+    yield
+    signal.siginterrupt(signal.SIGINT, not com_polars)
+
+
+@pytest.fixture
+def sigint_reinicia_a_espera():
+    """Põe SA_RESTART no SIGINT, como o handler que o polars instala ao ser importado.
+
+    Com SA_RESTART, o kernel reinicia a espera sem prazo de um lock quando o
+    SIGINT chega, e o thread principal só levanta o `KeyboardInterrupt` quando a
+    espera termina. Sem isso, o SIGINT interromperia também a espera sem prazo,
+    e o teste não a distinguiria da espera em fatias.
+    """
+    yield from _sigint_com_restart(reinicia=True)
+
+
+@pytest.fixture
+def sigint_interrompe_a_espera():
+    """Tira o SA_RESTART do SIGINT, como fica o processo sem o polars importado.
+
+    Sem SA_RESTART, o SIGINT interrompe também a espera sem prazo do
+    `Thread.start()` pelo início da thread nova, e o `KeyboardInterrupt` sai de
+    dentro dele.
+    """
+    yield from _sigint_com_restart(reinicia=False)

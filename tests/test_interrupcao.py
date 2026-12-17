@@ -2,20 +2,22 @@
 
 import linecache
 import re
-import signal
-import sys
 import threading
 import time
 import warnings
-from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from functools import partial
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
-from auxiliares_de_interrupcao import ctrl_c_em_cada_passo_da_espera
+from auxiliares_de_interrupcao import (
+    ctrl_c,
+    ctrl_c_depois,
+    ctrl_c_em_cada_passo_da_espera,
+    requer_pthread_kill,
+)
 from pydantic import BaseModel
 from typing_extensions import override
 
@@ -316,20 +318,6 @@ def test_interrupcao_com_texto_ilegivel_ainda_interrompe(paralelo):
 # =============================================================================
 
 
-def _ctrl_c():
-    """Manda SIGINT ao thread principal, como o Ctrl-C do terminal.
-
-    No modo sequencial a chamada roda no thread principal, e o
-    `KeyboardInterrupt` sai do próprio `pthread_kill`, antes de a chamada
-    terminar. No paralelo, ele chega ao thread principal enquanto este espera as
-    linhas, e a chamada do worker termina e é paga.
-    """
-    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
-    principal = threading.main_thread().ident
-    assert principal is not None
-    signal.pthread_kill(principal, signal.SIGINT)
-
-
 def _llm_com_ctrl_c(na_chamada: int | None = None):
     """Devolve a lista dos textos cujas chamadas terminaram (pagas) e o falso LLM."""
     trava = threading.Lock()
@@ -341,7 +329,7 @@ def _llm_com_ctrl_c(na_chamada: int | None = None):
             iniciadas.append(texto)
             vez = len(iniciadas)
         if vez == na_chamada:
-            _ctrl_c()
+            ctrl_c()
         with trava:
             pagas.append(texto)
         return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
@@ -349,52 +337,11 @@ def _llm_com_ctrl_c(na_chamada: int | None = None):
     return pagas, llm
 
 
-@contextmanager
-def _ctrl_c_depois(gatilho: threading.Event, *folgas: float) -> Generator[None, None, None]:
-    """Manda um Ctrl-C a cada folga, contada desde `gatilho`, enquanto o bloco roda.
-
-    Na saída do bloco, o Ctrl-C que falta é cancelado e o envio em curso é
-    esperado: o `KeyboardInterrupt` cai dentro do teste, nunca num teste adiante.
-    """
-    saiu = threading.Event()
-    trava = threading.Lock()
-
-    def envia() -> None:
-        while not gatilho.wait(0.05):
-            if saiu.is_set():
-                return
-        inicio = time.monotonic()
-        for folga in folgas:
-            if saiu.wait(max(0.0, inicio + folga - time.monotonic())):
-                return
-            with trava:
-                if saiu.is_set():
-                    return
-                _ctrl_c()
-
-    remetente = threading.Thread(target=envia, daemon=True)
-    remetente.start()
-    try:
-        yield
-    finally:
-        # `saiu` vem antes da trava: um KeyboardInterrupt que chegue enquanto o
-        # thread principal espera a trava já não deixa outro envio para depois.
-        saiu.set()
-        with trava:
-            pass
-        remetente.join()
-
-
 def _entrada(biblioteca: str, textos: list[str]):
     if biblioteca == "polars":
         pl = pytest.importorskip("polars")
         return pl.DataFrame({"texto": textos})
     return pd.DataFrame({"texto": textos})
-
-
-requer_pthread_kill = pytest.mark.skipif(
-    not hasattr(signal, "pthread_kill"), reason="Ctrl-C simulado com signal.pthread_kill"
-)
 
 
 @requer_pthread_kill
@@ -431,7 +378,7 @@ def test_ctrl_c_grava_as_linhas_pagas_e_a_retomada_nao_as_chama_de_novo(
             comecadas.append(texto)
             vez = len(comecadas)
         if vez == 9:
-            _ctrl_c()
+            ctrl_c()
         elif paralelo > 1 and vez in {7, 8}:
             assert encerrando.wait(timeout=10)
         return llm_base(texto, *args, **kwargs)
@@ -509,7 +456,7 @@ def test_ctrl_c_na_gravacao_final_refaz_a_gravacao_e_a_retomada_nao_paga_a_cauda
     def grava_e_interrompe(df, *args, **kwargs):
         gravacoes.append(int(df["_dataframeit_status"].eq("processed").sum()))
         if len(gravacoes) == 2:
-            _ctrl_c()
+            ctrl_c()
         return grava(df, *args, **kwargs)
 
     pagas, llm = _llm_com_ctrl_c()
@@ -567,7 +514,7 @@ def test_ctrl_c_na_gravacao_final_e_falha_ao_regravar_avisam_na_chamada_do_usuar
     def hash_interrompe_ou_falha(*args, **kwargs):
         hashes.append(None)
         if len(hashes) == 2:
-            _ctrl_c()
+            ctrl_c()
         if len(hashes) == 3:
             raise falha
         return hash_do_arquivo(*args, **kwargs)
@@ -637,7 +584,7 @@ def test_ctrl_c_ao_marcar_as_linhas_de_uma_interrupcao_grava_a_cauda(tmp_path, p
     marca = core._mark_unreached
 
     def interrompe_e_marca(*args, **kwargs):
-        _ctrl_c()
+        ctrl_c()
         return marca(*args, **kwargs)
 
     _, llm = _llm_que_esgota(7, ProviderUsageLimitError("usage limit"))
@@ -655,41 +602,6 @@ def test_ctrl_c_ao_marcar_as_linhas_de_uma_interrupcao_grava_a_cauda(tmp_path, p
 
     gravado = pd.read_csv(ckpt)
     assert gravado["_dataframeit_status"].eq("processed").sum() == 7
-
-
-def _sigint_com_restart(reinicia: bool) -> Generator[None, None, None]:
-    """Liga ou desliga o SA_RESTART do SIGINT durante o teste.
-
-    Na volta, o SA_RESTART fica como o processo o tinha: ligado com o polars
-    importado, que instala um handler com ele, e desligado sem o polars.
-    """
-    com_polars = "polars" in sys.modules
-    signal.siginterrupt(signal.SIGINT, not reinicia)
-    yield
-    signal.siginterrupt(signal.SIGINT, not com_polars)
-
-
-@pytest.fixture
-def sigint_reinicia_a_espera():
-    """Põe SA_RESTART no SIGINT, como o handler que o polars instala ao ser importado.
-
-    Com SA_RESTART, o kernel reinicia a espera sem prazo de um lock quando o
-    SIGINT chega, e o thread principal só levanta o `KeyboardInterrupt` quando a
-    espera termina. Sem isso, o SIGINT interromperia também a espera sem prazo,
-    e o teste não a distinguiria da espera em fatias.
-    """
-    yield from _sigint_com_restart(reinicia=True)
-
-
-@pytest.fixture
-def sigint_interrompe_a_espera():
-    """Tira o SA_RESTART do SIGINT, como fica o processo sem o polars importado.
-
-    Sem SA_RESTART, o SIGINT interrompe também a espera sem prazo do
-    `Thread.start()` pelo início da thread nova, e o `KeyboardInterrupt` sai de
-    dentro dele.
-    """
-    yield from _sigint_com_restart(reinicia=False)
 
 
 @requer_pthread_kill
@@ -716,7 +628,7 @@ def test_segundo_ctrl_c_corta_a_espera_e_a_chamada_lenta_fica_pendente(tmp_path)
             liberada.wait(timeout=10)
             terminou.set()
         else:
-            _ctrl_c()
+            ctrl_c()
         return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
 
     try:
@@ -724,7 +636,7 @@ def test_segundo_ctrl_c_corta_a_espera_e_a_chamada_lenta_fica_pendente(tmp_path)
         # lenta; a folga deixa a espera começar antes do segundo.
         with (
             patch.object(ThreadPoolExecutor, "shutdown", encerra_observado),
-            _ctrl_c_depois(encerrando, 0.2),
+            ctrl_c_depois(encerrando, 0.2),
             pytest.raises(KeyboardInterrupt),
         ):
             _roda(
@@ -786,7 +698,7 @@ def test_ctrl_c_com_todas_as_linhas_lentas_sai_sem_esperar_uma_terminar(tmp_path
         # A folga do primeiro Ctrl-C deixa o thread principal entrar na espera
         # das linhas: o que chega antes dela vira KeyboardInterrupt em qualquer
         # espera, e o teste não distinguiria a espera sem prazo.
-        with _ctrl_c_depois(todas_comecaram, 0.1, 0.4), pytest.raises(KeyboardInterrupt):
+        with ctrl_c_depois(todas_comecaram, 0.1, 0.4), pytest.raises(KeyboardInterrupt):
             _roda(
                 pd.DataFrame({"texto": textos}),
                 llm,
@@ -831,7 +743,7 @@ def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_executor(tmp_p
                 todas_comecaram.set()
         if texto == "ctrl-c":
             todas_comecaram.wait(timeout=10)
-            _ctrl_c()
+            ctrl_c()
         else:
             encerrando.wait(timeout=10)
             time.sleep(0.2)
@@ -897,7 +809,7 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
         despachos.append(1)
         if len(despachos) == len(textos):
             assert lenta_comecou.wait(timeout=10)
-            _ctrl_c()
+            ctrl_c()
 
     with (
         patch.object(ThreadPoolExecutor, "_adjust_thread_count", ajusta_e_interrompe),
@@ -951,7 +863,7 @@ def test_ctrl_c_dentro_do_start_da_thread_deixa_a_linha_da_fila_pendente(tmp_pat
             inicia(self)
             return
         lancadas.append(self)
-        _ctrl_c()
+        ctrl_c()
         time.sleep(0.2)
         try:
             inicia(self)
@@ -1130,7 +1042,7 @@ def test_ctrl_c_espera_o_on_row_done_em_andamento_e_grava_a_linha(tmp_path):
     def llm(texto, *args, **kwargs):
         if texto == "ctrl-c":
             assert callback_comecou.wait(timeout=10)
-            _ctrl_c()
+            ctrl_c()
             # Termina só depois do encerramento, como a linha em andamento.
             assert encerrando.wait(timeout=10)
             time.sleep(0.2)
@@ -1280,7 +1192,7 @@ def test_ctrl_c_ao_marcar_um_reprocessamento_interrompido_completa_as_marcas(par
     def interrompe_a_primeira_e_marca(*args, **kwargs):
         marcas.append(1)
         if len(marcas) == 1:
-            _ctrl_c()
+            ctrl_c()
         return marca(*args, **kwargs)
 
     _, llm = _llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
