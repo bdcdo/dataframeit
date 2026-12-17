@@ -8,14 +8,16 @@ import threading
 import time
 import warnings
 from collections.abc import Generator
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from functools import partial
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
-from auxiliares_de_interrupcao import ctrl_c_em_cada_passo_da_espera
+from auxiliares_de_interrupcao import (
+    ctrl_c_em_cada_passo_da_espera,
+    ctrl_c_em_cada_passo_do_despacho,
+)
 from pydantic import BaseModel
 from typing_extensions import override
 
@@ -252,43 +254,35 @@ def test_aviso_com_checkpoint_manda_usar_o_mesmo_arquivo(tmp_path):
         )
 
 
-def test_falha_ao_despachar_a_linha_interrompe_e_grava_o_checkpoint(tmp_path):
+def test_falha_ao_abrir_as_threads_interrompe_e_grava_o_checkpoint(tmp_path):
+    """A terceira thread do pool não abre: nenhuma linha roda, e todas ficam sem status."""
     df = pd.DataFrame({"texto": [f"linha{i}" for i in range(6)]})
     ckpt = tmp_path / "ckpt.csv"
-    _, llm_base = _llm_que_esgota(100, ProviderAbortError("nunca"))
-    # As duas primeiras linhas entram no provider juntas: a terceira só é
-    # despachada quando uma delas termina, e a outra já passou pela checagem
-    # de interrupção, então as duas terminam processadas.
-    barreira = threading.Barrier(2)
+    pagas, llm = _llm_com_ctrl_c()
+    inicia = threading.Thread.start
+    abertas = []
 
-    def llm(*args, **kwargs):
-        barreira.wait(timeout=5)
-        return llm_base(*args, **kwargs)
-
-    submit = ThreadPoolExecutor.submit
-    despachos = []
-
-    def submit_que_esgota(self, *args, **kwargs):
-        despachos.append(1)
-        if len(despachos) > 2:
-            msg = "can't start new thread"
-            raise RuntimeError(msg)
-        return submit(self, *args, **kwargs)
+    def inicia_que_esgota(self):
+        if self.name.startswith("dataframeit-paralelo"):
+            abertas.append(self)
+            if len(abertas) > 2:
+                msg = "can't start new thread"
+                raise RuntimeError(msg)
+        inicia(self)
 
     with (
-        patch.object(ThreadPoolExecutor, "submit", submit_que_esgota),
+        patch.object(threading.Thread, "start", inicia_que_esgota),
         pytest.warns(
             UserWarning,
-            match=r"interrompida: RuntimeError: can't start new thread\. 4 linha\(s\) ficaram sem status",
+            match=r"interrompida: RuntimeError: can't start new thread\. 6 linha\(s\) ficaram sem status",
         ),
     ):
-        saida = _roda(df, llm, parallel_requests=2, batch_size=100, checkpoint_path=ckpt)
+        saida = _roda(df, llm, parallel_requests=3, batch_size=100, checkpoint_path=ckpt)
 
-    assert saida["_dataframeit_status"].tolist()[:2] == ["processed", "processed"]
-    assert saida["_dataframeit_status"].isna().tolist()[2:] == [True] * 4
-    gravado = pd.read_csv(ckpt)
-    assert gravado["_dataframeit_status"].tolist()[:2] == ["processed", "processed"]
-    assert gravado["_dataframeit_status"].isna().sum() == 4
+    assert pagas == []
+    assert saida["_dataframeit_status"].isna().all()
+    assert pd.read_csv(ckpt)["_dataframeit_status"].isna().all()
+    assert [t.is_alive() for t in abertas] == [False] * 3
 
 
 class _InterrupcaoIlegivel(ProviderAbortError):
@@ -406,7 +400,7 @@ def test_ctrl_c_grava_as_linhas_pagas_e_a_retomada_nao_as_chama_de_novo(
     """12 linhas, batch_size=5 e Ctrl-C durante a 9ª chamada.
 
     No sequencial, a 9ª chamada não termina, e 8 linhas estão pagas. Com 3
-    workers, a 9ª chamada começa com a 7ª e a 8ª em voo, presas até o executor
+    workers, a 9ª chamada começa com a 7ª e a 8ª em voo, presas até o pool
     ser encerrado: as três terminam enquanto a interrupção espera as threads, e
     as linhas 10 a 12, que nenhuma thread começou, ficam pendentes. A gravação
     a cada 5 linhas deixaria as últimas 3 ou 4 de fora.
@@ -418,7 +412,7 @@ def test_ctrl_c_grava_as_linhas_pagas_e_a_retomada_nao_as_chama_de_novo(
     trava = threading.Lock()
     comecadas: list[str] = []
     encerrando = threading.Event()
-    encerra = ThreadPoolExecutor.shutdown
+    encerra = core._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -437,7 +431,7 @@ def test_ctrl_c_grava_as_linhas_pagas_e_a_retomada_nao_as_chama_de_novo(
         return llm_base(texto, *args, **kwargs)
 
     with (
-        patch.object(ThreadPoolExecutor, "shutdown", encerra_observado),
+        patch.object(core._WorkerPool, "close", encerra_observado),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -705,7 +699,7 @@ def test_segundo_ctrl_c_corta_a_espera_e_a_chamada_lenta_fica_pendente(tmp_path)
     encerrando = threading.Event()
     liberada = threading.Event()
     terminou = threading.Event()
-    encerra = ThreadPoolExecutor.shutdown
+    encerra = core._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -720,10 +714,10 @@ def test_segundo_ctrl_c_corta_a_espera_e_a_chamada_lenta_fica_pendente(tmp_path)
         return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
 
     try:
-        # O primeiro Ctrl-C encerra o executor antes de esperar a chamada
+        # O primeiro Ctrl-C encerra o pool antes de esperar a chamada
         # lenta; a folga deixa a espera começar antes do segundo.
         with (
-            patch.object(ThreadPoolExecutor, "shutdown", encerra_observado),
+            patch.object(core._WorkerPool, "close", encerra_observado),
             _ctrl_c_depois(encerrando, 0.2),
             pytest.raises(KeyboardInterrupt),
         ):
@@ -805,11 +799,11 @@ def test_ctrl_c_com_todas_as_linhas_lentas_sai_sem_esperar_uma_terminar(tmp_path
 
 
 @requer_pthread_kill
-def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_executor(tmp_path):
+def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_pool(tmp_path):
     """As linhas lentas em andamento no Ctrl-C terminam na espera e entram no checkpoint.
 
-    Elas só terminam depois de o executor ser encerrado, e nenhuma thread do
-    executor sobrevive à interrupção.
+    Elas só terminam depois de o pool ser encerrado, e nenhuma thread do
+    pool sobrevive à interrupção.
     """
     textos = ["lenta1", "ctrl-c", "lenta2"]
     ckpt = tmp_path / "ckpt.csv"
@@ -818,7 +812,7 @@ def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_executor(tmp_p
     comecadas: list[str] = []
     todas_comecaram = threading.Event()
     encerrando = threading.Event()
-    encerra = ThreadPoolExecutor.shutdown
+    encerra = core._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -838,7 +832,7 @@ def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_executor(tmp_p
         return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
 
     with (
-        patch.object(ThreadPoolExecutor, "shutdown", encerra_observado),
+        patch.object(core._WorkerPool, "close", encerra_observado),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -871,7 +865,7 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
     """O Ctrl-C chega dentro do `submit` da última linha, que a thread já começou.
 
     A linha roda e é paga, embora o laço não tenha guardado o futuro dela. A
-    interrupção espera as threads do executor, e a linha entra no checkpoint.
+    interrupção espera as threads do pool, e a linha entra no checkpoint.
     """
     textos = ["a", "b", "lenta"]
     ckpt = tmp_path / "ckpt.csv"
@@ -885,22 +879,23 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
             time.sleep(0.5)
         return llm_rapido(texto, *args, **kwargs)
 
-    ajusta = ThreadPoolExecutor._adjust_thread_count
+    despacha = core._WorkerPool.submit
     despachos: list[int] = []
 
-    def ajusta_e_interrompe(self):
-        # O submit põe o item na fila e chama este método, que inicia a thread
-        # quando falta uma; o KeyboardInterrupt do pthread_kill sai do submit
-        # antes de o laço guardar o futuro. O Ctrl-C espera a thread tirar a
-        # linha da fila: a que ainda estivesse nela seria cancelada.
-        ajusta(self)
+    def despacha_e_interrompe(self, *args):
+        # O KeyboardInterrupt do pthread_kill sai do submit depois de a linha
+        # entrar na fila e antes de o laço guardar o futuro. O Ctrl-C espera a
+        # thread tirar a linha da fila: a que ainda estivesse nela seria
+        # cancelada.
+        futuro = despacha(self, *args)
         despachos.append(1)
         if len(despachos) == len(textos):
             assert lenta_comecou.wait(timeout=10)
             _ctrl_c()
+        return futuro
 
     with (
-        patch.object(ThreadPoolExecutor, "_adjust_thread_count", ajusta_e_interrompe),
+        patch.object(core._WorkerPool, "submit", despacha_e_interrompe),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -929,13 +924,12 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
 
 @requer_pthread_kill
 @pytest.mark.usefixtures("sigint_interrompe_a_espera")
-def test_ctrl_c_dentro_do_start_da_thread_deixa_a_linha_da_fila_pendente(tmp_path):
-    """O Ctrl-C sai do `Thread.start()` da primeira thread do executor, antes de ela começar.
+def test_ctrl_c_dentro_do_start_da_thread_deixa_as_linhas_pendentes(tmp_path):
+    """O Ctrl-C sai do `Thread.start()` da primeira thread do pool, antes de ela começar.
 
-    A thread já foi lançada, mas ainda não marcou o início, e a linha que ela
-    pegaria está na fila. O encerramento cancela a linha, e a thread, ao
-    começar, não a roda: a linha não é paga e a retomada a chama. Nenhuma
-    linha é paga fora do checkpoint.
+    A thread já foi lançada, mas ainda não marcou o início, e nenhuma linha foi
+    despachada. O encerramento manda a thread sair, e ela, ao começar, não roda
+    linha: nenhuma é paga e a retomada chama todas.
     """
     textos = ["a", "b", "c"]
     ckpt = tmp_path / "ckpt.csv"
@@ -972,13 +966,7 @@ def test_ctrl_c_dentro_do_start_da_thread_deixa_a_linha_da_fila_pendente(tmp_pat
     assert len(lancadas) == 1
     # A thread ainda não começou, e `join` a recusaria.
     assert saiu.wait(timeout=10)
-
-    # Sem linha registrada, a interrupção não grava o arquivo.
-    processadas = set()
-    if ckpt.exists():
-        gravado = pd.read_csv(ckpt)
-        processadas = set(gravado.loc[gravado["_dataframeit_status"].eq("processed"), "texto"])
-    assert set(pagas) <= processadas
+    assert pagas == []
 
     retomada, llm_ok = _llm_com_ctrl_c()
     _roda(
@@ -988,21 +976,14 @@ def test_ctrl_c_dentro_do_start_da_thread_deixa_a_linha_da_fila_pendente(tmp_pat
         batch_size=100,
         checkpoint_path=ckpt,
     )
-    assert sorted(retomada) == sorted(set(textos) - set(pagas))
+    assert retomada == textos
 
 
-@pytest.mark.parametrize(
-    "numeros",
-    [None, (10, 1)],
-    ids=["numeracao_do_modulo", "executor_1_ao_lado_do_executor_10"],
-)
-def test_execucao_nao_espera_as_threads_de_outra_chamada_concorrente(numeros):
+def test_execucao_nao_espera_as_threads_de_outra_chamada_concorrente():
     """Duas chamadas ao mesmo tempo: a curta termina com a longa em andamento.
 
-    A saída de cada execução espera só as threads do próprio executor. A longa
-    roda num thread do usuário, com as linhas presas até a curta voltar. Com os
-    números fixados, a longa abre o executor 10 e a curta o 1, e o nome
-    `dataframeit-paralelo10_0` começa com `dataframeit-paralelo1`.
+    A saída de cada execução espera só as threads do próprio pool. A longa roda
+    num thread do usuário, com as linhas presas até a curta voltar.
     """
     prazo = 10.0
     trava = threading.Lock()
@@ -1035,12 +1016,10 @@ def test_execucao_nao_espera_as_threads_de_outra_chamada_concorrente(numeros):
             )
         )
 
-    numeracao = patch("dataframeit.core._executor_ids", iter(numeros)) if numeros else nullcontext()
     longa = threading.Thread(target=roda_longa)
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
         patch("dataframeit.core.validate_provider_dependencies"),
-        numeracao,
     ):
         try:
             longa.start()
@@ -1121,7 +1100,7 @@ def test_ctrl_c_espera_o_on_row_done_em_andamento_e_grava_a_linha(tmp_path):
     encerrando = threading.Event()
     trava = threading.Lock()
     entregues: list[str] = []
-    encerra = ThreadPoolExecutor.shutdown
+    encerra = core._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -1146,7 +1125,7 @@ def test_ctrl_c_espera_o_on_row_done_em_andamento_e_grava_a_linha(tmp_path):
             entregues.append(textos[resultado.index])
 
     with (
-        patch.object(ThreadPoolExecutor, "shutdown", encerra_observado),
+        patch.object(core._WorkerPool, "close", encerra_observado),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -1421,3 +1400,44 @@ def test_ctrl_c_em_qualquer_passo_da_espera_das_linhas_nao_prende_o_worker(monke
         _roda(pd.DataFrame({"texto": ["a", "b"]}), llm, parallel_requests=2)
 
     ctrl_c_em_cada_passo_da_espera(executa, core._process_rows_parallel.__code__)
+
+
+def test_ctrl_c_em_qualquer_passo_do_despacho_nao_prende_thread():
+    """O Ctrl-C que cai em qualquer passo do despacho de uma linha sai sem prender thread.
+
+    O despacho não abre thread. Um `Thread.start` nele, interrompido dentro da
+    espera em Python pelo início da thread nova, deixaria tomado o lock que ela
+    precisa para marcar o início, e a saída do interpretador a esperaria para
+    sempre.
+    """
+
+    def executa(_liberar):
+        _roda(pd.DataFrame({"texto": ["a", "b"]}), _llm_com_ctrl_c()[1], parallel_requests=2)
+
+    passos = ctrl_c_em_cada_passo_do_despacho(executa, core._process_rows_parallel.__code__)
+
+    assert passos > 0
+
+
+def test_tarefa_ainda_na_fila_no_fechamento_do_pool_nao_roda():
+    """O `close` cancela a tarefa que nenhuma thread tirou da fila; a que já roda termina."""
+    comecou = threading.Event()
+    liberar = threading.Event()
+    chamadas: list[str] = []
+
+    def lenta():
+        comecou.set()
+        return liberar.wait(timeout=10)
+
+    pool = core._WorkerPool(1, "teste-do-pool")
+    pool.start()
+    primeira = pool.submit(lenta)
+    segunda = pool.submit(chamadas.append, "segunda")
+    assert comecou.wait(timeout=10)
+    pool.close()
+    liberar.set()
+    pool.join()
+
+    assert primeira.result(timeout=0) is True
+    assert not segunda.done()
+    assert chamadas == []

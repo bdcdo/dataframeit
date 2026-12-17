@@ -5,7 +5,6 @@ import math
 import re
 import threading
 import warnings
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -360,19 +359,20 @@ def test_ctrl_c_na_gravacao_final_de_uma_interrupcao_refaz_a_gravacao(tmp_path, 
 # =============================================================================
 
 
-def test_executor_tem_tantas_threads_quanto_parallel_requests(monkeypatch):
-    tamanhos = []
+def test_pool_tem_tantas_threads_quanto_parallel_requests(monkeypatch):
+    inicia = threading.Thread.start
+    abertas = []
 
-    class Executor(ThreadPoolExecutor):
-        def __init__(self, max_workers=None, **kwargs):
-            tamanhos.append(max_workers)
-            super().__init__(max_workers=max_workers, **kwargs)
+    def inicia_contando(self):
+        if self.name.startswith("dataframeit-paralelo"):
+            abertas.append(self.name)
+        inicia(self)
 
-    monkeypatch.setattr(core, "ThreadPoolExecutor", Executor)
+    monkeypatch.setattr(threading.Thread, "start", inicia_contando)
 
     saida = _roda(pd.DataFrame({"texto": ["a", "b"]}), _resposta, parallel_requests=3)
 
-    assert tamanhos == [3]
+    assert abertas == [f"dataframeit-paralelo_{i}" for i in range(3)]
     assert saida["campo1"].tolist() == ["a", "b"]
 
 
