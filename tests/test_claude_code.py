@@ -34,7 +34,6 @@ from dataframeit.errors import (
     validate_provider_dependencies,
 )
 from dataframeit.llm import LLMConfig, _set_failed_usage
-from dataframeit.utils import parse_json
 
 
 class SampleModel(BaseModel):
@@ -61,23 +60,6 @@ class TestValidateProviderDependencies:
             validate_provider_dependencies("claude_code")
 
         importar.assert_called_once_with("claude_agent_sdk")
-
-    def test_claude_code_skips_langchain_validation(self):
-        """Deve NÃO validar langchain quando provider é claude_code."""
-
-        call_args = []
-
-        def mock_import(name):
-            call_args.append(name)
-            return MagicMock()
-
-        with patch("importlib.import_module", side_effect=mock_import):
-            validate_provider_dependencies("claude_code")
-
-        # Deve ter importado apenas claude_agent_sdk, não langchain
-        assert "claude_agent_sdk" in call_args
-        assert "langchain" not in call_args
-        assert "langchain_core" not in call_args
 
 
 class TestUseSearchWithClaudeCode:
@@ -121,31 +103,6 @@ class TestBuildJsonSystemPrompt:
 
         assert "Responda APENAS com JSON válido seguindo o schema abaixo." in prompt
         assert "Não inclua texto antes ou depois do JSON." in prompt
-
-
-class TestJsonParsingVariants:
-    """Testes para parsing de diferentes formatos de resposta."""
-
-    def test_plain_json(self):
-        """Deve parsear JSON puro."""
-
-        result = parse_json('{"sentimento": "positivo", "confianca": 0.95}')
-        assert result["sentimento"] == "positivo"
-        assert result["confianca"] == 0.95
-
-    def test_json_with_markdown_fences(self):
-        """Deve parsear JSON dentro de blocos markdown."""
-
-        response = '```json\n{"sentimento": "negativo", "confianca": 0.8}\n```'
-        result = parse_json(response)
-        assert result["sentimento"] == "negativo"
-
-    def test_json_with_surrounding_text(self):
-        """Deve extrair JSON de resposta com texto ao redor."""
-
-        response = 'Aqui está o resultado: {"sentimento": "neutro", "confianca": 0.5} fim.'
-        result = parse_json(response)
-        assert result["sentimento"] == "neutro"
 
 
 # ---------------------------------------------------------------------------

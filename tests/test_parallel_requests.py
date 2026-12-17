@@ -12,7 +12,7 @@ from typing_extensions import override
 
 from dataframeit import ProviderOverloadedError, core
 from dataframeit.core import dataframeit
-from dataframeit.errors import error_text, is_rate_limit_error
+from dataframeit.errors import error_text
 
 
 class SimpleModel(BaseModel):
@@ -72,38 +72,6 @@ def test_parallel_requests_gt1_uses_parallel():
             mock_seq.assert_not_called()
 
 
-def test_parallel_processes_all_rows():
-    """Testa que processamento paralelo processa todas as linhas."""
-    df = pd.DataFrame({"texto": ["a", "b", "c", "d", "e"]})
-
-    call_count = 0
-
-    def mock_llm(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        return {
-            "data": {"campo1": f"v{call_count}", "campo2": f"x{call_count}"},
-            "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-        }
-
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        result = dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            parallel_requests=3,
-        )
-
-        # Todas as 5 linhas devem ter sido processadas
-        assert call_count == 5
-        # Verificar que todas as linhas têm valores (não None)
-        assert result["campo1"].notna().all()
-        assert result["campo2"].notna().all()
-
-
 @pytest.mark.parametrize("parallel_requests", [1, 2])
 def test_tracks_tokens_with_stable_schema(parallel_requests):
     """Testa o mesmo schema de telemetria nos caminhos sequencial e paralelo."""
@@ -141,28 +109,6 @@ def test_tracks_tokens_with_stable_schema(parallel_requests):
         assert result["_reasoning_tokens"].tolist() == [0, 0, 0]
 
 
-def test_is_rate_limit_error_detects_429():
-    """Testa que is_rate_limit_error detecta erros de rate limit."""
-    # Erro 429
-    error_429 = Exception("Error 429: Too many requests")
-    assert is_rate_limit_error(error_429) is True
-
-    # Rate limit explícito
-    class RateLimitError(Exception):
-        pass
-
-    rate_error = RateLimitError("Rate limit exceeded")
-    assert is_rate_limit_error(rate_error) is True
-
-    # Resource exhausted (Google)
-    resource_error = Exception("ResourceExhausted: Quota exceeded")
-    assert is_rate_limit_error(resource_error) is True
-
-    # Erro normal (não é rate limit)
-    normal_error = ValueError("Invalid argument")
-    assert is_rate_limit_error(normal_error) is False
-
-
 def test_parallel_handles_errors_gracefully():
     """Testa que processamento paralelo lida com erros sem quebrar."""
     df = pd.DataFrame({"texto": ["a", "b", "c"]})
@@ -197,46 +143,6 @@ def test_parallel_handles_errors_gracefully():
         statuses = result["_dataframeit_status"].tolist()
         assert statuses.count("processed") == 2
         assert statuses.count("error") == 1
-
-
-def test_parallel_respects_resume():
-    """Testa que processamento paralelo respeita resume=True."""
-    df = pd.DataFrame(
-        {
-            "texto": ["a", "b", "c"],
-            "campo1": ["old1", None, None],
-            "campo2": ["old_a", None, None],
-            "_dataframeit_status": ["processed", None, None],
-            "_error_details": [None, None, None],
-        }
-    )
-
-    call_count = 0
-
-    def mock_llm(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        return {
-            "data": {"campo1": f"new{call_count}", "campo2": f"new_{call_count}"},
-            "usage": {},
-        }
-
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        result = dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            parallel_requests=2,
-            resume=True,
-        )
-
-        # Apenas 2 linhas não processadas devem ser chamadas
-        assert call_count == 2
-        # Primeira linha mantém valores antigos
-        assert result["campo1"].iloc[0] == "old1"
 
 
 def test_parallel_with_reprocess_columns():

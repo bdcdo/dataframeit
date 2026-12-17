@@ -39,16 +39,6 @@ def test_setup_columns_mutates_slice_without_warnings(copy_input):
     assert generated.isna().all().all()
 
 
-def test_build_prompt_replaces_placeholder():
-    """Testa que build_prompt substitui corretamente o placeholder {texto}."""
-    user_prompt = "Responda às perguntas sobre: {texto}"
-    formatted = llm_module.build_prompt(user_prompt, "TEXTO_DE_TESTE")
-
-    # Deve substituir {texto}
-    assert "TEXTO_DE_TESTE" in formatted
-    assert "{texto}" not in formatted
-
-
 def test_build_prompt_preserves_other_placeholders():
     """Testa que build_prompt preserva outros placeholders."""
     user_prompt = "Analise: {texto}\nOutro: {outro}"

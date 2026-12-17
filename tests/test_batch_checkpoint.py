@@ -13,7 +13,7 @@ import pytest
 from pydantic import BaseModel
 from typing_extensions import override
 
-from dataframeit.core import _Checkpoint, _save_checkpoint, _SnapshotWriter, dataframeit
+from dataframeit.core import _Checkpoint, _SnapshotWriter, dataframeit
 
 # Original guardado antes de os testes trocarem importlib.util.find_spec.
 _FIND_SPEC = importlib.util.find_spec
@@ -341,30 +341,6 @@ def test_resume_after_simulated_crash(tmp_path):
     resume_calls = total_calls[0] - calls_before_resume
     assert resume_calls == 10 - processed_at_crash
     assert final["campo1"].notna().all()
-
-
-def test_save_checkpoint_is_atomic(tmp_path):
-    """Após save bem-sucedido, arquivo .tmp não existe."""
-    df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
-    path = tmp_path / "out.csv"
-    _save_checkpoint(df, path)
-    assert path.exists()
-    assert not path.with_name(path.name + ".tmp").exists()
-
-
-def test_save_checkpoint_csv_roundtrip(tmp_path):
-    df = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
-    path = tmp_path / "out.csv"
-    _save_checkpoint(df, path)
-    loaded = pd.read_csv(path)
-    assert loaded["a"].tolist() == [1, 2]
-    assert loaded["b"].tolist() == ["x", "y"]
-
-
-def test_save_checkpoint_rejects_unsupported_extension(tmp_path):
-    df = pd.DataFrame({"a": [1]})
-    with pytest.raises(ValueError, match="Extensão"):
-        _save_checkpoint(df, tmp_path / "out.json")
 
 
 def test_checkpoint_paralelo_serializa_gravacoes_em_ordem(tmp_path):

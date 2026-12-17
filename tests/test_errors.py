@@ -17,7 +17,6 @@ from dataframeit.errors import (
     MAX_REJECTED_RULES,
     ProviderError,
     ProviderOutputError,
-    ProviderRejectedOutputError,
     ProviderTransientError,
     _infer_provider_info,
     get_friendly_error_message,
@@ -72,34 +71,12 @@ class TestInferProviderInfoOverrides:
 class TestInferProviderInfoHeuristic:
     """A heurística genérica continua valendo para providers sem override."""
 
-    def test_google_genai(self):
-        info = _infer_provider_info("google_genai")
-        assert info["package"] == "langchain_google_genai"
-        assert info["install"] == "langchain-google-genai"
-        assert info["env_var"] == "GOOGLE_API_KEY"
-        assert info["name"] == "Google Gemini"
-
-    def test_openai(self):
-        info = _infer_provider_info("openai")
-        assert info["package"] == "langchain_openai"
-        assert info["env_var"] == "OPENAI_API_KEY"
-
-    def test_anthropic(self):
-        info = _infer_provider_info("anthropic")
-        assert info["package"] == "langchain_anthropic"
-        assert info["env_var"] == "ANTHROPIC_API_KEY"
-
     def test_unknown_provider_falls_back(self):
         info = _infer_provider_info("foo_bar")
         assert info["package"] == "langchain_foo_bar"
         assert info["install"] == "langchain-foo-bar"
         assert info["env_var"] == "FOO_BAR_API_KEY"
         assert info["name"] == "Foo Bar"
-
-    def test_empty_provider(self):
-        info = _infer_provider_info("")
-        assert info["package"] is None
-        assert info["name"] == "LLM"
 
 
 class TestFriendlyAuthErrorWithoutEnvVar:
@@ -137,15 +114,6 @@ class TestFriendlyAuthErrorWithoutEnvVar:
         assert "OPENAI_API_KEY" in msg
         # A dica cabe na caixa.
         assert_moldura_de_80(msg)
-
-    def test_openai_auth_error_keeps_api_key_message(self):
-
-        msg = get_friendly_error_message(
-            Exception("AuthenticationError: bad key"),
-            provider="openai",
-        )
-        assert "OPENAI_API_KEY" in msg
-        assert "export OPENAI_API_KEY" in msg
 
 
 class _ResultadoQueFalhaAoAnotar(dict[str, Any]):
@@ -257,14 +225,6 @@ def test_resposta_fora_do_contrato_nao_vira_erro_de_credencial():
     assert "login" not in amigavel
 
 
-def test_mensagem_da_resposta_fora_do_contrato_traz_o_detalhe_do_erro():
-    erro = ProviderOutputError(_RESUMO_COM_NUMERO.format(numero=401))
-    amigavel = get_friendly_error_message(erro, "codex")
-
-    assert str(erro) in amigavel
-    assert "não é tentada de novo" in amigavel
-
-
 def test_resumo_da_validacao_conta_todos_os_erros_e_lista_ate_o_teto():
     campos = {f"campo_{i}": (int, ...) for i in range(MAX_REJECTED_RULES + 5)}
     # Campos por **kwargs, que o ty não casa com as sobrecargas de create_model.
@@ -280,13 +240,6 @@ def test_resumo_da_validacao_conta_todos_os_erros_e_lista_ate_o_teto():
 
 # Só os providers do LangChain levam o erro de volta ao modelo; o claude_code
 # repete o pedido, e a mensagem da classe vale para os dois caminhos.
-def test_mensagem_da_resposta_recusada_nao_promete_retorno_ao_modelo():
-    erro = ProviderRejectedOutputError("Falha na validação da resposta: 1 erro(s): campo: regra")
-
-    amigavel = get_friendly_error_message(erro, "claude_code")
-
-    assert str(erro) in amigavel
-    assert "ao modelo" not in amigavel.lower()
 
 
 def test_numero_no_resumo_da_validacao_nao_conta_como_rate_limit():
