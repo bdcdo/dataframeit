@@ -716,6 +716,16 @@ def _levanta(*args, **kwargs):
 
 def test_linha_marcada_pela_coleta_mantem_o_erro_depois_da_interrupcao(monkeypatch):
     monkeypatch.setattr(core, "_record_missing_text", _levanta)
+    respostas = _llm({"c": ProviderAbortError("app-server encerrou")})
+    a_chamada = threading.Event()
+
+    def llm(text, *args, **kwargs):
+        # A parada de "c" chega depois de "a" ir ao provider.
+        if text == "a":
+            a_chamada.set()
+        else:
+            assert a_chamada.wait(timeout=10)
+        return respostas(text)
 
     with (
         pytest.warns(UserWarning, match="sem texto não vão ao LLM"),
@@ -724,7 +734,7 @@ def test_linha_marcada_pela_coleta_mantem_o_erro_depois_da_interrupcao(monkeypat
     ):
         saida = _roda(
             ["a", None, "c"],
-            _llm({"c": ProviderAbortError("app-server encerrou")}),
+            llm,
             parallel_requests=2,
         )
 

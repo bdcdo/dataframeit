@@ -359,7 +359,9 @@ def test_ctrl_c_na_gravacao_final_de_uma_interrupcao_refaz_a_gravacao(tmp_path, 
 # =============================================================================
 
 
-def test_pool_tem_tantas_threads_quanto_parallel_requests(monkeypatch):
+@pytest.mark.parametrize(("linhas", "threads"), [(4, 3), (2, 2)])
+def test_pool_tem_uma_thread_por_linha_em_voo(monkeypatch, linhas, threads):
+    """O pool abre `parallel_requests` threads, ou uma por linha quando há menos linhas."""
     inicia = threading.Thread.start
     abertas = []
 
@@ -370,10 +372,11 @@ def test_pool_tem_tantas_threads_quanto_parallel_requests(monkeypatch):
 
     monkeypatch.setattr(threading.Thread, "start", inicia_contando)
 
-    saida = _roda(pd.DataFrame({"texto": ["a", "b"]}), _resposta, parallel_requests=3)
+    textos = list("abcd")[:linhas]
+    saida = _roda(pd.DataFrame({"texto": textos}), _resposta, parallel_requests=3)
 
-    assert abertas == [f"dataframeit-paralelo_{i}" for i in range(3)]
-    assert saida["campo1"].tolist() == ["a", "b"]
+    assert abertas == [f"dataframeit-paralelo_{i}" for i in range(threads)]
+    assert saida["campo1"].tolist() == textos
 
 
 def test_linha_nova_entra_assim_que_uma_termina_sem_esperar_a_fatia(monkeypatch):

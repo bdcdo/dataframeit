@@ -1446,3 +1446,39 @@ def test_tarefa_ainda_na_fila_no_fechamento_do_pool_nao_roda():
     assert primeira.result(timeout=0) is True
     assert not segunda.done()
     assert chamadas == []
+
+
+def test_pool_que_nao_fechou_sai_quando_o_thread_principal_termina(monkeypatch):
+    """Sem `close`, como depois de um Ctrl-C que o impediu, as threads saem com o thread principal.
+
+    Na saída do interpretador, o thread principal já terminou quando a espera
+    pelas threads não daemon começa; a tarefa que ainda estava na fila roda antes.
+    Enquanto ele vive, a thread ociosa continua esperando tarefa.
+    """
+    terminado = threading.Thread(target=lambda: None)
+    terminado.start()
+    terminado.join()
+    principal = threading.main_thread()
+    releu = threading.Event()
+    vivo = True
+
+    def thread_principal():
+        releu.set()
+        return principal if vivo else terminado
+
+    monkeypatch.setattr(core.threading, "main_thread", thread_principal)
+    liberar = threading.Event()
+    chamadas: list[str] = []
+    pool = core._WorkerPool(2, "teste-do-pool")
+    pool.start()
+    primeira = pool.submit(liberar.wait, 10)
+    # Uma thread ociosa releu o thread principal, vivo, e segue esperando.
+    assert releu.wait(timeout=10)
+    vivo = False
+    segunda = pool.submit(chamadas.append, "segunda")
+    liberar.set()
+    pool.join()
+
+    assert primeira.result(timeout=0) is True
+    assert segunda.done()
+    assert chamadas == ["segunda"]

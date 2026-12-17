@@ -4681,7 +4681,12 @@ class _WorkerPool:
     `Thread.start`, cuja espera em Python tem esse risco, fica só em `start`.
 
     `close` cancela as tarefas que ainda não começaram, e nenhuma thread começa
-    outra depois dele; `join` espera as threads em fatias de
+    outra depois dele. Ele é uma atribuição só, que um Ctrl-C não deixa pela
+    metade: a thread ociosa relê o fechamento a cada fatia de espera pela
+    fila, e não precisa de sentinela. Ela sai também quando o thread principal
+    termina, na saída do interpretador, depois de rodar o que ainda estiver na
+    fila, como as threads do `concurrent.futures`; assim o pool que um Ctrl-C
+    impediu de fechar não segura a saída. `join` espera as threads em fatias de
     `_WAIT_SLICE_SECONDS`, com prazo em cada espera, para que um segundo Ctrl-C
     a corte. A espera é pelas threads, e não pelos futuros: a tarefa que uma
     thread já começou termina antes de `join` voltar, ainda que o Ctrl-C
@@ -4696,15 +4701,15 @@ class _WorkerPool:
     def __init__(self, workers: int, name: str) -> None:
         self._workers = workers
         self._name = name
-        self._tasks: queue.SimpleQueue[
-            tuple[Future[Any], Callable[..., Any], tuple[Any, ...]] | None
-        ] = queue.SimpleQueue()
+        self._tasks: queue.SimpleQueue[tuple[Future[Any], Callable[..., Any], tuple[Any, ...]]] = (
+            queue.SimpleQueue()
+        )
         self._done: queue.SimpleQueue[Future[Any]] = queue.SimpleQueue()
         self._threads: list[threading.Thread] = []
         self._closed = False
 
     def start(self) -> None:
-        """Abre as threads; a que já abriu entra na lista que `close` e `join` percorrem."""
+        """Abre as threads; a que já abriu entra na lista que `join` percorre."""
         for number in range(self._workers):
             thread = threading.Thread(
                 target=self._work, name=f"{self._name}_{number}", daemon=False
@@ -4713,7 +4718,15 @@ class _WorkerPool:
             thread.start()
 
     def _work(self) -> None:
-        while (task := self._tasks.get()) is not None and not self._closed:
+        while True:
+            try:
+                task = self._tasks.get(timeout=_WAIT_SLICE_SECONDS)
+            except queue.Empty:
+                if self._closed or not threading.main_thread().is_alive():
+                    return
+                continue
+            if self._closed:
+                return
             outcome, fn, args = task
             try:
                 outcome.set_result(fn(*args))
@@ -4737,8 +4750,6 @@ class _WorkerPool:
     def close(self) -> None:
         """Cancela as tarefas que não começaram e manda cada thread sair, sem esperá-las."""
         self._closed = True
-        for _thread in self._threads:
-            self._tasks.put(None)
 
     def join(self) -> None:
         """Espera, em fatias, as threads que começaram."""
@@ -5063,7 +5074,8 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                 frame, label = df.copy(), checkpoint_counter
             writer.save(frame, label, force=marked)
 
-    # Um pool para a execução inteira, com uma thread por linha em voo. O teto
+    # Um pool para a execução inteira, com uma thread por linha em voo, até o
+    # número de linhas a processar. O teto
     # de linhas em voo é current_workers, lido a cada reposição: a redução por
     # rate limit só deixa de despachar, sem cancelar o que já está em voo, e
     # vale até o fim. Na saída por exceção, o pool fecha e espera as threads
@@ -5072,7 +5084,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
     # ver _ProgressBar.
     pending_rows = iter(rows_to_process)
     in_flight: dict[Future[None], tuple[_RowData, float]] = {}
-    pool = _WorkerPool(parallel_requests, "dataframeit-paralelo")
+    pool = _WorkerPool(min(parallel_requests, len(rows_to_process)), "dataframeit-paralelo")
 
     def collect(future: Future[None]) -> None:
         """Fecha a linha cujo futuro terminou, com o registro da que escapou da thread."""
