@@ -34,6 +34,7 @@ from typing import (
     NotRequired,
     Self,
     TypedDict,
+    TypeVar,
     Union,
     cast,
     get_args,
@@ -233,6 +234,8 @@ _MAX_RESULTS_LIMIT = 20
 # Prazo de cada espera do laço paralelo pelas linhas em andamento; ver o wait
 # de _process_rows_parallel.
 _WAIT_SLICE_SECONDS = 0.1
+
+_T = TypeVar("_T")
 
 # Numera os executores do laço paralelo, um por execução, para que o nome das
 # threads de cada um não se confunda com o das de outro; ver _closing_in_slices.
@@ -4708,6 +4711,32 @@ class _Completions:
             return self._done.get(timeout=timeout)
         except queue.Empty:
             return None
+
+
+def _wait_in_slices(fn: Callable[..., _T], *args: Any) -> _T:
+    """Roda `fn(*args)` num thread próprio e espera o resultado em fatias de `_WAIT_SLICE_SECONDS`.
+
+    É para a chamada que espera sem prazo dentro de uma biblioteca, como o
+    `get` de uma fila ou o `wait` de uma `Condition`. Com o SA_RESTART que o
+    polars põe no SIGINT, o kernel reinicia essa espera quando o Ctrl-C chega,
+    e o interpretador só levanta o `KeyboardInterrupt` quando ela termina. A
+    espera em fatias volta ao interpretador a cada fatia, e o Ctrl-C pendente
+    sai na hora.
+
+    O executor fecha sem esperar o thread: o `KeyboardInterrupt` sai para o
+    chamador, e a chamada em curso segue no outro thread até terminar; quem
+    chama decide como a encerrar. `cancel_futures` só retira a chamada que
+    ainda está na fila do executor.
+    """
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        completions = _Completions()
+        completions.submit(executor, fn, *args)
+        while (future := completions.wait(_WAIT_SLICE_SECONDS)) is None:
+            pass
+        return future.result()
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 @contextmanager

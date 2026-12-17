@@ -7,14 +7,13 @@ fazendo chamadas LLM via créditos do Claude Code em vez de créditos de API.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import json
 import os
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
 
-from .core import _WAIT_SLICE_SECONDS, _Completions
+from .core import _wait_in_slices
 from .errors import (
     _OVERLOADED_STATUSES,
     ProviderError,
@@ -176,37 +175,15 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
 
     ``asyncio.run`` recusa rodar quando o thread atual já tem um event loop
     ativo, caso do Jupyter. Nesse caso a corrotina roda num thread próprio,
-    com loop novo, e este thread espera o resultado.
-
-    O executor fecha sem esperar o thread: um Ctrl-C que chega durante a
-    espera sai na hora para o chamador, e a query já em curso termina sozinha
-    no outro thread. O ``with`` do executor esperaria a query acabar antes de
-    deixar a interrupção sair.
-
-    A espera vai em fatias de ``_WAIT_SLICE_SECONDS``, como o laço paralelo
-    do ``core``: a cada fatia o interpretador levanta o Ctrl-C pendente que
-    não interrompeu a espera (o SIGINT que chega pouco antes dela, ou o
-    reiniciado pelo SA_RESTART do polars).
+    com loop novo, e este thread espera o resultado em fatias
+    (``_wait_in_slices``): o Ctrl-C sai na hora para o chamador, e a query já
+    em curso termina sozinha no outro thread.
     """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    try:
-        completions = _Completions()
-        completions.submit(executor, asyncio.run, coro)
-        while (future := completions.wait(_WAIT_SLICE_SECONDS)) is None:
-            pass
-        return future.result()
-    finally:
-        # wait=False deixa a interrupção sair sem esperar o thread, e a query
-        # já submetida segue nele até o fim, por conta própria. cancel_futures
-        # só retira um futuro que ainda está na fila; com um único worker, ele
-        # sai da fila logo depois do submit, e na prática a interrupção já o
-        # encontra rodando.
-        executor.shutdown(wait=False, cancel_futures=True)
+    return _wait_in_slices(asyncio.run, coro)
 
 
 def _usage_from_sdk(usage: dict[str, Any] | None) -> Usage | None:
