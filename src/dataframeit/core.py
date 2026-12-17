@@ -13,12 +13,13 @@ import json
 import logging
 import math
 import numbers
+import queue
 import re
 import sys
 import threading
 import time
 import warnings
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -4671,6 +4672,44 @@ def _on_exception(
         raise
 
 
+class _Completions:
+    """Tarefas do executor que o thread principal espera em fatias, sem tomar lock do worker.
+
+    `submit` devolve um futuro próprio da tarefa, que o worker completa e põe
+    numa `queue.SimpleQueue`; o worker não o toca mais depois disso. A espera é
+    o `get` com prazo dessa fila, feito inteiro em C, e o thread principal só lê
+    o futuro que já saiu dela. Assim o Ctrl-C que sai de qualquer passo do
+    thread principal não deixa tomado um lock de que o worker ainda precise, e o
+    worker nunca trava ao gravar o resultado. O `put` nunca bloqueia.
+    """
+
+    def __init__(self) -> None:
+        self._done: queue.SimpleQueue[Future[Any]] = queue.SimpleQueue()
+
+    def submit(
+        self, executor: ThreadPoolExecutor, fn: Callable[..., Any], *args: Any
+    ) -> Future[Any]:
+        """Agenda `fn(*args)` e devolve o futuro que `wait` entrega quando ela termina."""
+        outcome: Future[Any] = Future()
+
+        def run() -> None:
+            try:
+                outcome.set_result(fn(*args))
+            except BaseException as e:  # noqa: BLE001 (vai ao futuro, como no executor)
+                outcome.set_exception(e)
+            self._done.put(outcome)
+
+        executor.submit(run)
+        return outcome
+
+    def wait(self, timeout: float) -> Future[Any] | None:
+        """Devolve a próxima tarefa terminada, ou None se nenhuma terminar em `timeout` s."""
+        try:
+            return self._done.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
 @contextmanager
 def _closing_in_slices(max_workers: int) -> Generator[ThreadPoolExecutor, None, None]:
     """Abre o executor da execução e, na saída, o encerra e espera as threads dele em fatias.
@@ -5035,6 +5074,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
     # ver _ProgressBar.
     pending_rows = iter(rows_to_process)
     in_flight: dict[Future[None], tuple[_RowData, float]] = {}
+    completions = _Completions()
 
     def collect(future: Future[None]) -> None:
         """Fecha a linha cujo futuro terminou, com o registro da que escapou da thread."""
@@ -5086,15 +5126,13 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                     # despachar interrompe a execução e a deixa sem status, para
                     # a retomada. Como 'error', o resume=True a preservaria.
                     try:
-                        in_flight[executor.submit(process_with_warning_site, row)] = (
-                            row,
-                            time.monotonic(),
-                        )
+                        future = completions.submit(executor, process_with_warning_site, row)
                     except Exception as e:  # noqa: BLE001 (ver o comentário acima)
                         with lock:
                             token_stats.setdefault("abort", error_text(e))
                         abort_event.set()
                         break
+                    in_flight[future] = (row, time.monotonic())
 
                 if not in_flight:
                     break
@@ -5107,10 +5145,9 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                 # SA_RESTART (ver signal(7)) e volta com EINTR assim que o sinal
                 # chega, e o interpretador levanta o KeyboardInterrupt na hora. A
                 # fatia curta só limita a demora numa plataforma que reinicie também
-                # a espera com prazo. Sem linha terminada no prazo, `done` volta
-                # vazio e o laço só dá a volta: relê o teto e espera de novo.
-                done, _ = wait(in_flight, timeout=_WAIT_SLICE_SECONDS, return_when=FIRST_COMPLETED)
-                for future in done:
+                # a espera com prazo. Sem linha terminada no prazo, o laço só dá a
+                # volta: relê o teto e espera de novo.
+                if (future := completions.wait(_WAIT_SLICE_SECONDS)) is not None:
                     collect(future)
                     pbar.update()
                 emit_pending_warnings()

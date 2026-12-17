@@ -10,12 +10,11 @@ import asyncio
 import concurrent.futures
 import json
 import os
-import threading
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
 
-from .core import _WAIT_SLICE_SECONDS
+from .core import _WAIT_SLICE_SECONDS, _Completions
 from .errors import (
     _OVERLOADED_STATUSES,
     ProviderError,
@@ -196,16 +195,11 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        future = executor.submit(asyncio.run, coro)
-        # Um Event, e não concurrent.futures.wait: o Ctrl-C que cai entre os
-        # passos em Python do wait pode deixar preso o lock do futuro, e o
-        # thread da query travaria ao gravar o resultado.
-        terminou = threading.Event()
-        future.add_done_callback(lambda _: terminou.set())
-        while not terminou.wait(_WAIT_SLICE_SECONDS):
+        completions = _Completions()
+        completions.submit(executor, asyncio.run, coro)
+        while (future := completions.wait(_WAIT_SLICE_SECONDS)) is None:
             pass
-        # O ty não propaga o tipo do resultado por submit(asyncio.run, coro).
-        return future.result()  # ty: ignore[invalid-return-type]
+        return future.result()
     finally:
         # wait=False deixa a interrupção sair sem esperar o thread, e a query
         # já submetida segue nele até o fim, por conta própria. cancel_futures
