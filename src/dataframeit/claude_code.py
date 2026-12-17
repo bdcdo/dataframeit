@@ -195,11 +195,9 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
 
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        # A espera de _Completions não deixa lock preso no Ctrl-C, e o thread
-        # da query não trava ao gravar o resultado.
         completions = _Completions()
-        future = completions.submit(executor, asyncio.run, coro)
-        while not completions.wait(_WAIT_SLICE_SECONDS):
+        completions.submit(executor, asyncio.run, coro)
+        while (future := completions.wait(_WAIT_SLICE_SECONDS)) is None:
             pass
         return future.result()
     finally:

@@ -339,17 +339,12 @@ class TestEventLoopAtivo:
         """A espera pela query que passa de uma fatia continua até o resultado."""
         fatia_vencida = threading.Event()
 
-        class EsperaObservada:
-            def __init__(self):
-                self._espera = _Completions()
+        espera_original = _Completions.wait
 
-            def submit(self, executor, fn, *args):
-                return self._espera.submit(executor, fn, *args)
-
-            def wait(self, timeout):
-                if not (prontos := self._espera.wait(timeout)):
-                    fatia_vencida.set()
-                return prontos
+        def espera_observada(self, timeout):
+            if (pronto := espera_original(self, timeout)) is None:
+                fatia_vencida.set()
+            return pronto
 
         async def query_lenta(prompt, options):
             # Só termina depois de o thread principal esgotar uma fatia.
@@ -361,7 +356,7 @@ class TestEventLoopAtivo:
             return _chamar()
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
-        monkeypatch.setattr(claude_code, "_Completions", EsperaObservada)
+        monkeypatch.setattr(_Completions, "wait", espera_observada)
         monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
 
         resultado = asyncio.run(main())

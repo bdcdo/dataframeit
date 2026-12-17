@@ -4678,12 +4678,9 @@ class _Completions:
     `submit` devolve um futuro próprio da tarefa, que o worker completa e põe
     numa `queue.SimpleQueue`; o worker não o toca mais depois disso. A espera é
     o `get` com prazo dessa fila, feito inteiro em C, e o thread principal só lê
-    o futuro que já saiu dela. Assim o Ctrl-C que chega ao thread principal em
-    qualquer passo não deixa preso um lock que o worker ainda vá tomar. Com o
-    `concurrent.futures.wait`, o `add_done_callback` ou o `threading.Event`, o
-    `KeyboardInterrupt` pode sair de um passo em Python que já tomou o lock do
-    futuro do executor ou do evento, e o worker travaria ao gravar o resultado,
-    com a saída da execução esperando por ele. O `put` nunca bloqueia.
+    o futuro que já saiu dela. Assim o Ctrl-C que sai de qualquer passo do
+    thread principal não deixa tomado um lock de que o worker ainda precise, e o
+    worker nunca trava ao gravar o resultado. O `put` nunca bloqueia.
     """
 
     def __init__(self) -> None:
@@ -4705,15 +4702,12 @@ class _Completions:
         executor.submit(run)
         return outcome
 
-    def wait(self, timeout: float) -> list[Future[Any]]:
-        """Espera até `timeout` segundos a primeira tarefa e devolve as que terminaram."""
+    def wait(self, timeout: float) -> Future[Any] | None:
+        """Devolve a próxima tarefa terminada, ou None se nenhuma terminar em `timeout` s."""
         try:
-            done = [self._done.get(timeout=timeout)]
+            return self._done.get(timeout=timeout)
         except queue.Empty:
-            return []
-        while not self._done.empty():
-            done.append(self._done.get_nowait())
-        return done
+            return None
 
 
 @contextmanager
@@ -5151,11 +5145,9 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
                 # SA_RESTART (ver signal(7)) e volta com EINTR assim que o sinal
                 # chega, e o interpretador levanta o KeyboardInterrupt na hora. A
                 # fatia curta só limita a demora numa plataforma que reinicie também
-                # a espera com prazo. Sem linha terminada no prazo, `done` volta
-                # vazio e o laço só dá a volta: relê o teto e espera de novo. A
-                # espera é a de _Completions, que não deixa lock preso no Ctrl-C.
-                done = completions.wait(_WAIT_SLICE_SECONDS)
-                for future in done:
+                # a espera com prazo. Sem linha terminada no prazo, o laço só dá a
+                # volta: relê o teto e espera de novo.
+                if (future := completions.wait(_WAIT_SLICE_SECONDS)) is not None:
                     collect(future)
                     pbar.update()
                 emit_pending_warnings()
