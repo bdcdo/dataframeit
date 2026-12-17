@@ -201,8 +201,7 @@ def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
         future = completions.submit(executor, asyncio.run, coro)
         while not completions.wait(_WAIT_SLICE_SECONDS):
             pass
-        # O ty não propaga o tipo do resultado por submit(asyncio.run, coro).
-        return future.result()  # ty: ignore[invalid-return-type]
+        return future.result()
     finally:
         # wait=False deixa a interrupção sair sem esperar o thread, e a query
         # já submetida segue nele até o fim, por conta própria. cancel_futures
