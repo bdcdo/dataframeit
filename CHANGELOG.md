@@ -22,7 +22,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- O Ctrl-C que cai durante o despacho de uma linha no laço paralelo não deixa mais uma thread presa antes de começar, que seguraria a saída do interpretador: as threads do laço paralelo e do `claude_code` dentro de um event loop ativo abrem de uma vez, antes da primeira linha. (#PR)
+- O Ctrl-C que cai durante o despacho de uma linha no laço paralelo não deixa mais uma thread presa antes de começar, que seguraria a saída do interpretador: as threads do laço paralelo e do `claude_code` dentro de um event loop ativo abrem de uma vez, antes da primeira linha. (#451)
 - O Ctrl-C que cai durante a espera do laço paralelo, ou do `claude_code` dentro de um event loop ativo, não deixa mais o worker preso ao gravar o resultado, nem a execução e a saída do interpretador esperando por ele. O worker põe a tarefa terminada numa `queue.SimpleQueue`, e o thread principal a espera com o `get` dessa fila, feito em C, no lugar do `concurrent.futures.wait`, do `add_done_callback` e do `threading.Event`, cujos passos em Python podiam sair com o lock do futuro ou do evento tomado. (#449)
 - No `claude_code` chamado de dentro de um event loop ativo, como no Jupyter, o Ctrl-C chega ao chamador em até 0,1 s com a query ainda em curso. (#448)
 - `is_rate_limit_error` e `is_recoverable_error` respondem `False` para a cota esgotada ainda não convertida em `ProviderUsageLimitError` (o `insufficient_quota` da OpenAI e, no Bedrock, o `ServiceQuotaExceededException` e a cota diária de tokens), que chega como 429. (#444)
