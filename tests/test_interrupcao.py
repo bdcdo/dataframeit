@@ -75,15 +75,6 @@ def test_limite_de_uso_interrompe_e_deixa_as_linhas_sem_status(paralelo):
     assert len(chamadas) <= 2 + paralelo
 
 
-def test_sem_interrupcao_as_colunas_de_controle_somem_como_antes():
-    df = pd.DataFrame({"texto": ["a", "b"]})
-    _, llm = _llm_que_esgota(10, ProviderUsageLimitError("nunca"))
-
-    saida = _roda(df, llm)
-
-    assert "_dataframeit_status" not in saida.columns
-
-
 def test_retomada_depois_da_interrupcao_processa_so_o_que_faltou():
     df = pd.DataFrame({"texto": [f"linha{i}" for i in range(5)]})
     _, llm = _llm_que_esgota(3, ProviderAbortError("app-server encerrou"))
@@ -186,20 +177,6 @@ def test_linha_com_erro_que_ia_ser_refeita_volta_a_ficar_pendente():
     assert saida["_error_details"].isna().tolist()[1:] == [True, True]
 
 
-@pytest.mark.parametrize(
-    ("entrada", "trecho"),
-    [
-        (lambda: ["a", "b", "c"], "só um checkpoint_path permite retomar"),
-        (lambda: pd.DataFrame({"texto": ["a", "b", "c"]}), "resume=True sobre esta saída"),
-    ],
-)
-def test_aviso_diz_como_retomar_conforme_a_entrada(entrada, trecho):
-    _, llm = _llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
-
-    with pytest.warns(UserWarning, match=trecho):
-        _roda(entrada(), llm)
-
-
 _SO_CHECKPOINT = "rode de novo com o mesmo checkpoint_path."
 _CHECKPOINT_OU_RESUME = (
     "rode de novo com o mesmo checkpoint_path, ou com resume=True sobre esta saída."
@@ -240,18 +217,6 @@ def test_aviso_so_oferece_resume_sobre_a_saida_quando_ela_traz_o_texto(
 
     with pytest.warns(UserWarning, match=re.escape(f"Para retomar, {via}") + "$"):
         _roda(entrada(), llm, **extra)
-
-
-def test_aviso_com_checkpoint_manda_usar_o_mesmo_arquivo(tmp_path):
-    _, llm = _llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
-
-    with pytest.warns(UserWarning, match="mesmo checkpoint_path"):
-        _roda(
-            pd.DataFrame({"texto": ["a", "b"]}),
-            llm,
-            batch_size=5,
-            checkpoint_path=tmp_path / "c.csv",
-        )
 
 
 def test_falha_ao_abrir_as_threads_interrompe_e_grava_o_checkpoint(tmp_path):

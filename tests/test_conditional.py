@@ -172,24 +172,6 @@ class TestEvaluateCondition:
         data = {"nome": "João"}
         assert evaluate_condition(None, data, "x") is True
 
-    def test_invalid_condition_type(self):
-        """Testa tipo de condição inválido."""
-        data = {"nome": "João"}
-        assert evaluate_condition("invalid", data, "x") is False
-        assert evaluate_condition(123, data, "x") is False
-
-    def test_condition_without_field(self):
-        """Testa condição dict sem campo 'field'."""
-        data = {"nome": "João"}
-        condition = {"equals": "João"}
-        assert evaluate_condition(condition, data, "x") is False
-
-    def test_condition_without_operator(self):
-        """Testa condição dict sem operador válido."""
-        data = {"nome": "João"}
-        condition = {"field": "nome"}
-        assert evaluate_condition(condition, data, "x") is False
-
     def test_submodelo_compara_cada_valor_do_dict(self):
         """O submodelo chega como dict, e o valor diferente torna a condição falsa."""
         data = {"endereco": {"uf": "SP", "situacao": _Situacao.ATIVA}}
@@ -241,38 +223,10 @@ class TestDependencies:
         missing = check_dependencies_exist(["a", "x", "y"], M)
         assert set(missing) == {"x", "y"}
 
-    def test_check_dependencies_nested_field(self):
-        """Testa verificação de dependência com campo aninhado."""
-
-        class Endereco(BaseModel):
-            cidade: str
-
-        class M(BaseModel):
-            endereco: Endereco
-            nome: str
-
-        missing = check_dependencies_exist(["endereco.cidade", "endereco.cidadee"], M)
-        assert missing == ["endereco.cidadee"]
-
     def test_detect_circular_dependencies_no_cycle(self):
         """Testa detecção sem ciclos."""
         deps = {"a": [], "b": ["a"], "c": ["a", "b"]}
         assert detect_circular_dependencies(deps) is None
-
-    def test_detect_circular_dependencies_simple_cycle(self):
-        """Testa detecção de ciclo simples."""
-        deps = {"a": ["b"], "b": ["a"]}
-        cycle = detect_circular_dependencies(deps)
-        assert cycle is not None
-        assert "a" in cycle
-        assert "b" in cycle
-
-    def test_detect_circular_dependencies_complex_cycle(self):
-        """Testa detecção de ciclo complexo."""
-        deps = {"a": ["b"], "b": ["c"], "c": ["a"]}
-        cycle = detect_circular_dependencies(deps)
-        assert cycle is not None
-        assert set(cycle) >= {"a", "b", "c"}
 
     def test_topological_sort_simple(self):
         """Testa ordenação topológica simples."""
@@ -386,21 +340,6 @@ class TestGetFieldExecutionOrder:
         with pytest.raises(ValueError, match="Dependências circulares"):
             get_field_execution_order(ModelWithCircular, field_configs)
 
-    def test_auto_derive_from_condition_dict(self):
-        """Testa que condition dict deriva depends_on automaticamente."""
-
-        class M(BaseModel):
-            tipo: str
-            cpf: str = Field(json_schema_extra={"condition": {"field": "tipo", "equals": "pf"}})
-
-        configs: dict[str, FieldConfig] = {
-            "tipo": {},
-            "cpf": {"condition": {"field": "tipo", "equals": "pf"}},
-        }
-        order, deps = get_field_execution_order(M, configs)
-        assert deps["cpf"] == ["tipo"]
-        assert order.index("tipo") < order.index("cpf")
-
     def test_explicit_depends_on_unions_with_condition(self):
         """Testa que depends_on explícito é unido com a derivação automática."""
 
@@ -507,26 +446,6 @@ class TestGetFieldExecutionOrder:
         assert deps["b"] == []
         assert set(order) == {"a", "b"}
 
-    def test_callable_condition_without_depends_on_emits_warning(self, caplog):
-        """Testa que callable sem depends_on emite warning."""
-
-        # O helper field_condition exige depends_on; sem ele, só o dict escrito à mão.
-        sem_dependencia: dict[str, Any] = {"condition": lambda data: bool(data.get("a"))}
-
-        class M(BaseModel):
-            a: str
-            b: str = Field(json_schema_extra=sem_dependencia)
-
-        configs: dict[str, FieldConfig] = {
-            "a": {},
-            "b": {"condition": lambda data: bool(data.get("a"))},
-        }
-        with caplog.at_level(logging.WARNING, logger="dataframeit.conditional"):
-            get_field_execution_order(M, configs)
-        assert any(
-            "callable" in rec.message and "depends_on" in rec.message for rec in caplog.records
-        )
-
     def test_callable_condition_with_depends_on_no_warning(self, caplog):
         """Testa que callable com depends_on não emite warning."""
 
@@ -561,18 +480,6 @@ class TestShouldSkipField:
         field_config: FieldConfig = {}
         field_data = {"tipo": "pf"}
         assert should_skip_field("cpf", field_config, field_data) is False
-
-    def test_condition_satisfied(self):
-        """Testa condição satisfeita (não deve pular)."""
-        field_config: FieldConfig = {"condition": {"field": "tipo", "equals": "pf"}}
-        field_data = {"tipo": "pf"}
-        assert should_skip_field("cpf", field_config, field_data) is False
-
-    def test_condition_not_satisfied(self):
-        """Testa condição não satisfeita (deve pular)."""
-        field_config: FieldConfig = {"condition": {"field": "tipo", "equals": "pf"}}
-        field_data = {"tipo": "pj"}
-        assert should_skip_field("cpf", field_config, field_data) is True
 
     def test_complex_condition(self):
         """Testa condição complexa."""

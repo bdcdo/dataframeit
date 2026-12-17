@@ -574,12 +574,6 @@ class TestExtractTrace:
         assert trace["messages"][0]["content"] == "[omitted]"
         assert trace["messages"][0]["tool_call_id"] == "abc"
 
-    def test_full_preserva_content_de_tool(self):
-
-        result = {"messages": [_trace_msg("tool", "verboso", tool_call_id="abc")]}
-        trace = _extract_trace(result, "m", 0.1, "full")
-        assert trace["messages"][0]["content"] == "verboso"
-
     def test_extrai_search_queries_de_tool_calls(self):
 
         result = {

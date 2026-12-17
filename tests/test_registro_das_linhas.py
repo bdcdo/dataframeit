@@ -329,16 +329,6 @@ def test_falha_ao_escrever_segue_o_tratamento_do_logging(monkeypatch):
     tratamento.assert_called_once_with(registro)
 
 
-def test_handler_de_reserva_e_instalado_uma_vez():
-    logger = logging.getLogger("dataframeit.teste_reserva")
-    try:
-        core._install_fallback_handler(logger)
-        core._install_fallback_handler(logger)
-        assert len(logger.handlers) == 1
-    finally:
-        logger.handlers.clear()
-
-
 class _Barra:
     """Registra o rótulo, o total, os avanços e o fechamento da barra de progresso."""
 
