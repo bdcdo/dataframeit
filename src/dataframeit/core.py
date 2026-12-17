@@ -4681,9 +4681,10 @@ class _WorkerPool:
     `Thread.start`, cuja espera em Python tem esse risco, fica só em `start`.
 
     `close` cancela as tarefas que ainda não começaram, e nenhuma thread começa
-    outra depois dele. Ele é uma atribuição só, que um Ctrl-C não deixa pela
-    metade: a thread ociosa relê o fechamento a cada fatia de espera pela
-    fila, e não precisa de sentinela. Ela sai também quando o thread principal
+    outra depois dele. O fechamento é a primeira atribuição dele, que um Ctrl-C
+    não deixa pela metade; as sentinelas que vêm depois só acordam as threads
+    ociosas na hora. Sem elas, a thread ociosa relê o fechamento a cada fatia
+    de espera pela fila. Ela sai também quando o thread principal
     termina, na saída do interpretador, depois de rodar o que ainda estiver na
     fila, como as threads do `concurrent.futures`; assim o pool que um Ctrl-C
     impediu de fechar não segura a saída. `join` espera as threads em fatias de
@@ -4701,9 +4702,9 @@ class _WorkerPool:
     def __init__(self, workers: int, name: str) -> None:
         self._workers = workers
         self._name = name
-        self._tasks: queue.SimpleQueue[tuple[Future[Any], Callable[..., Any], tuple[Any, ...]]] = (
-            queue.SimpleQueue()
-        )
+        self._tasks: queue.SimpleQueue[
+            tuple[Future[Any], Callable[..., Any], tuple[Any, ...]] | None
+        ] = queue.SimpleQueue()
         self._done: queue.SimpleQueue[Future[Any]] = queue.SimpleQueue()
         self._threads: list[threading.Thread] = []
         self._closed = False
@@ -4725,7 +4726,7 @@ class _WorkerPool:
                 if self._closed or not threading.main_thread().is_alive():
                     return
                 continue
-            if self._closed:
+            if task is None or self._closed:
                 return
             outcome, fn, args = task
             try:
@@ -4750,6 +4751,8 @@ class _WorkerPool:
     def close(self) -> None:
         """Cancela as tarefas que não começaram e manda cada thread sair, sem esperá-las."""
         self._closed = True
+        for _thread in self._threads:
+            self._tasks.put(None)
 
     def join(self) -> None:
         """Espera, em fatias, as threads que começaram."""
@@ -5075,10 +5078,9 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
             writer.save(frame, label, force=marked)
 
     # Um pool para a execução inteira, com uma thread por linha em voo, até o
-    # número de linhas a processar. O teto
-    # de linhas em voo é current_workers, lido a cada reposição: a redução por
-    # rate limit só deixa de despachar, sem cancelar o que já está em voo, e
-    # vale até o fim. Na saída por exceção, o pool fecha e espera as threads
+    # número de linhas a processar. O teto de linhas em voo é current_workers,
+    # lido a cada reposição: a redução por rate limit só deixa de despachar,
+    # sem cancelar o que já está em voo, e vale até o fim. Na saída por exceção, o pool fecha e espera as threads
     # antes de save_registered_rows gravar: os `with` saem na ordem inversa. A barra
     # fecha na saída do bloco de fora, depois das marcas e de toda gravação;
     # ver _ProgressBar.

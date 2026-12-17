@@ -188,15 +188,19 @@ def _run_coroutine(coroutine_function: Callable[..., Coroutine[Any, Any, T]], *a
     não interrompeu a espera (o SIGINT que chega pouco antes dela, ou o
     reiniciado pelo SA_RESTART do polars).
     """
+
+    def run() -> T:
+        return asyncio.run(coroutine_function(*args))
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coroutine_function(*args))
+        return run()
 
     pool = _WorkerPool(1, "dataframeit-claude-code")
     try:
         pool.start()
-        pool.submit(lambda: asyncio.run(coroutine_function(*args)))
+        pool.submit(run)
         while (future := pool.wait(_WAIT_SLICE_SECONDS)) is None:
             pass
         return future.result()
