@@ -904,7 +904,7 @@ def test_ctrl_c_dentro_do_start_da_thread_deixa_as_linhas_pendentes(tmp_path):
     textos = ["a", "b", "c"]
     ckpt = tmp_path / "ckpt.csv"
     pagas, llm = _llm_com_ctrl_c()
-    inicia = threading.Thread._bootstrap_inner  # ty: ignore[unresolved-attribute]
+    inicia = threading.Thread._bootstrap_inner  # ty: ignore[missing-attribute]
     lancadas: list[threading.Thread] = []
     saiu = threading.Event()
 

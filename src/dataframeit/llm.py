@@ -820,7 +820,7 @@ def _sdk_rejected_response(error: ValidationError) -> tuple[str, Usage | None]:
     """
     try:
         # response é anexada pelo langchain-openai e não faz parte do tipo.
-        return _read_sdk_body(error.response.json())  # ty: ignore[unresolved-attribute]
+        return _read_sdk_body(error.response.json())  # ty: ignore[missing-attribute]
     except Exception:  # noqa: BLE001 (resposta ausente ou em formato desconhecido)
         return "", None
 
@@ -1131,7 +1131,7 @@ def _create_langchain_llm(
 
     # Com model=None o LangChain devolve um modelo configurável; aqui model só é
     # None com codex, claude_code e antigravity, que não criam modelo LangChain.
-    return init_chat_model(model, **kwargs)  # ty: ignore[invalid-return-type]
+    return init_chat_model(model, **kwargs)  # ty: ignore[invalid-explicit-return]
 
 
 def _vertex_ai_backend(kwargs: dict[str, Any]) -> dict[str, Any]:
