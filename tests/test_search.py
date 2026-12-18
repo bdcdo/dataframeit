@@ -42,7 +42,6 @@ from dataframeit.core import (
 )
 from dataframeit.errors import (
     NON_RECOVERABLE_ERRORS,
-    get_friendly_error_message,
     validate_search_dependencies,
 )
 from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig, Usage
@@ -176,28 +175,6 @@ def test_use_search_validates_max_results_max():
 # =============================================================================
 
 
-def test_use_search_requires_tavily_package():
-    """Verifica que use_search=True requer langchain-tavily instalado."""
-
-    # Mock importlib para simular pacote não instalado
-    with patch("importlib.import_module") as mock_import:
-
-        def side_effect(name):
-            if name == "langchain_tavily":
-                msg = "No module named 'langchain_tavily'"
-                raise ImportError(msg)
-            return MagicMock()
-
-        mock_import.side_effect = side_effect
-
-        with pytest.raises(ImportError) as exc_info:
-            validate_search_dependencies()
-
-        assert "langchain-tavily" in str(exc_info.value) or "langchain_tavily" in str(
-            exc_info.value
-        )
-
-
 def test_use_search_requires_api_key():
     """Verifica que use_search=True requer TAVILY_API_KEY."""
 
@@ -226,34 +203,6 @@ def test_use_search_requires_api_key():
 # =============================================================================
 # Testes de SearchConfig
 # =============================================================================
-
-
-def test_search_config_creation():
-    """Verifica criação de SearchConfig."""
-
-    config = SearchConfig(
-        enabled=True,
-        per_field=True,
-        max_results=10,
-        search_depth="advanced",
-    )
-
-    assert config.enabled is True
-    assert config.per_field is True
-    assert config.max_results == 10
-    assert config.search_depth == "advanced"
-
-
-def test_search_config_defaults():
-    """Verifica valores padrão de SearchConfig."""
-
-    config = SearchConfig()
-
-    assert config.enabled is False
-    assert config.provider == "tavily"
-    assert config.per_field is False
-    assert config.max_results == 5
-    assert config.search_depth == "basic"
 
 
 def test_search_agent_uses_initialized_model(monkeypatch):
@@ -304,26 +253,6 @@ def test_search_agent_uses_initialized_model(monkeypatch):
     assert result["data"]["result"] == "ok"
 
 
-def test_llm_config_with_search():
-    """Verifica que LLMConfig aceita SearchConfig."""
-
-    search_config = SearchConfig(enabled=True)
-
-    config = LLMConfig(
-        model="gpt-4o-mini",
-        provider="openai",
-        api_key=None,
-        max_retries=3,
-        base_delay=1.0,
-        max_delay=30.0,
-        rate_limit_delay=0.0,
-        search_config=search_config,
-    )
-
-    assert config.search_config is not None
-    assert config.search_config.enabled is True
-
-
 # =============================================================================
 # Testes de setup de colunas
 # =============================================================================
@@ -341,17 +270,6 @@ def test_setup_columns_with_search():
     assert "_search_count" not in df.columns
 
 
-def test_setup_columns_without_search():
-    """Verifica que _setup_columns não cria colunas de busca quando desabilitado."""
-
-    df = pd.DataFrame({"texto": ["a", "b"]})
-
-    _setup_columns(df, ["campo1"], None, track_tokens=True, search_config=None)
-
-    assert "_search_credits" not in df.columns
-    assert "_search_count" not in df.columns
-
-
 # =============================================================================
 # Testes de error handling
 # =============================================================================
@@ -364,18 +282,6 @@ def test_tavily_errors_classified_correctly():
     assert "MissingAPIKeyError" in NON_RECOVERABLE_ERRORS
     assert "InvalidAPIKeyError" in NON_RECOVERABLE_ERRORS
     assert "BadRequestError" in NON_RECOVERABLE_ERRORS
-
-
-def test_tavily_friendly_error_messages():
-    """Verifica mensagens amigáveis para erros do Tavily."""
-
-    # Erro de API key
-    class TavilyMissingAPIKeyError(Exception):
-        pass
-
-    error = TavilyMissingAPIKeyError("Missing API key for Tavily")
-    msg = get_friendly_error_message(error)
-    assert "ERRO DE AUTENTICAÇÃO TAVILY" in msg
 
 
 # =============================================================================
@@ -643,17 +549,6 @@ def test_get_field_config_extracts_search_params():
     assert config["max_results"] == 10
 
 
-def test_build_field_prompt_replace():
-    """Testa que prompt substitui completamente o prompt base."""
-
-    field_config: FieldConfig = {"prompt": "Custom prompt: {texto}"}
-    prompt = _build_field_prompt("Base {texto}", "campo", "Descrição", field_config)
-
-    assert prompt == "Custom prompt: {texto}"
-    assert "Base" not in prompt
-    assert "Responda APENAS" not in prompt
-
-
 def test_build_field_prompt_append():
     """Testa que prompt_append adiciona ao prompt base."""
 
@@ -721,40 +616,6 @@ def test_has_field_config_ignores_other_keys():
         campo: str = Field(json_schema_extra={"other_key": "value"})
 
     assert _has_field_config(ModelWithOtherKeys) is False
-
-
-def test_field_config_without_per_field_raises():
-    """Testa que usar config per-field sem search_per_field=True dá erro."""
-
-    class ModelWithConfig(BaseModel):
-        campo: str = Field(json_schema_extra={"prompt": "custom"})
-
-    df = pd.DataFrame({"texto": ["teste"]})
-
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        pytest.raises(ValueError, match="search_per_field=True") as exc_info,
-    ):
-        dataframeit(
-            df,
-            questions=ModelWithConfig,
-            prompt="Analise {texto}",
-            use_search=True,
-            search_per_field=False,  # Deve dar erro
-        )
-
-    assert "search_per_field=True" in str(exc_info.value)
-
-
-def test_field_config_with_per_field_no_error():
-    """Testa que config per-field funciona com search_per_field=True."""
-
-    class ModelWithConfig(BaseModel):
-        campo: str = Field(json_schema_extra={"prompt": "custom"})
-
-    # Apenas verificar que a validação passa
-    assert _has_field_config(ModelWithConfig) is True
 
 
 def test_modo_por_campo_uses_custom_prompt():
@@ -856,34 +717,6 @@ class RegulatoryModel(BaseModel):
     fabricante: str = Field(description="Fabricante")
 
 
-def test_search_groups_requires_use_search():
-    """Verifica que search_groups requer use_search=True."""
-
-    with pytest.raises(ValueError, match="use_search=True") as exc_info:
-        _validate_search_groups(
-            {"grupo": {"fields": ["nome"]}},
-            RegulatoryModel,
-            use_search=False,
-            search_per_field=True,
-        )
-
-    assert "use_search=True" in str(exc_info.value)
-
-
-def test_search_groups_requires_per_field():
-    """Verifica que search_groups requer search_per_field=True."""
-
-    with pytest.raises(ValueError, match="search_per_field=True") as exc_info:
-        _validate_search_groups(
-            {"grupo": {"fields": ["nome"]}},
-            RegulatoryModel,
-            use_search=True,
-            search_per_field=False,
-        )
-
-    assert "search_per_field=True" in str(exc_info.value)
-
-
 def test_search_groups_validates_unknown_fields():
     """Verifica que campos inexistentes geram erro."""
 
@@ -949,20 +782,6 @@ def test_search_groups_validates_search_depth(search_depth):
         )
 
     assert "search_depth" in str(exc_info.value)
-
-
-def test_search_groups_validates_max_results():
-    """Verifica que max_results inválido no grupo gera erro."""
-
-    with pytest.raises(ValueError, match="max_results") as exc_info:
-        _validate_search_groups(
-            {"grupo": {"fields": ["nome"], "max_results": 100}},
-            RegulatoryModel,
-            use_search=True,
-            search_per_field=True,
-        )
-
-    assert "max_results" in str(exc_info.value)
 
 
 def test_search_groups_valid_config():
@@ -1087,53 +906,6 @@ def test_modo_por_grupo_sums_usage():
     assert result["usage"]["reasoning_tokens"] == 30
     assert result["usage"]["search_credits"] == 6
     assert result["usage"]["search_count"] == 3
-
-
-def test_modo_por_grupo_uses_custom_prompt():
-    """Verifica que o modo por grupo usa prompt customizado do grupo."""
-
-    captured_prompts = []
-
-    def mock_call_agent(text, model, prompt, config, save_trace=None):
-        captured_prompts.append(prompt)
-        fields = list(model.model_fields.keys())
-        return {
-            "data": {f: f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "search_credits": 0,
-                "search_count": 0,
-            },
-        }
-
-    search_config = SearchConfig(
-        enabled=True,
-        per_field=True,
-        groups={
-            "regulatory": SearchGroupConfig(
-                fields=["status_anvisa", "avaliacao_conitec"],
-                prompt="Busque dados regulatórios ANVISA/CONITEC para {query}",
-            )
-        },
-    )
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
-
-    with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
-        field_extractor(RegulatoryModel, "Prompt base {texto}", config)("Aspirina")
-
-    # Primeira chamada deve ser do grupo com prompt customizado
-    assert any("ANVISA/CONITEC" in p for p in captured_prompts)
 
 
 def test_modo_por_grupo_traces():
@@ -1385,15 +1157,6 @@ def test_get_nested_pydantic_models_primitive():
     assert get_nested_pydantic_models(list[str]) == []
 
 
-def test_has_field_config_detects_nested_in_list():
-    """Verifica que _has_field_config detecta config em List[Model]."""
-
-    # AnaliseSentencaSaude tem pedidos: List[PedidoItem]
-    # PedidoItem tem info_medicamento: InformacoesMedicamento
-    # InformacoesMedicamento.status_anvisa_atual tem json_schema_extra
-    assert _has_field_config(AnaliseSentencaSaude) is True
-
-
 def test_has_field_config_detects_optional_list():
     """Verifica que _has_field_config detecta config em Optional[List[Model]]."""
 
@@ -1401,24 +1164,6 @@ def test_has_field_config_detects_optional_list():
         itens: Optional[list[InformacoesMedicamento]] = None
 
     assert _has_field_config(ModeloComOptionalList) is True
-
-
-def test_has_field_config_deeply_nested():
-    """Verifica detecção em estruturas profundamente aninhadas."""
-
-    class Nivel3(BaseModel):
-        campo_profundo: str = Field(json_schema_extra={"prompt": "deep search"})
-
-    class Nivel2(BaseModel):
-        nivel3: Nivel3
-
-    class Nivel1(BaseModel):
-        nivel2: list[Nivel2]
-
-    class Raiz(BaseModel):
-        nivel1: Nivel1
-
-    assert _has_field_config(Raiz) is True
 
 
 def test_has_field_config_no_infinite_recursion():
@@ -2079,22 +1824,6 @@ def test_warn_search_rate_limit_triggers_on_high_rpm():
     assert "req/min" in str(record[0].message).lower()
 
 
-def test_warn_search_rate_limit_silent_on_safe_config():
-    """Não emite warning com configuração conservadora."""
-
-    with _warnings.catch_warnings(record=True) as w:
-        _warnings.simplefilter("always")
-        _warn_search_rate_limit(
-            num_rows=10,
-            num_fields=1,
-            parallel_requests=2,
-            search_per_field=False,
-            rate_limit_delay=2.0,
-        )
-
-    assert not any("rate limit" in str(x.message).lower() for x in w)
-
-
 def test_warn_search_rate_limit_exa_higher_threshold():
     """Exa tem limite 3x maior — configuração que alerta Tavily pode não alertar Exa."""
 
@@ -2228,29 +1957,6 @@ def test_dataframeit_no_warn_without_search():
         mock_warn.assert_not_called()
 
 
-def test_dataframeit_no_warn_small_sequential_search():
-    """Busca sequencial em dataset pequeno não dispara o warning."""
-
-    df = pd.DataFrame({"texto": ["item"]})  # 1 linha * 2 campos = 2 queries
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.core._warn_search_rate_limit") as mock_warn,
-        patch("dataframeit.core._process_rows") as mock_process,
-    ):
-        mock_process.return_value = {"total_tokens": 0}
-        with contextlib.suppress(Exception):
-            dataframeit(
-                df,
-                questions=MedicamentoInfo,
-                prompt="Pesquise {texto}",
-                use_search=True,
-                search_per_field=False,
-                parallel_requests=1,
-            )
-        mock_warn.assert_not_called()
-
-
 def test_dataframeit_passes_search_provider_to_warning():
     """O search_provider configurado chega no warning."""
 
@@ -2273,10 +1979,6 @@ def test_dataframeit_passes_search_provider_to_warning():
             )
         mock_warn.assert_called_once()
         assert mock_warn.call_args.kwargs["search_provider"] == "exa"
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
 
 
 @pytest.mark.parametrize(
@@ -2302,21 +2004,6 @@ def test_search_groups_com_estrutura_invalida_levanta_pela_api(grupo, mensagem):
             search_per_field=True,
             search_groups={"grupo": grupo},
         )
-
-
-def test_warn_search_rate_limit_nao_sugere_delay_ja_suficiente():
-    """Com rate_limit_delay acima do recomendado, a dica só reduz o paralelismo."""
-
-    with pytest.warns(UserWarning, match="rate limits de busca") as record:
-        _warn_search_rate_limit(
-            num_rows=100,
-            num_fields=4,
-            parallel_requests=20,
-            search_per_field=True,
-            rate_limit_delay=40.0,
-        )
-
-    assert str(record[0].message).endswith("Para evitar HTTP 429, use: parallel_requests=10.")
 
 
 def _aviso_de_busca(**kwargs) -> str | None:

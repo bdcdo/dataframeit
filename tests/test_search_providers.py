@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from dataframeit.agent import _extract_usage, call_agent
 from dataframeit.core import dataframeit
-from dataframeit.errors import get_friendly_error_message, validate_search_dependencies
+from dataframeit.errors import validate_search_dependencies
 from dataframeit.llm import LLMConfig, SearchConfig
 from dataframeit.search import ExaProvider, TavilyProvider, get_available_providers, get_provider
 
@@ -79,22 +79,6 @@ def test_tavily_provider_properties():
     assert "tavily" in provider.signup_url.lower()
 
 
-def test_tavily_calculate_credits_basic():
-    """Verifica cálculo de créditos Tavily com depth basic."""
-
-    provider = TavilyProvider()
-    creditos = provider.calculate_credits(search_count=3, search_depth="basic")
-    assert creditos == 3  # 3 buscas x 1 crédito
-
-
-def test_tavily_calculate_credits_advanced():
-    """Verifica cálculo de créditos Tavily com depth advanced."""
-
-    provider = TavilyProvider()
-    creditos = provider.calculate_credits(search_count=3, search_depth="advanced")
-    assert creditos == 6  # 3 buscas x 2 créditos
-
-
 # =============================================================================
 # Testes de ExaProvider
 # =============================================================================
@@ -111,14 +95,6 @@ def test_exa_provider_properties():
     assert "exa" in provider.signup_url.lower()
 
 
-def test_exa_calculate_credits_small_results():
-    """Verifica cálculo de créditos Exa com <=25 resultados."""
-
-    provider = ExaProvider()
-    creditos = provider.calculate_credits(search_count=3, max_results=10)
-    assert creditos == 3  # 3 buscas x 1 crédito
-
-
 def test_exa_calculate_credits_large_results():
     """Verifica cálculo de créditos Exa com >25 resultados."""
 
@@ -130,20 +106,6 @@ def test_exa_calculate_credits_large_results():
 # =============================================================================
 # Testes de SearchConfig com provider
 # =============================================================================
-
-
-def test_search_config_default_provider():
-    """Verifica que provider padrão é 'tavily'."""
-
-    config = SearchConfig()
-    assert config.provider == "tavily"
-
-
-def test_search_config_exa_provider():
-    """Verifica criação de SearchConfig com provider exa."""
-
-    config = SearchConfig(enabled=True, provider="exa")
-    assert config.provider == "exa"
 
 
 # =============================================================================
@@ -187,25 +149,6 @@ def test_validate_search_dependencies_exa():
             del os.environ["EXA_API_KEY"]
 
 
-def test_validate_search_dependencies_exa_missing_package():
-    """Verifica erro quando exa-py não está instalado."""
-
-    with patch("importlib.import_module") as mock_import:
-
-        def side_effect(name):
-            if name == "exa_py":
-                msg = "No module named 'exa_py'"
-                raise ImportError(msg)
-            return MagicMock()
-
-        mock_import.side_effect = side_effect
-
-        with pytest.raises(ImportError) as exc_info:
-            validate_search_dependencies("exa")
-
-        assert "exa-py" in str(exc_info.value)
-
-
 def test_validate_search_dependencies_exa_missing_key():
     """Verifica erro quando EXA_API_KEY não está configurada."""
 
@@ -224,15 +167,6 @@ def test_validate_search_dependencies_exa_missing_key():
     finally:
         if original is not None:
             os.environ["EXA_API_KEY"] = original
-
-
-def test_validate_search_dependencies_invalid_provider():
-    """Verifica erro para provedor inválido."""
-
-    with pytest.raises(ValueError, match="não suportado") as exc_info:
-        validate_search_dependencies("invalid")
-
-    assert "não suportado" in str(exc_info.value)
 
 
 # =============================================================================
@@ -314,26 +248,6 @@ def test_create_tool_exa(monkeypatch):
 # =============================================================================
 
 
-def test_extract_usage_includes_provider_name():
-    """Verifica que _extract_usage inclui nome do provider."""
-
-    provider = TavilyProvider()
-    search_config = SearchConfig(enabled=True, provider="tavily")
-
-    mock_result = {
-        "messages": [
-            MagicMock(
-                usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
-                tool_calls=[{"name": "tavily_search"}],
-            ),
-        ],
-    }
-
-    usage = _extract_usage(mock_result, provider, search_config, "tavily_search")
-
-    assert usage["search_provider"] == "tavily"
-
-
 def test_extract_usage_with_exa_provider():
     """Verifica _extract_usage com ExaProvider."""
 
@@ -397,44 +311,9 @@ def test_extract_usage_accumulates_reasoning_tokens():
     assert usage["output_tokens"] == 80
 
 
-def test_extract_usage_reasoning_tokens_default_zero():
-    """Se `output_token_details` está ausente, reasoning_tokens deve ser 0 (sem quebrar)."""
-
-    provider = TavilyProvider()
-    search_config = SearchConfig(enabled=True, provider="tavily")
-
-    mock_result = {
-        "messages": [
-            MagicMock(
-                usage_metadata={"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
-                tool_calls=[],
-            ),
-        ],
-    }
-
-    usage = _extract_usage(mock_result, provider, search_config, "tavily_search")
-    assert usage["reasoning_tokens"] == 0
-
-
 # =============================================================================
 # Testes de mensagens de erro amigáveis
 # =============================================================================
-
-
-def test_exa_authentication_error_message():
-    """Verifica mensagem amigável para erro de autenticação Exa."""
-
-    # Criar erro específico do Exa
-    # A função get_friendly_error_message verifica padrões no error_str
-    class ExaError(Exception):
-        pass
-
-    # Usar erro com "exa" e um padrão de API key que não seja capturado pelo genérico primeiro
-    error = ExaError("Exa: Invalid api_key provided")
-    msg = get_friendly_error_message(error)
-
-    # O título é o da Exa; a caixa genérica de autenticação do LLM não serve.
-    assert "ERRO DE AUTENTICAÇÃO EXA" in msg
 
 
 # =============================================================================

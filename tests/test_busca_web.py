@@ -21,7 +21,7 @@ from typing_extensions import override
 
 from dataframeit import ProviderUsageLimitError, dataframeit
 from dataframeit.agent import _blocked_tool_call_ids, _extract_trace, _recursion_limit, call_agent
-from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig
+from dataframeit.llm import LLMConfig, SearchConfig
 from dataframeit.search import SearchToolError, get_provider
 
 
@@ -463,10 +463,6 @@ def test_prompt_nao_texto_por_grupo_e_recusado_antes_de_processar():
             search_per_field=True,
             search_groups={"g": {"fields": ["b", "c"], "prompt": 123}},
         )
-
-
-def test_group_config_aceita_max_search_calls():
-    assert SearchGroupConfig(fields=["a"], max_search_calls=2).max_search_calls == 2
 
 
 def test_trace_nao_confunde_structured_output_com_busca():

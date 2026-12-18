@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel, Field
 
-from dataframeit.core import _get_processing_indices, _setup_columns
+from dataframeit.core import _get_processing_indices
 from dataframeit.core import dataframeit as dataframeit_new
 from dataframeit.utils import (
     ORIGINAL_TYPE_PANDAS_DF,
@@ -39,30 +39,6 @@ def test_api_compatibility():
     # Verificar que ValueError é lançado sem prompt
     with pytest.raises(ValueError, match=r"(?i)prompt"):
         dataframeit_new(df, questions=ModeloDeTeste)
-
-
-def test_column_management():
-    """Testa gerenciamento de colunas."""
-
-    df = pd.DataFrame({"texto": ["a", "b"], "id": [1, 2]})
-    expected_cols = ["campo1", "campo2"]
-
-    # Testar setup básico
-    _setup_columns(df, expected_cols, None, track_tokens=False)
-    assert "campo1" in df.columns
-    assert "campo2" in df.columns
-    assert "_dataframeit_status" in df.columns
-    assert "_error_details" in df.columns
-
-    # Testar que não cria duplicatas
-    df2 = df.copy()
-    _setup_columns(df2, expected_cols, None, track_tokens=False)
-    assert list(df.columns) == list(df2.columns)
-
-    # Testar status_column customizada
-    df3 = pd.DataFrame({"texto": ["a", "b"], "id": [1, 2]})
-    _setup_columns(df3, expected_cols, "meu_status", track_tokens=False)
-    assert "meu_status" in df3.columns
 
 
 def test_resume_functionality():

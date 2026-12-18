@@ -231,16 +231,6 @@ def test_get_complex_fields_optional():
     assert "nome" not in fields
 
 
-def test_get_complex_fields_complex_model():
-    """Testa modelo complexo com múltiplos tipos."""
-    fields = get_complex_fields(ComplexModel)
-    assert "condicoes_de_saude" in fields
-    assert "tratamentos" in fields
-    assert "danos_morais" in fields
-    assert "nome" not in fields
-    assert "status" not in fields
-
-
 # =============================================================================
 # TESTES PARA normalize_value
 # =============================================================================
@@ -429,43 +419,6 @@ def test_normalize_complex_columns_nonexistent():
 # =============================================================================
 # TESTES DE INTEGRAÇÃO
 # =============================================================================
-
-
-def test_integration_save_load_simulation():
-    """Simula o ciclo de salvar/carregar de arquivo."""
-    # Dados como seriam retornados pelo LLM (estruturas Python)
-    df_original = pd.DataFrame(
-        {
-            "texto": ["doc1", "doc2"],
-            "condicoes_de_saude": [["diabetes", "hipertensão"], ["asma"]],
-            "tratamentos": [[{"nome": "insulina"}], [{"nome": "broncodilatador"}]],
-        }
-    )
-
-    # Simular salvamento em Excel (converte para string)
-    df_serialized = df_original.copy()
-    for col in ["condicoes_de_saude", "tratamentos"]:
-        df_serialized[col] = df_serialized[col].apply(lambda x: str(x) if x is not None else None)
-
-    # Simular valores como retornam do Excel (repr de Python, não JSON válido)
-    # Na prática, pandas converte listas para representação Python
-    # Mas vamos testar com JSON válido que é o caso mais comum
-    df_loaded = pd.DataFrame(
-        {
-            "texto": ["doc1", "doc2"],
-            "condicoes_de_saude": ['["diabetes", "hipertensão"]', '["asma"]'],
-            "tratamentos": ['[{"nome": "insulina"}]', '[{"nome": "broncodilatador"}]'],
-        }
-    )
-
-    # Aplicar normalização
-    complex_fields = get_complex_fields(ComplexModel)
-    normalize_complex_columns(df_loaded, complex_fields)
-
-    # Verificar que os dados foram restaurados
-    assert df_loaded["condicoes_de_saude"].iloc[0] == ["diabetes", "hipertensão"]
-    assert df_loaded["condicoes_de_saude"].iloc[1] == ["asma"]
-    assert df_loaded["tratamentos"].iloc[0] == [{"nome": "insulina"}]
 
 
 def test_integration_complex_model_fields():

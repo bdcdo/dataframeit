@@ -288,6 +288,37 @@ Limites conhecidos:
 - No `google_vertexai` com chave de API (o modo express do Vertex AI), o langchain-google-genai não passa a chave ao cliente do google-genai: põe na `GOOGLE_API_KEY` do ambiente, só quando nem ela nem a `GEMINI_API_KEY` têm valor. Com uma delas no ambiente, vale a chave do ambiente. Com `project` ou `location` em `model_kwargs`, ou com a `GOOGLE_CLOUD_PROJECT` ou a `GOOGLE_CLOUD_LOCATION` no ambiente, o google-genai descarta a chave e usa o ADC.
 - O langchain-mistralai e o langchain-azure-ai não estão nos extras, e os testes do `mistralai` e do `azure_ai` são pulados no CI. Rodam com `uv run --no-sync --with langchain-azure-ai --with langchain-mistralai pytest tests/test_politica_de_tentativas.py`.
 
+### Interrupção (Ctrl-C)
+
+O `KeyboardInterrupt` só chega ao thread principal e sai do passo em Python em que o interpretador o levanta. Se esse passo já tomou um lock que outro thread ainda vai pedir (o `Condition` de um `Future` ou de um `threading.Event`, o `_started` do `Thread.start`), o lock fica preso e o outro thread trava; se esse thread não é daemon, a saída do interpretador o espera para sempre. Os pontos em que o thread principal dispara ou espera trabalho de outro thread:
+
+- O laço paralelo (`_process_rows_parallel`, `core.py`) e o `claude_code` chamado de dentro de um event loop ativo (`_run_coroutine`, `claude_code.py`) passam pelo `_WorkerPool` (`core.py`): as threads abrem de uma vez em `start`, as tarefas entram por uma `queue.SimpleQueue` e saem, terminadas, por outra, e a espera é o `get` com prazo dessa fila. O laço paralelo abre um pool por execução, com uma thread por linha em voo; o `_run_coroutine` abre um pool de uma thread por query.
+- O Codex abre, do thread que roda a linha, threads daemon para cancelar a inscrição e interromper o turno, e um `threading.Timer` daemon para o prazo da tentativa (`codex.py`). No modo sequencial, o turno roda no thread principal.
+
+Estado-alvo:
+
+- O thread principal só espera trabalho de outro thread em fatias de `_WAIT_SLICE_SECONDS`, por primitivas feitas em C (`SimpleQueue.get` com prazo, `Thread.join` com prazo) ou sem lock compartilhado com o worker. O polars instala um handler de SIGINT com `SA_RESTART`, e só a espera com prazo devolve o Ctrl-C ao interpretador.
+- O despacho de uma tarefa não abre thread: o `Thread.start` de threads não daemon fica na abertura do pool, antes de qualquer tarefa.
+- O fechamento do pool é uma atribuição só, e a thread ociosa sai também quando o thread principal termina: o pool que um Ctrl-C impediu de fechar não segura a saída do interpretador.
+- A saída por exceção cancela as tarefas que nenhuma thread começou e espera as threads, e não os futuros: a linha que uma thread já começou termina e entra no checkpoint, mesmo que o Ctrl-C tenha saído do `submit` antes de o laço guardar o futuro, e o `on_row_done` em curso termina antes de a chamada voltar. A linha cancelada não é paga e fica sem status, para a retomada. Um segundo Ctrl-C corta essa espera.
+- Todo ponto novo em que o thread principal espera ou despacha trabalho de outro thread ganha o teste de `tests/auxiliares_de_interrupcao.py`, que levanta o `KeyboardInterrupt` em cada passo em Python da função vigiada (`ctrl_c_em_cada_passo_da_espera` para a espera, `ctrl_c_em_cada_passo_do_despacho` para o `submit`) e reprova o thread não daemon que fica preso, inclusive o lançado que nunca marcou o início.
+
+Definição de pronto:
+
+- [x] O laço paralelo e o `_run_coroutine` usam o `_WorkerPool`, sem `ThreadPoolExecutor`, sem busca de threads por nome e sem futuro duplicado por tarefa.
+- [x] O Ctrl-C em qualquer passo da espera do laço paralelo e do `_run_coroutine` não prende thread (`test_ctrl_c_em_qualquer_passo_da_espera_das_linhas_nao_prende_o_worker`, `TestEventLoopAtivo::test_ctrl_c_em_qualquer_passo_da_espera_nao_prende_a_query`).
+- [x] O Ctrl-C em qualquer passo do despacho de uma linha não prende thread (`test_ctrl_c_em_qualquer_passo_do_despacho_nao_prende_thread`).
+- [x] O pool que não fechou sai com o thread principal (`test_pool_que_nao_fechou_sai_quando_o_thread_principal_termina`).
+- [x] A falha ao abrir as threads interrompe a execução e deixa as linhas sem status, como a parada do provider (`test_falha_ao_abrir_as_threads_interrompe_e_grava_o_checkpoint`).
+- [x] A redução de workers por rate limit continua lendo o teto a cada reposição, sem cancelar o que está em voo.
+- [ ] O turno do Codex no modo sequencial sai do thread principal e entra nesta regra (sessão "Codex sequencial: Ctrl-C sem esperar o turno").
+
+Limites conhecidos:
+
+- O `Thread.start` da abertura do pool roda em Python no thread principal: toma o `_active_limbo_lock` do `threading`, global, e espera o `threading.Event` com que a thread nova marca o início. Um Ctrl-C que sai de um passo desses com um dos locks tomado deixa a thread nova presa antes de começar, que a saída do interpretador espera, ou trava o próximo `threading.enumerate()`. A janela abre uma vez por thread do pool: no laço paralelo, até `parallel_requests` vezes por execução, antes da primeira linha; no `_run_coroutine`, uma vez por query. Fechá-la pediria threads daemon, que a saída do interpretador mataria no meio de uma linha, ou mexer em atributos privados do `threading`. No `_run_coroutine`, um pool de vida longa trocaria a janela por query por uma só, mas serializaria as queries de chamadas concorrentes, cada uma com o próprio event loop.
+- As threads daemon do Codex e o `threading.Timer` não seguram a saída do interpretador; o `Thread.start` delas tem a mesma janela, mas a thread que trava nele não roda linha nem é esperada.
+- Injetar o `KeyboardInterrupt` por `sys.settrace` num callback de `weakref` faz o interpretador descartá-lo ("Exception ignored"). O auxiliar desliga o coletor de ciclos durante a execução vigiada para que nenhum callback desses rode dentro dos passos contados; o callback disparado pela contagem de referências não é coberto, e nenhum passo vigiado hoje o dispara.
+
 ## Exemplos
 
 Os notebooks de `example/` são versionados sem saídas. O teste `tests/test_exemplos.py` confere que eles usam só parâmetros que existem em `dataframeit()`. O `ruff check` confere os exemplos só com as regras de correção, listadas em `example/ruff.toml`, sem as de estilo de biblioteca, como docstring e anotação de tipo.

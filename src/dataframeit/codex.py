@@ -939,7 +939,7 @@ def _interruptible(fn: Callable[..., _T], *args: Any) -> _T:
     """
     if threading.current_thread() is not threading.main_thread():
         return fn(*args)
-    return _wait_in_slices(fn, *args)
+    return _wait_in_slices("dataframeit-codex", fn, *args)
 
 
 def _interrupted() -> ProviderAbortError:

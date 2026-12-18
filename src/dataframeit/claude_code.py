@@ -37,7 +37,7 @@ from .llm import (
 from .utils import parse_json
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine
+    from collections.abc import Callable, Coroutine
 
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
     from pydantic import BaseModel
@@ -170,20 +170,25 @@ def _raise_for_result_error(result: object) -> None:
     raise error_class(message, status_code=status_code)
 
 
-def _run_coroutine(coro: Coroutine[Any, Any, T]) -> T:
-    """Executa a corrotina até o fim a partir de código síncrono.
+def _run_coroutine(coroutine_function: Callable[..., Coroutine[Any, Any, T]], *args: Any) -> T:
+    """Executa ``coroutine_function(*args)`` até o fim a partir de código síncrono.
 
     ``asyncio.run`` recusa rodar quando o thread atual já tem um event loop
     ativo, caso do Jupyter. Nesse caso a corrotina roda num thread próprio,
     com loop novo, e este thread espera o resultado em fatias
     (``_wait_in_slices``): o Ctrl-C sai na hora para o chamador, e a query já
-    em curso termina sozinha no outro thread.
+    em curso termina sozinha no outro thread. A query que o thread ainda não
+    tirou da fila é cancelada, e a corrotina dela nem chega a ser criada.
     """
+
+    def run() -> T:
+        return asyncio.run(coroutine_function(*args))
+
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
-    return _wait_in_slices(asyncio.run, coro)
+        return run()
+    return _wait_in_slices("dataframeit-claude-code", run)
 
 
 def _usage_from_sdk(usage: dict[str, Any] | None) -> Usage | None:
@@ -278,7 +283,7 @@ def call_claude_code(
 
     def _call() -> dict[str, Any]:
         nonlocal spent
-        response_text, result = _run_coroutine(_async_query(prompt, options))
+        response_text, result = _run_coroutine(_async_query, prompt, options)
         spent += getattr(result, "total_cost_usd", None) or 0
         attempt_usage = _usage_from_sdk(getattr(result, "usage", None))
         if attempt_usage is not None:
