@@ -13,7 +13,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from datetime import time as time_type
@@ -26,7 +25,7 @@ from uuid import UUID
 
 import pandas as pd
 import pytest
-from auxiliares_de_interrupcao import ctrl_c_depois, requer_pthread_kill
+from auxiliares_de_interrupcao import ctrl_c_depois, espera_os_threads_novos, requer_pthread_kill
 from pydantic import UUID4, AnyUrl, BaseModel, ConfigDict, Field, RootModel, field_validator
 from pydantic.errors import PydanticInvalidForJsonSchema
 from typing_extensions import override
@@ -47,7 +46,7 @@ from dataframeit.codex import (
     _validate_config,
     open_codex_backend,
 )
-from dataframeit.core import dataframeit
+from dataframeit.core import _WorkerPool, dataframeit
 from dataframeit.errors import (
     CODEX_FILE_AUTH_LOGIN_COMMAND,
     ProviderAbortError,
@@ -3163,17 +3162,20 @@ def test_resposta_devolve_o_campo_pelo_nome_com_serialize_by_alias(codex_sdk, tm
     assert backend.invoke("texto")["data"] == {"sentimento": "neutro"}
 
 
-def _threads_que_seguram_a_saida(antes: set[threading.Thread]) -> list[str]:
-    """Pilha de cada thread não daemon aberto depois de `antes` que segue vivo após 5 s."""
-    novos = [t for t in set(threading.enumerate()) - antes if not t.daemon and t.is_alive()]
-    for novo in novos:
-        novo.join(5)
-    pilhas = sys._current_frames()
-    return sorted(
-        f"{t.name}:\n{''.join(traceback.format_stack(pilhas[t.ident]))}"
-        for t in novos
-        if t.is_alive() and t.ident in pilhas
-    )
+@contextlib.contextmanager
+def pool_do_backend(backend):
+    """Dá ao backend o pool que `open_codex_backend` abre no thread principal.
+
+    Na saída, o pool fecha sem esperar o thread, e o teste confere com prazo
+    que ele termina: a espera sem prazo do `with` do pool prenderia a suíte se
+    a tarefa abandonada não terminasse.
+    """
+    pool = _WorkerPool(1, "dataframeit-codex")
+    pool.start()
+    try:
+        yield dataclasses.replace(backend, _pool=pool)
+    finally:
+        pool.close()
 
 
 class TestCtrlCNaLinhaSequencial:
@@ -3181,9 +3183,9 @@ class TestCtrlCNaLinhaSequencial:
 
     Com o SA_RESTART que o polars põe no SIGINT, o Linux reinicia a espera sem
     prazo do SDK quando o SIGINT chega, e o `KeyboardInterrupt` só sairia com o
-    próximo evento ou a resposta, liberados aqui só aos 5 s. No macOS a espera
-    sem prazo recebe o SIGINT mesmo com SA_RESTART: a falha sem a espera em
-    fatias só aparece no CI do Linux.
+    próximo evento ou a resposta, liberados aqui só aos 30 s. No macOS a
+    espera sem prazo recebe o SIGINT mesmo com SA_RESTART: a falha sem a
+    espera em fatias só aparece no CI do Linux.
     """
 
     @requer_pthread_kill
@@ -3219,19 +3221,20 @@ class TestCtrlCNaLinhaSequencial:
                 conclui_interrompido()
 
         protocol_client.turn_interrupt.side_effect = responde_ao_interrupt
-        liberacao = threading.Timer(5, conclui_interrompido)
+        liberacao = threading.Timer(30, conclui_interrompido)
         liberacao.daemon = True
         liberacao.start()
         antes = set(threading.enumerate())
         try:
-            inicio = time.monotonic()
-            with ctrl_c_depois(no_stream, 0.3), pytest.raises(KeyboardInterrupt):
-                backend.invoke("texto")
-            assert time.monotonic() - inicio < 1
-            assert interrompido.wait(5)
-            if fim == "fechamento":
-                roteador.fail_all(TransportClosedError("O app-server do Codex foi fechado"))
-            assert _threads_que_seguram_a_saida(antes) == []
+            with pool_do_backend(backend) as backend:
+                inicio = time.monotonic()
+                with ctrl_c_depois(no_stream, 0.3), pytest.raises(KeyboardInterrupt):
+                    backend.invoke("texto")
+                assert time.monotonic() - inicio < 1
+                assert interrompido.wait(5)
+                if fim == "fechamento":
+                    roteador.fail_all(TransportClosedError("O app-server do Codex foi fechado"))
+            assert espera_os_threads_novos(antes, 5) == []
         finally:
             liberacao.cancel()
 
@@ -3254,20 +3257,24 @@ class TestCtrlCNaLinhaSequencial:
             no_pedido.set()
             return fila.get()
 
+        def responde():
+            # A fila tem uma vaga só, e a resposta chega uma vez.
+            with contextlib.suppress(queue.Full):
+                fila.put_nowait(thread)
+
         client.thread_start.side_effect = thread_start
-        liberacao = threading.Timer(5, fila.put, args=(thread,))
+        liberacao = threading.Timer(30, responde)
         liberacao.daemon = True
         liberacao.start()
         antes = set(threading.enumerate())
         try:
-            inicio = time.monotonic()
-            with ctrl_c_depois(no_pedido, 0.3), pytest.raises(KeyboardInterrupt):
-                backend.invoke("texto")
-            assert time.monotonic() - inicio < 1
-            # O prazo do `put` só existe para que uma regressão falhe o teste em
-            # vez de prender a suíte: a fila tem uma vaga só.
-            fila.put(thread, timeout=5)
-            assert _threads_que_seguram_a_saida(antes) == []
+            with pool_do_backend(backend) as backend:
+                inicio = time.monotonic()
+                with ctrl_c_depois(no_pedido, 0.3), pytest.raises(KeyboardInterrupt):
+                    backend.invoke("texto")
+                assert time.monotonic() - inicio < 1
+                responde()
+            assert espera_os_threads_novos(antes, 5) == []
         finally:
             liberacao.cancel()
 
@@ -3281,11 +3288,6 @@ class TestCtrlCNaLinhaSequencial:
         self, codex_sdk, tmp_path, monkeypatch
     ):
         """O pedido `account/read` da abertura também espera sem prazo no SDK."""
-        sdk, _, _ = codex_sdk
-        codex_home = tmp_path / "codex-home"
-        codex_home.mkdir()
-        (codex_home / "auth.json").write_text("{}")
-        monkeypatch.setenv("CODEX_HOME", str(codex_home))
         from openai_codex._message_router import (  # noqa: PLC0415 (SDK carregado pelo fixture)
             MessageRouter,
         )
@@ -3293,6 +3295,11 @@ class TestCtrlCNaLinhaSequencial:
             TransportClosedError,
         )
 
+        sdk, _, _ = codex_sdk
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        (codex_home / "auth.json").write_text("{}")
+        monkeypatch.setenv("CODEX_HOME", str(codex_home))
         client = as_context_manager(MagicMock(spec=sdk.Codex))
         fila = MessageRouter().create_response_waiter("account")
         na_conta = threading.Event()
@@ -3312,7 +3319,7 @@ class TestCtrlCNaLinhaSequencial:
 
         client.account.side_effect = account
         client.close.side_effect = acorda
-        liberacao = threading.Timer(5, acorda)
+        liberacao = threading.Timer(30, acorda)
         liberacao.daemon = True
         liberacao.start()
         antes = set(threading.enumerate())
@@ -3327,23 +3334,28 @@ class TestCtrlCNaLinhaSequencial:
                 open_codex_backend(make_config(), SampleModel, "{texto}"),
             ):
                 pass
+            # O pool espera o thread na saída do backend, e só o fechamento do
+            # cliente o solta antes da liberação.
             assert time.monotonic() - inicio < 1
-            assert _threads_que_seguram_a_saida(antes) == []
+            assert espera_os_threads_novos(antes, 5) == []
         finally:
             liberacao.cancel()
 
         client.close.assert_called()
 
-    def test_linha_no_thread_principal_roda_em_thread_proprio(self, codex_sdk, tmp_path):
+    def test_linha_no_thread_principal_roda_no_pool_do_backend(self, codex_sdk, tmp_path):
         backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
         threads = []
         thread.turn.side_effect = lambda *_, **__: (
             threads.append(threading.current_thread()) or turn
         )
 
-        backend.invoke("texto")
+        with pool_do_backend(backend) as backend:
+            backend.invoke("texto")
+            backend.invoke("texto")
 
-        assert threads[0] is not threading.main_thread()
+        assert [t.name for t in threads] == ["dataframeit-codex_0"] * 2
+        assert threads[0] is threads[1]
 
     def test_linha_do_modo_paralelo_roda_no_proprio_worker(self, codex_sdk, tmp_path):
         backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
@@ -3351,12 +3363,40 @@ class TestCtrlCNaLinhaSequencial:
         thread.turn.side_effect = lambda *_, **__: (
             threads.append(threading.current_thread()) or turn
         )
-        worker = threading.Thread(target=backend.invoke, args=("texto",))
+
+        with pool_do_backend(backend) as backend:
+            worker = threading.Thread(target=backend.invoke, args=("texto",))
+            worker.start()
+            worker.join(5)
+
+        assert threads == [worker]
+
+    def test_tarefa_abandonada_que_termina_depois_nao_vira_resultado(self):
+        """A tentativa abandonada pelo Ctrl-C sai da fila do pool antes da chamada seguinte."""
+        pool = _WorkerPool(1, "dataframeit-codex")
+        pool.start()
+        try:
+            abandonada = pool.submit(lambda: "abandonada")
+            resultado = codex_module._interruptible(pool, lambda: "nova")
+        finally:
+            pool.close()
+
+        assert abandonada.result(timeout=0) == "abandonada"
+        assert resultado == "nova"
+
+    def test_backend_aberto_fora_do_thread_principal_nao_abre_pool(self):
+        pools = []
+
+        def abre():
+            with codex_module._main_thread_pool() as pool:
+                pools.append(pool)
+
+        worker = threading.Thread(target=abre)
 
         worker.start()
         worker.join(5)
 
-        assert threads == [worker]
+        assert pools == [None]
 
 
 class TestAbandonoDaTentativa:

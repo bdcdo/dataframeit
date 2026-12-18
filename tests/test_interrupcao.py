@@ -1,5 +1,6 @@
 """Falha que impede as linhas seguintes interrompe a execução sem gastá-las."""
 
+import _thread
 import linecache
 import re
 import threading
@@ -1357,3 +1358,38 @@ def test_pool_que_nao_fechou_sai_quando_o_thread_principal_termina(monkeypatch):
     assert primeira.result(timeout=0) is True
     assert segunda.done()
     assert chamadas == ["segunda"]
+
+
+def test_ctrl_c_na_espera_do_wait_in_slices_fecha_o_pool(monkeypatch):
+    """O Ctrl-C que cai na espera em fatias fecha o pool, e o thread dele termina.
+
+    Com o SA_RESTART do polars, o SIGINT não interrompe o `get` com prazo, e o
+    interpretador levanta o `KeyboardInterrupt` num passo depois dele. No
+    CPython 3.13 e 3.14, levantado na volta de um laço dentro do `try`, ele às
+    vezes pula o `finally` da função. O `interrupt_main` faz o mesmo que esse
+    SIGINT: marca o Ctrl-C sem interromper a espera em C. A tarefa o dispara
+    depois de começar, em momentos que variam para cair em passos diferentes
+    da espera.
+    """
+    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.005)
+    presos = 0
+    for rodada in range(30):
+        liberar = threading.Event()
+
+        def tarefa(folga: float, liberar: threading.Event = liberar) -> None:
+            time.sleep(folga)
+            _thread.interrupt_main()
+            liberar.wait(5)
+
+        antes = set(threading.enumerate())
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                core._wait_in_slices("teste-da-espera", tarefa, (rodada % 9) * 0.002)
+        finally:
+            liberar.set()
+        novos = [t for t in set(threading.enumerate()) - antes if t.name.startswith("teste")]
+        for novo in novos:
+            novo.join(1)
+        presos += any(novo.is_alive() for novo in novos)
+
+    assert presos == 0

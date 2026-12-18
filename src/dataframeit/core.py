@@ -4790,11 +4790,23 @@ def _wait_in_slices(name: str, fn: Callable[..., _T], *args: Any) -> _T:
     try:
         pool.start()
         pool.submit(fn, *args)
-        while (future := pool.wait(_WAIT_SLICE_SECONDS)) is None:
-            pass
-        return future.result()
+        return _next_done(pool).result()
     finally:
         pool.close()
+
+
+def _next_done(pool: _WorkerPool) -> Future[Any]:
+    """Espera, em fatias, a próxima tarefa terminada do pool.
+
+    O laço fica numa função sem `try`. No CPython 3.13 e 3.14, o
+    `KeyboardInterrupt` que o interpretador levanta na volta de um laço às
+    vezes pula o `except` e o `finally` da própria função: o chamador
+    sairia sem fechar o pool, e o thread dele ficaria vivo. Levantado aqui, ele
+    sobe ao chamador pela chamada, e o `finally` de lá roda.
+    """
+    while (future := pool.wait(_WAIT_SLICE_SECONDS)) is None:
+        pass
+    return future
 
 
 def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhado entre threads)

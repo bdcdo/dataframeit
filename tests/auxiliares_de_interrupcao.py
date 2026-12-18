@@ -91,7 +91,7 @@ def _dentro_de(frame: FrameType, chamador: CodeType, nome: str) -> bool:
     return filho.f_back is not None and filho.f_code.co_name == nome
 
 
-def _espera_os_threads_novos(antes: set[threading.Thread], prazo: float) -> list[str]:
+def espera_os_threads_novos(antes: set[threading.Thread], prazo: float) -> list[str]:
     """Devolve os threads não daemon abertos depois de `antes` que não saíram no prazo.
 
     Conta também o thread lançado que nunca marcou o início: `is_alive` o deixa
@@ -159,7 +159,7 @@ def _ctrl_c_no_passo(
     finally:
         if coletor_ligado:
             gc.enable()
-    presos = _espera_os_threads_novos(antes, prazo)
+    presos = espera_os_threads_novos(antes, prazo)
     assert presos == [], f"Ctrl-C no passo {passo} deixou presos os threads {presos}"
     if not liberar.is_set():
         assert excecoes == [], (passo, excecoes)

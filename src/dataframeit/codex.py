@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic.errors import PydanticUserError
 from typing_extensions import override
 
-from .core import _wait_in_slices
+from .core import _next_done, _WorkerPool
 from .errors import (
     CODEX_FILE_AUTH_LOGIN_COMMAND,
     ProviderAbortError,
@@ -822,6 +822,7 @@ class CodexBackend:
     _workspace: Path
     _turn_timeout: float | None
     _stop: _AppServerStop = field(default_factory=_AppServerStop)
+    _pool: _WorkerPool | None = None
 
     def invoke(self, text: str) -> dict[str, Any]:
         """Processa uma linha com structured output nativo do Codex."""
@@ -854,7 +855,7 @@ class CodexBackend:
         """
         deadline = _AttemptDeadline(self._client, self._turn_timeout, self._stop)
         try:
-            return _interruptible(self._invoke_once, prompt, usage_total, deadline)
+            return _interruptible(self._pool, self._invoke_once, prompt, usage_total, deadline)
         except KeyboardInterrupt:
             deadline.abandon()
             raise
@@ -926,20 +927,43 @@ class CodexBackend:
         return {"data": dump_response(validated), "usage": dict(usage_total) or None}
 
 
-def _interruptible(fn: Callable[..., _T], *args: Any) -> _T:
+def _interruptible(pool: _WorkerPool | None, fn: Callable[..., _T], *args: Any) -> _T:
     """Chama `fn(*args)`, com o Ctrl-C a tempo quando ela espera o app-server.
 
     O SDK espera sem prazo a resposta de um pedido e o próximo evento do turno.
     Com o SA_RESTART que o polars põe no SIGINT, o kernel reinicia essas esperas
     quando o Ctrl-C chega, e o thread principal só o levantaria com a resposta
-    ou o evento. Por isso, no thread principal, `fn` roda num thread próprio, e
-    o principal espera em fatias (`_wait_in_slices`). Fora dele, nos workers do
-    modo paralelo, `fn` roda no próprio thread, e o Ctrl-C chega ao principal,
-    que espera as linhas em fatias.
+    ou o evento. Por isso, no thread principal, `fn` roda no thread do `pool`
+    do backend (`_main_thread_pool`), e o principal espera em fatias
+    (`_next_done`). Em outro thread, como nos workers do modo paralelo ou na
+    chamada de `dataframeit()` fora do thread principal, `fn` roda no próprio
+    thread.
+    """
+    if pool is None or threading.current_thread() is not threading.main_thread():
+        return fn(*args)
+    future = pool.submit(fn, *args)
+    # Depois de um Ctrl-C, a tarefa abandonada ainda pode sair da fila do pool.
+    while _next_done(pool) is not future:
+        pass
+    return future.result()
+
+
+@contextmanager
+def _main_thread_pool() -> Generator[_WorkerPool | None, None, None]:
+    """Abre o thread em que as chamadas ao app-server rodam, quando o backend está no principal.
+
+    Um só thread por execução, aberto antes do cliente: o Ctrl-C que cai dentro
+    do `Thread.start` pode deixá-lo sem marcar o início, e a saída do
+    interpretador o esperaria. Na saída, o pool fecha e espera o thread, que
+    termina a tarefa abandonada por um Ctrl-C quando o fechamento do cliente
+    derruba o app-server.
     """
     if threading.current_thread() is not threading.main_thread():
-        return fn(*args)
-    return _wait_in_slices("dataframeit-codex", fn, *args)
+        yield None
+        return
+    with _WorkerPool(1, "dataframeit-codex") as pool:
+        pool.start()
+        yield pool
 
 
 def _interrupted() -> ProviderAbortError:
@@ -1256,7 +1280,9 @@ def _raise_classified_sdk_error(error: Exception) -> NoReturn:
     raise ProviderError(message) from error
 
 
-def _resolve_model(client: Codex, workspace: Path, requested: str | None) -> str:
+def _resolve_model(
+    client: Codex, workspace: Path, requested: str | None, pool: _WorkerPool | None
+) -> str:
     """Pergunta ao app-server qual modelo uma thread desta execução vai usar.
 
     `Codex.thread_start` descarta a resposta em que o app-server informa o modelo
@@ -1279,7 +1305,7 @@ def _resolve_model(client: Codex, workspace: Path, requested: str | None) -> str
         return started
 
     # O aviso sai no thread principal, onde `_user_stacklevel` acha a chamada.
-    started = _interruptible(probe)
+    started = _interruptible(pool, probe)
     if requested is None:
         warnings.warn(
             f"provider='codex' sem model: o Codex vai usar {started.model!r}",
@@ -1305,7 +1331,8 @@ def open_codex_backend(
     effort = _validate_config(config)
     turn_timeout = _turn_timeout(config)
 
-    with _isolated_runtime() as (workspace, codex_home):
+    # O pool fecha depois do cliente, cujo fechamento acorda a tarefa abandonada.
+    with _isolated_runtime() as (workspace, codex_home), _main_thread_pool() as pool:
         # HOME também aponta para o runtime: o app-server lê skills de
         # ~/.agents/skills, e as do usuário entrariam na execução.
         env = {
@@ -1326,14 +1353,14 @@ def open_codex_backend(
         # pipes de stdout e stderr abertos.
         client = _open_client(codex_config)
         try:
-            account = _interruptible(client.account)
+            account = _interruptible(pool, client.account)
             if account.requires_openai_auth and account.account is None:
                 msg = (
                     "Codex não está autenticado. Execute "
                     f"`{CODEX_FILE_AUTH_LOGIN_COMMAND}` antes de usar provider='codex'."
                 )
                 raise ProviderConfigurationError(msg)
-            _resolve_model(client, workspace, config.model)
+            _resolve_model(client, workspace, config.model, pool)
             yield CodexBackend(
                 config=config,
                 _pydantic_model=pydantic_model,
@@ -1343,6 +1370,7 @@ def open_codex_backend(
                 _client=client,
                 _workspace=workspace,
                 _turn_timeout=turn_timeout,
+                _pool=pool,
             )
         finally:
             # Fora do próprio `try`, o `close` do SDK faz E/S em dois pontos: ao
