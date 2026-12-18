@@ -175,10 +175,9 @@ def _run_coroutine(coroutine_function: Callable[..., Coroutine[Any, Any, T]], *a
 
     ``asyncio.run`` recusa rodar quando o thread atual já tem um event loop
     ativo, caso do Jupyter. Nesse caso a corrotina roda num thread próprio,
-    com loop novo, e este thread espera o resultado em fatias
-    (``_wait_in_slices``): o Ctrl-C sai na hora para o chamador, e a query já
-    em curso termina sozinha no outro thread. A query que o thread ainda não
-    tirou da fila é cancelada, e a corrotina dela nem chega a ser criada.
+    com loop novo, e este thread espera o resultado por ``_wait_in_slices``: o
+    Ctrl-C sai na hora para o chamador, e a query já em curso termina sozinha
+    no outro thread.
     """
 
     def run() -> T:

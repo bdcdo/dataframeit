@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic.errors import PydanticUserError
 from typing_extensions import override
 
-from .core import _next_done, _WorkerPool
+from .core import _wait_for, _WorkerPool
 from .errors import (
     CODEX_FILE_AUTH_LOGIN_COMMAND,
     ProviderAbortError,
@@ -845,13 +845,9 @@ class CodexBackend:
     def _attempt(self, prompt: str, usage_total: Usage) -> dict[str, Any]:
         """Faz uma tentativa e, no Ctrl-C, interrompe o turno em curso e impede o próximo.
 
-        A tentativa roda por `_interruptible`, e no thread principal o Ctrl-C
-        chega enquanto ela segue no thread dela. Só a tentativa vai para esse
-        thread, e não o `retry_with_backoff`: o registro do gasto da linha que
-        falhou (`_set_failed_usage`) é por thread, e o core o lê no thread
-        principal. A tentativa abandonada termina quando o turno interrompido
-        conclui ou quando o fechamento do backend derruba o app-server; o que
-        ela devolve ou levanta não chega a ninguém.
+        Só a tentativa vai ao thread do pool (`_interruptible`), e não o
+        `retry_with_backoff`: o registro do gasto da linha que falhou
+        (`_set_failed_usage`) é por thread, e o core o lê no thread principal.
         """
         deadline = _AttemptDeadline(self._client, self._turn_timeout, self._stop)
         try:
@@ -928,24 +924,16 @@ class CodexBackend:
 
 
 def _interruptible(pool: _WorkerPool | None, fn: Callable[..., _T], *args: Any) -> _T:
-    """Chama `fn(*args)`, com o Ctrl-C a tempo quando ela espera o app-server.
+    """Chama `fn(*args)`, com o Ctrl-C a tempo quando ela espera o app-server sem prazo.
 
-    O SDK espera sem prazo a resposta de um pedido e o próximo evento do turno.
-    Com o SA_RESTART que o polars põe no SIGINT, o kernel reinicia essas esperas
-    quando o Ctrl-C chega, e o thread principal só o levantaria com a resposta
-    ou o evento. Por isso, no thread principal, `fn` roda no thread do `pool`
-    do backend (`_main_thread_pool`), e o principal espera em fatias
-    (`_next_done`). Em outro thread, como nos workers do modo paralelo ou na
-    chamada de `dataframeit()` fora do thread principal, `fn` roda no próprio
-    thread.
+    No thread principal, `fn` roda no thread do `pool` do backend
+    (`_main_thread_pool`), e o principal a espera em fatias (`_wait_for`). Em
+    outro thread, como nos workers do modo paralelo ou com `dataframeit()`
+    chamado fora do thread principal, `fn` roda no próprio thread.
     """
     if pool is None or threading.current_thread() is not threading.main_thread():
         return fn(*args)
-    future = pool.submit(fn, *args)
-    # Depois de um Ctrl-C, a tarefa abandonada ainda pode sair da fila do pool.
-    while _next_done(pool) is not future:
-        pass
-    return future.result()
+    return _wait_for(pool, pool.submit(fn, *args))
 
 
 @contextmanager
@@ -968,6 +956,11 @@ def _main_thread_pool() -> Generator[_WorkerPool | None, None, None]:
 
 def _interrupted() -> ProviderAbortError:
     return ProviderAbortError("A tentativa foi abandonada pelo Ctrl-C")
+
+
+def _interrupt_in_background(turn: TurnHandle) -> None:
+    """Pede a interrupção do turno numa thread daemon (`_interrupt_quietly`)."""
+    threading.Thread(target=_interrupt_quietly, args=(turn,), daemon=True).start()
 
 
 def _interrupt_quietly(turn: TurnHandle) -> None:
@@ -1067,7 +1060,7 @@ class _AttemptDeadline:
             self._abandoned = True
             turn = self._turn
         if turn is not None:
-            threading.Thread(target=_interrupt_quietly, args=(turn,), daemon=True).start()
+            _interrupt_in_background(turn)
 
     def expire(self) -> None:
         with self._lock:
@@ -1149,7 +1142,7 @@ def _collect_turn(
         for event in stream:
             payload = event.payload
             if isinstance(payload, ModelReroutedNotification) and payload.turn_id == turn.id:
-                threading.Thread(target=_interrupt_quietly, args=(turn,), daemon=True).start()
+                _interrupt_in_background(turn)
                 msg = (
                     f"O Codex trocou o modelo do turno de {payload.from_model!r} para "
                     f"{payload.to_model!r} (motivo: {payload.reason.root})"

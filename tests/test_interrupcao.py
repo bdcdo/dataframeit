@@ -17,6 +17,7 @@ from auxiliares_de_interrupcao import (
     ctrl_c_depois,
     ctrl_c_em_cada_passo_da_espera,
     ctrl_c_em_cada_passo_do_despacho,
+    espera_os_threads_novos,
     requer_pthread_kill,
 )
 from pydantic import BaseModel
@@ -1387,9 +1388,6 @@ def test_ctrl_c_na_espera_do_wait_in_slices_fecha_o_pool(monkeypatch):
                 core._wait_in_slices("teste-da-espera", tarefa, (rodada % 9) * 0.002)
         finally:
             liberar.set()
-        novos = [t for t in set(threading.enumerate()) - antes if t.name.startswith("teste")]
-        for novo in novos:
-            novo.join(1)
-        presos += any(novo.is_alive() for novo in novos)
+        presos += bool(espera_os_threads_novos(antes, 1))
 
     assert presos == 0

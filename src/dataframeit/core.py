@@ -4773,41 +4773,38 @@ class _WorkerPool:
 
 
 def _wait_in_slices(name: str, fn: Callable[..., _T], *args: Any) -> _T:
-    """Roda `fn(*args)` num thread próprio, chamado `name`, e espera o resultado em fatias.
-
-    É para a chamada que espera sem prazo dentro de uma biblioteca, como o
-    `get` de uma fila ou o `wait` de uma `Condition`. Com o SA_RESTART que o
-    polars põe no SIGINT, o kernel reinicia essa espera quando o Ctrl-C chega,
-    e o interpretador só levanta o `KeyboardInterrupt` quando ela termina. A
-    espera em fatias de `_WAIT_SLICE_SECONDS` volta ao interpretador a cada
-    fatia, e o Ctrl-C pendente sai na hora.
+    """Roda `fn(*args)` num thread próprio, chamado `name`, e espera o resultado (`_wait_for`).
 
     O pool fecha sem esperar o thread: o `KeyboardInterrupt` sai para o
-    chamador, e a chamada em curso segue no outro thread até terminar; quem
-    chama decide como a encerrar. A chamada que o thread ainda não tirou da
-    fila é cancelada e não começa.
+    chamador, e a chamada em curso segue no outro thread até terminar.
     """
     pool = _WorkerPool(1, name)
     try:
         pool.start()
-        pool.submit(fn, *args)
-        return _next_done(pool).result()
+        return _wait_for(pool, pool.submit(fn, *args))
     finally:
         pool.close()
 
 
-def _next_done(pool: _WorkerPool) -> Future[Any]:
-    """Espera, em fatias, a próxima tarefa terminada do pool.
+def _wait_for(pool: _WorkerPool, future: Future[_T]) -> _T:
+    """Espera `future` sair do pool em fatias de `_WAIT_SLICE_SECONDS` e devolve o resultado.
+
+    É para a tarefa que espera sem prazo dentro de uma biblioteca, como o `get`
+    de uma fila ou o `wait` de uma `Condition`. Com o SA_RESTART que o polars
+    põe no SIGINT, o kernel reinicia essa espera quando o Ctrl-C chega, e o
+    thread que a faz só levantaria o `KeyboardInterrupt` quando ela terminasse.
+    Esperada em fatias noutro thread, o Ctrl-C pendente sai a cada fatia.
+    Outras tarefas que saem do pool antes, como a abandonada por um Ctrl-C
+    anterior, são descartadas.
 
     O laço fica numa função sem `try`. No CPython 3.13 e 3.14, o
     `KeyboardInterrupt` que o interpretador levanta na volta de um laço às
-    vezes pula o `except` e o `finally` da própria função: o chamador
-    sairia sem fechar o pool, e o thread dele ficaria vivo. Levantado aqui, ele
+    vezes pula o `except` e o `finally` da própria função. Levantado aqui, ele
     sobe ao chamador pela chamada, e o `finally` de lá roda.
     """
-    while (future := pool.wait(_WAIT_SLICE_SECONDS)) is None:
+    while pool.wait(_WAIT_SLICE_SECONDS) is not future:
         pass
-    return future
+    return future.result()
 
 
 def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhado entre threads)

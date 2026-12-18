@@ -378,7 +378,7 @@ class TestEventLoopAtivo:
             monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
             asyncio.run(main())
 
-        ctrl_c_em_cada_passo_da_espera(executa, core._next_done.__code__)
+        ctrl_c_em_cada_passo_da_espera(executa, core._wait_for.__code__)
 
 
 class TestUsageReal:
