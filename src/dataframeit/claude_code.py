@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
 
-from .core import _WAIT_SLICE_SECONDS, _WorkerPool
+from .core import _wait_in_slices
 from .errors import (
     _OVERLOADED_STATUSES,
     ProviderError,
@@ -175,18 +175,9 @@ def _run_coroutine(coroutine_function: Callable[..., Coroutine[Any, Any, T]], *a
 
     ``asyncio.run`` recusa rodar quando o thread atual já tem um event loop
     ativo, caso do Jupyter. Nesse caso a corrotina roda num thread próprio,
-    com loop novo, e este thread espera o resultado.
-
-    O pool fecha sem esperar o thread: um Ctrl-C que chega durante a espera
-    sai na hora para o chamador, e a query já em curso termina sozinha no
-    outro thread. O ``with`` do pool esperaria a query acabar antes de deixar
-    a interrupção sair. A query que o thread ainda não tirou da fila é
-    cancelada, e a corrotina dela nem chega a ser criada.
-
-    A espera vai em fatias de ``_WAIT_SLICE_SECONDS``, como o laço paralelo
-    do ``core``: a cada fatia o interpretador levanta o Ctrl-C pendente que
-    não interrompeu a espera (o SIGINT que chega pouco antes dela, ou o
-    reiniciado pelo SA_RESTART do polars).
+    com loop novo, e este thread espera o resultado por ``_wait_in_slices``: o
+    Ctrl-C sai na hora para o chamador, e a query já em curso termina sozinha
+    no outro thread.
     """
 
     def run() -> T:
@@ -196,18 +187,7 @@ def _run_coroutine(coroutine_function: Callable[..., Coroutine[Any, Any, T]], *a
         asyncio.get_running_loop()
     except RuntimeError:
         return run()
-
-    pool = _WorkerPool(1, "dataframeit-claude-code")
-    try:
-        pool.start()
-        pool.submit(run)
-        while (future := pool.wait(_WAIT_SLICE_SECONDS)) is None:
-            pass
-        return future.result()
-    finally:
-        # Sem o join, a interrupção sai sem esperar o thread, e a query já em
-        # curso segue nele até o fim, por conta própria.
-        pool.close()
+    return _wait_in_slices("dataframeit-claude-code", run)
 
 
 def _usage_from_sdk(usage: dict[str, Any] | None) -> Usage | None:

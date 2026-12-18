@@ -16,12 +16,13 @@ import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from pydantic import BaseModel, ValidationError
 from pydantic.errors import PydanticUserError
 from typing_extensions import override
 
+from .core import _wait_for, _WorkerPool
 from .errors import (
     CODEX_FILE_AUTH_LOGIN_COMMAND,
     ProviderAbortError,
@@ -47,8 +48,10 @@ if TYPE_CHECKING:
 
     from openai_codex import Codex, CodexConfig, TurnHandle
     from openai_codex.client import CodexClient
-    from openai_codex.generated.v2_all import ThreadItem, Turn, TurnError
+    from openai_codex.generated.v2_all import ThreadItem, ThreadStartResponse, Turn, TurnError
     from openai_codex.types import ReasoningEffort, ThreadTokenUsage
+
+_T = TypeVar("_T")
 
 # Status HTTP de credencial recusada e de rate limit.
 _HTTP_UNAUTHORIZED = 401
@@ -819,6 +822,7 @@ class CodexBackend:
     _workspace: Path
     _turn_timeout: float | None
     _stop: _AppServerStop = field(default_factory=_AppServerStop)
+    _pool: _WorkerPool | None = None
 
     def invoke(self, text: str) -> dict[str, Any]:
         """Processa uma linha com structured output nativo do Codex."""
@@ -831,14 +835,30 @@ class CodexBackend:
             _set_failed_usage(error, usage_total, attempts=attempts)
 
         return retry_with_backoff(
-            lambda: self._invoke_once(prompt, usage_total),
+            lambda: self._attempt(prompt, usage_total),
             self.config.max_retries,
             self.config.base_delay,
             self.config.max_delay,
             on_failure=_on_failure,
         )
 
-    def _invoke_once(self, prompt: str, usage_total: Usage) -> dict[str, Any]:
+    def _attempt(self, prompt: str, usage_total: Usage) -> dict[str, Any]:
+        """Faz uma tentativa e, no Ctrl-C, interrompe o turno em curso e impede o próximo.
+
+        Só a tentativa vai ao thread do pool (`_interruptible`), e não o
+        `retry_with_backoff`: o registro do gasto da linha que falhou
+        (`_set_failed_usage`) é por thread, e o core o lê no thread principal.
+        """
+        deadline = _AttemptDeadline(self._client, self._turn_timeout, self._stop)
+        try:
+            return _interruptible(self._pool, self._invoke_once, prompt, usage_total, deadline)
+        except KeyboardInterrupt:
+            deadline.abandon()
+            raise
+
+    def _invoke_once(
+        self, prompt: str, usage_total: Usage, deadline: _AttemptDeadline
+    ) -> dict[str, Any]:
         from openai_codex import ApprovalMode, Sandbox  # noqa: PLC0415 (extra codex opcional)
 
         # Função privada do SDK, fixado em versão exata no extra `codex`: é a
@@ -848,7 +868,7 @@ class CodexBackend:
         )
         from openai_codex.types import TurnStatus  # noqa: PLC0415 (extra codex opcional)
 
-        with _attempt_deadline(self._client, self._turn_timeout, self._stop) as deadline:
+        with _attempt_deadline(deadline):
             try:
                 thread = self._client.thread_start(
                     approval_mode=ApprovalMode.deny_all,
@@ -858,8 +878,8 @@ class CodexBackend:
                     model=self.config.model,
                     sandbox=Sandbox.read_only,
                 )
-                deadline.waiting_for("turn/start")
                 try:
+                    deadline.waiting_for("turn/start")
                     turn = thread.turn(
                         prompt,
                         effort=self._effort,
@@ -901,6 +921,46 @@ class CodexBackend:
             raise ProviderOutputError(msg) from err
 
         return {"data": dump_response(validated), "usage": dict(usage_total) or None}
+
+
+def _interruptible(pool: _WorkerPool | None, fn: Callable[..., _T], *args: Any) -> _T:
+    """Chama `fn(*args)`, com o Ctrl-C a tempo quando ela espera o app-server sem prazo.
+
+    No thread principal, `fn` roda no thread do `pool` do backend
+    (`_main_thread_pool`), e o principal a espera em fatias (`_wait_for`). Em
+    outro thread, como nos workers do modo paralelo ou com `dataframeit()`
+    chamado fora do thread principal, `fn` roda no próprio thread.
+    """
+    if pool is None or threading.current_thread() is not threading.main_thread():
+        return fn(*args)
+    return _wait_for(pool, pool.submit(fn, *args))
+
+
+@contextmanager
+def _main_thread_pool() -> Generator[_WorkerPool | None, None, None]:
+    """Abre o thread em que as chamadas ao app-server rodam, quando o backend está no principal.
+
+    Um só thread por execução, aberto antes do cliente: o Ctrl-C que cai dentro
+    do `Thread.start` pode deixá-lo sem marcar o início, e a saída do
+    interpretador o esperaria. Na saída, o pool fecha e espera o thread, que
+    termina a tarefa abandonada por um Ctrl-C quando o fechamento do cliente
+    derruba o app-server.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield None
+        return
+    with _WorkerPool(1, "dataframeit-codex") as pool:
+        pool.start()
+        yield pool
+
+
+def _interrupted() -> ProviderAbortError:
+    return ProviderAbortError("A tentativa foi abandonada pelo Ctrl-C")
+
+
+def _interrupt_in_background(turn: TurnHandle) -> None:
+    """Pede a interrupção do turno numa thread daemon (`_interrupt_quietly`)."""
+    threading.Thread(target=_interrupt_quietly, args=(turn,), daemon=True).start()
 
 
 def _interrupt_quietly(turn: TurnHandle) -> None:
@@ -954,6 +1014,11 @@ class _AttemptDeadline:
     `next()` do stream com `TransportClosedError` na thread da linha, e o
     app-server continua de pé. A assinatura é atributo privado do SDK, fixado em
     versão exata no extra `codex`. O `interrupt` vem depois, na thread do relógio.
+
+    O Ctrl-C que o thread principal recebe durante a tentativa a abandona
+    (`abandon`): o turno em curso recebe o `interrupt`, o turno ainda não aberto
+    não abre, e o relógio não derruba mais o app-server, que fica de pé até o
+    fechamento do backend.
     """
 
     def __init__(self, client: Codex, timeout: float | None, stop: _AppServerStop) -> None:
@@ -963,26 +1028,44 @@ class _AttemptDeadline:
         self._stop = stop
         self._pending_request = "thread/start"
         self._turn: TurnHandle | None = None
+        self._abandoned = False
         # A troca de fase e o estouro passam pela mesma trava: o estouro que vê
         # o turno passado ao stream nunca derruba o app-server das outras
         # linhas, e o turno aberto depois do estouro não chega ao stream.
         self._lock = threading.Lock()
 
     def waiting_for(self, request: str) -> None:
-        """Registra o pedido que a tentativa espera, para a mensagem do estouro."""
+        """Registra o pedido que a tentativa espera, ou aborta se ela foi abandonada."""
         with self._lock:
+            if self._abandoned:
+                raise _interrupted()
             self._pending_request = request
 
     def watch_turn(self, turn: TurnHandle) -> None:
-        """Passa o prazo para o stream do turno, ou aborta se ele já estourou."""
+        """Passa o prazo para o stream do turno, ou aborta se ele estourou ou foi abandonado."""
         with self._lock:
-            if not self.expired.is_set():
+            abandoned = self._abandoned
+            if not abandoned and not self.expired.is_set():
                 self._turn = turn
                 return
+        if abandoned:
+            # O turno aberto depois do Ctrl-C seria cobrado até o fim.
+            _interrupt_quietly(turn)
+            raise _interrupted()
         raise self._stop.error()
+
+    def abandon(self) -> None:
+        """Interrompe o turno em curso numa thread à parte e impede o próximo passo."""
+        with self._lock:
+            self._abandoned = True
+            turn = self._turn
+        if turn is not None:
+            _interrupt_in_background(turn)
 
     def expire(self) -> None:
         with self._lock:
+            if self._abandoned:
+                return
             self.expired.set()
             turn = self._turn
             request = self._pending_request
@@ -998,19 +1081,16 @@ class _AttemptDeadline:
 
 
 @contextmanager
-def _attempt_deadline(
-    client: Codex, timeout: float | None, stop: _AppServerStop
-) -> Generator[_AttemptDeadline, None, None]:
+def _attempt_deadline(deadline: _AttemptDeadline) -> Generator[None, None, None]:
     """Arma o relógio da tentativa e o desarma na saída, com ou sem erro."""
-    deadline = _AttemptDeadline(client, timeout, stop)
-    if timeout is None:
-        yield deadline
+    if deadline.timeout is None:
+        yield
         return
-    timer = threading.Timer(timeout, deadline.expire)
+    timer = threading.Timer(deadline.timeout, deadline.expire)
     timer.daemon = True
     timer.start()
     try:
-        yield deadline
+        yield
     finally:
         timer.cancel()
 
@@ -1062,7 +1142,7 @@ def _collect_turn(
         for event in stream:
             payload = event.payload
             if isinstance(payload, ModelReroutedNotification) and payload.turn_id == turn.id:
-                threading.Thread(target=_interrupt_quietly, args=(turn,), daemon=True).start()
+                _interrupt_in_background(turn)
                 msg = (
                     f"O Codex trocou o modelo do turno de {payload.from_model!r} para "
                     f"{payload.to_model!r} (motivo: {payload.reason.root})"
@@ -1193,7 +1273,9 @@ def _raise_classified_sdk_error(error: Exception) -> NoReturn:
     raise ProviderError(message) from error
 
 
-def _resolve_model(client: Codex, workspace: Path, requested: str | None) -> str:
+def _resolve_model(
+    client: Codex, workspace: Path, requested: str | None, pool: _WorkerPool | None
+) -> str:
     """Pergunta ao app-server qual modelo uma thread desta execução vai usar.
 
     `Codex.thread_start` descarta a resposta em que o app-server informa o modelo
@@ -1208,10 +1290,15 @@ def _resolve_model(client: Codex, workspace: Path, requested: str | None) -> str
         ThreadStartParams,
     )
 
-    started = client._client.thread_start(  # noqa: SLF001 (ver a docstring)
-        ThreadStartParams(cwd=os.fspath(workspace), ephemeral=True, model=requested)
-    )
-    _unsubscribe_quietly(client, started.thread.id)
+    def probe() -> ThreadStartResponse:
+        started = client._client.thread_start(  # noqa: SLF001 (ver a docstring)
+            ThreadStartParams(cwd=os.fspath(workspace), ephemeral=True, model=requested)
+        )
+        _unsubscribe_quietly(client, started.thread.id)
+        return started
+
+    # O aviso sai no thread principal, onde `_user_stacklevel` acha a chamada.
+    started = _interruptible(pool, probe)
     if requested is None:
         warnings.warn(
             f"provider='codex' sem model: o Codex vai usar {started.model!r}",
@@ -1237,7 +1324,8 @@ def open_codex_backend(
     effort = _validate_config(config)
     turn_timeout = _turn_timeout(config)
 
-    with _isolated_runtime() as (workspace, codex_home):
+    # O pool fecha depois do cliente, cujo fechamento acorda a tarefa abandonada.
+    with _isolated_runtime() as (workspace, codex_home), _main_thread_pool() as pool:
         # HOME também aponta para o runtime: o app-server lê skills de
         # ~/.agents/skills, e as do usuário entrariam na execução.
         env = {
@@ -1258,14 +1346,14 @@ def open_codex_backend(
         # pipes de stdout e stderr abertos.
         client = _open_client(codex_config)
         try:
-            account = client.account()
+            account = _interruptible(pool, client.account)
             if account.requires_openai_auth and account.account is None:
                 msg = (
                     "Codex não está autenticado. Execute "
                     f"`{CODEX_FILE_AUTH_LOGIN_COMMAND}` antes de usar provider='codex'."
                 )
                 raise ProviderConfigurationError(msg)
-            _resolve_model(client, workspace, config.model)
+            _resolve_model(client, workspace, config.model, pool)
             yield CodexBackend(
                 config=config,
                 _pydantic_model=pydantic_model,
@@ -1275,6 +1363,7 @@ def open_codex_backend(
                 _client=client,
                 _workspace=workspace,
                 _turn_timeout=turn_timeout,
+                _pool=pool,
             )
         finally:
             # Fora do próprio `try`, o `close` do SDK faz E/S em dois pontos: ao

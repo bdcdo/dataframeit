@@ -34,6 +34,7 @@ from typing import (
     NotRequired,
     Self,
     TypedDict,
+    TypeVar,
     Union,
     cast,
     get_args,
@@ -233,6 +234,8 @@ _MAX_RESULTS_LIMIT = 20
 # Prazo de cada espera do laço paralelo pelas linhas em andamento; ver o wait
 # de _process_rows_parallel.
 _WAIT_SLICE_SECONDS = 0.1
+
+_T = TypeVar("_T")
 
 # Segundos que o aviso de rate limit supõe para cada execução do agente com
 # busca; a linha leva uma execução por campo no modo por campo, mais o
@@ -4767,6 +4770,41 @@ class _WorkerPool:
         """Na saída, com ou sem exceção, fecha o pool e espera as threads dele."""
         self.close()
         self.join()
+
+
+def _wait_in_slices(name: str, fn: Callable[..., _T], *args: Any) -> _T:
+    """Roda `fn(*args)` num thread próprio, chamado `name`, e espera o resultado (`_wait_for`).
+
+    O pool fecha sem esperar o thread: o `KeyboardInterrupt` sai para o
+    chamador, e a chamada em curso segue no outro thread até terminar.
+    """
+    pool = _WorkerPool(1, name)
+    try:
+        pool.start()
+        return _wait_for(pool, pool.submit(fn, *args))
+    finally:
+        pool.close()
+
+
+def _wait_for(pool: _WorkerPool, future: Future[_T]) -> _T:
+    """Espera `future` sair do pool em fatias de `_WAIT_SLICE_SECONDS` e devolve o resultado.
+
+    É para a tarefa que espera sem prazo dentro de uma biblioteca, como o `get`
+    de uma fila ou o `wait` de uma `Condition`. Com o SA_RESTART que o polars
+    põe no SIGINT, o kernel reinicia essa espera quando o Ctrl-C chega, e o
+    thread que a faz só levantaria o `KeyboardInterrupt` quando ela terminasse.
+    Esperada em fatias noutro thread, o Ctrl-C pendente sai a cada fatia.
+    Outras tarefas que saem do pool antes, como a abandonada por um Ctrl-C
+    anterior, são descartadas.
+
+    O laço fica numa função sem `try`. No CPython 3.13 e 3.14, o
+    `KeyboardInterrupt` que o interpretador levanta na volta de um laço às
+    vezes pula o `except` e o `finally` da própria função. Levantado aqui, ele
+    sobe ao chamador pela chamada, e o `finally` de lá roda.
+    """
+    while pool.wait(_WAIT_SLICE_SECONDS) is not future:
+        pass
+    return future.result()
 
 
 def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhado entre threads)

@@ -19,7 +19,7 @@ import pytest
 from auxiliares_de_interrupcao import ctrl_c_em_cada_passo_da_espera
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from dataframeit import claude_code, dataframeit
+from dataframeit import core, dataframeit
 from dataframeit.claude_code import _build_json_system_prompt, call_claude_code
 from dataframeit.core import _empty_token_stats, _format_token_stats, _WorkerPool
 from dataframeit.errors import (
@@ -314,7 +314,7 @@ class TestEventLoopAtivo:
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
         monkeypatch.setattr(_WorkerPool, "wait", espera_observada)
-        monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
+        monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.01)
 
         resultado = asyncio.run(main())
 
@@ -345,7 +345,7 @@ class TestEventLoopAtivo:
             return _chamar()
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
-        monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.01)
+        monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.01)
         anterior = signal.signal(signal.SIGINT, ctrl_c)
         try:
             with pytest.raises(KeyboardInterrupt):
@@ -364,7 +364,7 @@ class TestEventLoopAtivo:
         Um passo que tomasse um lock que o thread da query usa ao gravar o
         resultado e não o soltasse deixaria esse thread preso para sempre.
         """
-        monkeypatch.setattr(claude_code, "_WAIT_SLICE_SECONDS", 0.001)
+        monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.001)
 
         def executa(liberar):
             async def query_lenta(prompt, options):
@@ -378,7 +378,7 @@ class TestEventLoopAtivo:
             monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
             asyncio.run(main())
 
-        ctrl_c_em_cada_passo_da_espera(executa, claude_code._run_coroutine.__code__)
+        ctrl_c_em_cada_passo_da_espera(executa, core._wait_for.__code__)
 
 
 class TestUsageReal:
