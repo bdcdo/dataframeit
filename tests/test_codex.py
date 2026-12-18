@@ -8,6 +8,7 @@ import errno
 import json
 import linecache
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -3299,25 +3300,53 @@ class TestCtrlCNaLinhaSequencial:
         codex_home.mkdir()
         (codex_home / "auth.json").write_text("{}")
         monkeypatch.setenv("CODEX_HOME", str(codex_home))
+        from openai_codex._message_router import (  # noqa: PLC0415 (SDK carregado pelo fixture)
+            MessageRouter,
+        )
+        from openai_codex.errors import (  # noqa: PLC0415 (SDK carregado pelo fixture)
+            TransportClosedError,
+        )
+
         client = as_context_manager(MagicMock(spec=sdk.Codex))
-        espera = unanswered_request(client)
+        fila = MessageRouter().create_response_waiter("account")
         na_conta = threading.Event()
-        client.account.side_effect = lambda: na_conta.set() or espera()
+
+        def account():
+            # A espera do SDK, sem prazo, como em `CodexClient._request_raw`.
+            na_conta.set()
+            item = fila.get()
+            if isinstance(item, BaseException):
+                raise item
+            return item
+
+        def acorda():
+            # O que o `fail_all` do fechamento faz; a fila tem uma vaga só.
+            with contextlib.suppress(queue.Full):
+                fila.put_nowait(TransportClosedError("O app-server do Codex foi fechado"))
+
+        client.account.side_effect = account
+        client.close.side_effect = acorda
+        liberacao = threading.Timer(5, acorda)
+        liberacao.daemon = True
+        liberacao.start()
         antes = set(threading.enumerate())
 
         inicio = time.monotonic()
-        with (
-            _sem_catalogo(),
-            patch.object(codex_module, "_open_client", return_value=client),
-            ctrl_c_depois(na_conta, 0.3),
-            pytest.raises(KeyboardInterrupt),
-            open_codex_backend(make_config(), SampleModel, "{texto}"),
-        ):
-            pass
+        try:
+            with (
+                _sem_catalogo(),
+                patch.object(codex_module, "_open_client", return_value=client),
+                ctrl_c_depois(na_conta, 0.3),
+                pytest.raises(KeyboardInterrupt),
+                open_codex_backend(make_config(), SampleModel, "{texto}"),
+            ):
+                pass
+            assert time.monotonic() - inicio < 1
+            assert _threads_que_seguram_a_saida(antes) == []
+        finally:
+            liberacao.cancel()
 
-        assert time.monotonic() - inicio < 1
         client.close.assert_called()
-        assert _threads_que_seguram_a_saida(antes) == []
 
     def test_linha_no_thread_principal_roda_em_thread_proprio(self, codex_sdk, tmp_path):
         backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
