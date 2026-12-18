@@ -3240,7 +3240,7 @@ class TestCtrlCNaLinhaSequencial:
             inicio = time.monotonic()
             with ctrl_c_depois(no_stream, 0.3), pytest.raises(KeyboardInterrupt):
                 backend.invoke("texto")
-            decorrido = time.monotonic() - inicio
+            assert time.monotonic() - inicio < 1
             assert interrompido.wait(5)
             if fim == "fechamento":
                 roteador.fail_all(TransportClosedError("O app-server do Codex foi fechado"))
@@ -3248,7 +3248,6 @@ class TestCtrlCNaLinhaSequencial:
         finally:
             liberacao.cancel()
 
-        assert decorrido < 1
         protocol_client.turn_interrupt.assert_called_once_with("thread-1", "turn-1")
 
     @requer_pthread_kill
@@ -3277,13 +3276,14 @@ class TestCtrlCNaLinhaSequencial:
             inicio = time.monotonic()
             with ctrl_c_depois(no_pedido, 0.3), pytest.raises(KeyboardInterrupt):
                 backend.invoke("texto")
-            decorrido = time.monotonic() - inicio
-            fila.put(thread)
+            assert time.monotonic() - inicio < 1
+            # O prazo do `put` só existe para que uma regressão falhe o teste em
+            # vez de prender a suíte: a fila tem uma vaga só.
+            fila.put(thread, timeout=5)
             assert _threads_que_seguram_a_saida(antes) == []
         finally:
             liberacao.cancel()
 
-        assert decorrido < 1
         thread.turn.assert_not_called()
         aguardar_descargas()
         assert threads_descarregadas(client) == ["thread-1"]
