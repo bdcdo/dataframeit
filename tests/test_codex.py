@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from datetime import time as time_type
@@ -3163,11 +3164,16 @@ def test_resposta_devolve_o_campo_pelo_nome_com_serialize_by_alias(codex_sdk, tm
 
 
 def _threads_que_seguram_a_saida(antes: set[threading.Thread]) -> list[str]:
-    """Nomes dos threads não daemon abertos depois de `antes` que seguem vivos após 5 s."""
+    """Pilha de cada thread não daemon aberto depois de `antes` que segue vivo após 5 s."""
     novos = [t for t in set(threading.enumerate()) - antes if not t.daemon and t.is_alive()]
     for novo in novos:
         novo.join(5)
-    return sorted(t.name for t in novos if t.is_alive())
+    pilhas = sys._current_frames()
+    return sorted(
+        f"{t.name}:\n{''.join(traceback.format_stack(pilhas[t.ident]))}"
+        for t in novos
+        if t.is_alive() and t.ident in pilhas
+    )
 
 
 class TestCtrlCNaLinhaSequencial:
