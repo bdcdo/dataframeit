@@ -361,7 +361,7 @@ def _dropped_by_model_serializer(
             dumped = probe.model_dump(by_alias=False).keys()
     except Exception:  # noqa: BLE001 (o serializador e o model_post_init são do usuário e podem cair com o None)
         return frozenset()
-    return frozenset(model.model_fields) - dumped - excluded_fields
+    return frozenset(model.model_fields).difference(dumped, excluded_fields)
 
 
 class _DefaultFactoryError(Exception):
@@ -644,11 +644,11 @@ def _alias_value(alias: object, localns: Mapping[str, object] | None = None) -> 
     achado: o erro diz qual é, porque o submodelo atrás dele ficaria fora da
     configuração por campo sem aviso.
     """
-    own = {param.__name__: param for param in alias.__type_params__}  # ty: ignore[unresolved-attribute]
-    name = alias.__name__  # ty: ignore[unresolved-attribute]
+    own = {param.__name__: param for param in alias.__type_params__}  # ty: ignore[missing-attribute]
+    name = alias.__name__  # ty: ignore[missing-attribute]
     try:
         return _evaluated(
-            alias.__value__,  # ty: ignore[unresolved-attribute]
+            alias.__value__,  # ty: ignore[missing-attribute]
             alias,
             {**(localns or {}), **own, name: alias},
         )
@@ -684,7 +684,7 @@ def _evaluated(value: object, named: object, localns: Mapping[str, object] | Non
     nome em texto é procurado em `localns` e no módulo em que `named` foi
     declarado. Levanta o NameError do nome que não é achado.
     """
-    name = named.__name__  # ty: ignore[unresolved-attribute]
+    name = named.__name__  # ty: ignore[missing-attribute]
     # O TypeVar criado fora de um módulo, como no `exec`, tem None no lugar do nome.
     module = sys.modules.get(named.__module__)
     return typing.get_type_hints(
@@ -794,7 +794,7 @@ def _typevar_validated_as(typevar: typing.TypeVar) -> object:
     # O has_default só existe no TypeVar do typing_extensions e do Python 3.13+. O
     # teste de mutação troca o False do lambda por None, que também é falso.
     if getattr(typevar, "has_default", lambda: False)():  # pragma: no mutate
-        default = typevar.__default__  # ty: ignore[unresolved-attribute]
+        default = typevar.__default__  # ty: ignore[missing-attribute]
         return type(None) if default is None else default
     if typevar.__constraints__:
         return typing.Union[typevar.__constraints__]  # noqa: UP007 (união montada em tempo de execução)
@@ -818,7 +818,7 @@ def _alias_applied(
     value = _alias_value(alias, localns)
     # O teste de mutação troca o strict=False por None ou pelo default, que também
     # são falsos, e o () do getattr por None, que o `not` trata igual.
-    by_param = dict(zip(alias.__type_params__, args, strict=False))  # ty: ignore[unresolved-attribute]  # pragma: no mutate
+    by_param = dict(zip(alias.__type_params__, args, strict=False))  # ty: ignore[missing-attribute]  # pragma: no mutate
     if isinstance(value, typing.TypeVar):
         return by_param.get(value, value)
     parameters = getattr(value, "__parameters__", ())  # pragma: no mutate

@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from auxiliares_de_caixa import resposta_http
 from langchain.agents.structured_output import StructuredOutputValidationError
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
@@ -351,9 +352,8 @@ def test_retry_after_prevalece_sobre_o_retry_info(
 def test_retry_info_no_corpo_do_erro_do_sdk_da_anthropic(primeira_espera, corpo_429_do_google):
     """O Claude no Vertex AI: o SDK da Anthropic guarda o corpo JSON do erro em ``body``."""
     anthropic = pytest.importorskip("anthropic")
-    resposta = httpx.Response(429, request=httpx.Request("POST", "https://vertex.local"))
     erro = anthropic.RateLimitError(
-        "429", response=resposta, body=corpo_429_do_google(retry_info="6s")
+        "429", response=resposta_http(anthropic, 429), body=corpo_429_do_google(retry_info="6s")
     )
 
     assert primeira_espera(erro) == 6.0
@@ -370,7 +370,7 @@ def test_retry_after_da_causa_prevalece_sobre_o_retry_info_do_embrulho(
 
 def test_detalhe_que_nao_e_dict_e_ignorado(primeira_espera, corpo_429_do_google):
     erro = ProviderTransientError("429")
-    erro.details = corpo_429_do_google("texto", retry_info="4s")  # ty: ignore[unresolved-attribute]
+    erro.details = corpo_429_do_google("texto", retry_info="4s")  # ty: ignore[missing-attribute]
 
     assert primeira_espera(erro) == 4.0
 

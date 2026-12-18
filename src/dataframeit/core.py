@@ -3021,7 +3021,8 @@ def _builtin_value(value: object) -> object:
     try:
         if base in _DATE_VALUE_TYPES:
             return _without_address(vars(base)["__repr__"](value))
-        return base(value)
+        # O valor é instância de `base`, o que o ty não deduz do `__mro__`.
+        return cast("Callable[[object], object]", base)(value)
     except Exception:  # noqa: BLE001 (ver a docstring)
         return None
 

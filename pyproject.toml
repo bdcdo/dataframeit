@@ -141,7 +141,7 @@ dev = [
     # A 3.6.0 foi retirada do PyPI por quebrar com o pytest-cov.
     "pytest-xdist>=3.6.1",
     "ruff>=0.16,<0.18",
-    "ty==0.0.99",
+    "ty==1.4.0",
     "vulture>=2.16,<3",
     "deptry>=0.25,<0.26",
     "pre-commit>=4.6,<5",
@@ -343,7 +343,7 @@ process_isolation = "forkserver"
 # O ty acusa antes dos testes o mutante que quebra um tipo, como o None no lugar
 # do False num argumento bool, e o mutmut o conta como detectado. O ty não acha
 # o mutmut que o `uv run --with` instala, e o import do trampolim fica sem tipo.
-type_check_command = ["ty", "check", "--output-format", "gitlab", "--ignore", "unresolved-import"]
+type_check_command = ["ty", "check", "--output-format", "gitlab", "--ignore", "import-not-found"]
 also_copy = ["example/", "docs/", "README.md", "README.pt-BR.md", "README.es.md", ".github/"]
 
 [dependency-groups]

@@ -1,5 +1,6 @@
-"""Auxiliares dos testes das caixas de erro: a largura exibida e o erro HTTP falso."""
+"""Auxiliares dos testes de erro: a largura exibida, o erro HTTP falso e a resposta do SDK."""
 
+import importlib
 import unicodedata
 from types import SimpleNamespace
 
@@ -32,3 +33,14 @@ class ErroHttp(Exception):
         self.status_code = status
         if host is not None:
             self.request = SimpleNamespace(url=SimpleNamespace(host=host))
+
+
+def resposta_http(sdk, status):
+    """Resposta HTTP da biblioteca que o SDK usa: httpx2 nas versões novas, httpx nas antigas.
+
+    Os SDKs copiam a resposta e o pedido e percorrem os redirecionamentos ao
+    montar a exceção, o que um Mock não aguenta.
+    """
+    modulo = importlib.import_module(f"{sdk.__name__}._exceptions")
+    http = getattr(modulo, "httpx2", None) or modulo.httpx
+    return http.Response(status, request=http.Request("POST", "https://api.example.com/v1"))

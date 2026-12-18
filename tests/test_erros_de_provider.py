@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from auxiliares_de_caixa import assert_moldura_de_80
+from auxiliares_de_caixa import assert_moldura_de_80, resposta_http
 from langchain_core.exceptions import (
     ContextOverflowError,
     ModelAPIError,
@@ -221,13 +221,11 @@ def test_parada_deliberada_sobe_sem_nova_tentativa_e_sem_aviso(classe, recwarn):
 
 
 def _cota_esgotada_da_openai():
-    httpx = pytest.importorskip("httpx")
     openai = pytest.importorskip("openai")
-    requisicao = httpx.Request("POST", "https://api.openai.com/v1/x")
     return openai.RateLimitError(
         "Error code: 429 - {'error': {'message': 'You exceeded your current quota', "
         "'type': 'insufficient_quota', 'code': 'insufficient_quota'}}",
-        response=httpx.Response(429, request=requisicao),
+        response=resposta_http(openai, 429),
         body={"code": "insufficient_quota"},
     )
 
