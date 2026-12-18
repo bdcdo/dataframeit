@@ -1088,7 +1088,7 @@ def _collect_turn(
     finally:
         # `stream` é anotado como Iterator, mas é um gerador, e fechá-lo desfaz o
         # registro das notificações do turno no roteador do SDK.
-        stream.close()  # ty: ignore[unresolved-attribute]
+        stream.close()  # ty: ignore[missing-attribute]
         _add_usage(usage, usage_total)
 
     if completed is None:

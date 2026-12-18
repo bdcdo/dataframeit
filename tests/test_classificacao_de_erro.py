@@ -1,9 +1,9 @@
 """Testes da classificação de erros em recuperáveis e não recuperáveis."""
 
-import importlib
 from unittest.mock import Mock
 
 import pytest
+from auxiliares_de_caixa import resposta_http
 
 from dataframeit import errors
 from dataframeit.errors import (
@@ -192,23 +192,12 @@ def test_classes_do_provider_mantem_precedencia_sobre_status():
     assert is_recoverable_error(definitivo) is False
 
 
-def _resposta_http(sdk, status):
-    """Resposta HTTP da biblioteca que o SDK usa: httpx2 nas versões novas, httpx nas antigas.
-
-    Os SDKs copiam a resposta e o pedido e percorrem os redirecionamentos ao
-    montar a exceção, o que um Mock não aguenta.
-    """
-    modulo = importlib.import_module(f"{sdk.__name__}._exceptions")
-    http = getattr(modulo, "httpx2", None) or modulo.httpx
-    return http.Response(status, request=http.Request("POST", "https://api.example.com/v1"))
-
-
 def test_excecoes_reais_do_openai():
     openai = pytest.importorskip("openai")
 
-    erro_400 = openai.BadRequestError("inválido", response=_resposta_http(openai, 400), body=None)
+    erro_400 = openai.BadRequestError("inválido", response=resposta_http(openai, 400), body=None)
     erro_503 = openai.InternalServerError(
-        "indisponível", response=_resposta_http(openai, 503), body=None
+        "indisponível", response=resposta_http(openai, 503), body=None
     )
 
     assert is_recoverable_error(erro_400) is False
@@ -219,11 +208,9 @@ def test_excecoes_reais_do_anthropic():
     anthropic = pytest.importorskip("anthropic")
 
     erro_422 = anthropic.UnprocessableEntityError(
-        "inválido", response=_resposta_http(anthropic, 422), body=None
+        "inválido", response=resposta_http(anthropic, 422), body=None
     )
-    erro_429 = anthropic.RateLimitError(
-        "limite", response=_resposta_http(anthropic, 429), body=None
-    )
+    erro_429 = anthropic.RateLimitError("limite", response=resposta_http(anthropic, 429), body=None)
 
     assert is_recoverable_error(erro_422) is False
     assert is_recoverable_error(erro_429) is True

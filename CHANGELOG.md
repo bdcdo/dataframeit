@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
+- O extra `dev` fixa `ty==1.4.0`. Os `# ty: ignore` e o `type_check_command` do mutmut usam os nomes novos das regras (`missing-attribute`, `invalid-explicit-return`, `import-not-found`), e os testes montam a resposta HTTP dos erros da OpenAI e da Anthropic com a biblioteca que o SDK usa. (#454)
 - A suíte perde 68 testes duplicados ou que só reliam campos de dataclass, cada um coberto por outro teste com asserções iguais ou mais fortes, e o `tests/test_simplification.py` inteiro. (#452)
 - Os testes do runtime do Codex, de estabilidade da assinatura entre sementes e de ciclo de vida do Codex ficam mais curtos (fallback imediato do WebSocket em `HTTP/1.1 426`, parametrização dos modelos do catálogo embutido, reutilização de subprocessos por semente e `poll_interval=0.01` nos servidores locais), e o CI passa `--durations=20 --durations-min=1.0` nos jobs `unit`, `repeat`, `codex-provider` e `lowest-direct`. (#447)
 - O provider `google_vertexai` monta o `ChatGoogleGenerativeAI` com `vertexai=True`, do pacote `langchain-google-genai` (extra `google`), no lugar do `ChatVertexAI` do `langchain-google-vertexai`, depreciado. Sem `location` nem `api_key` e sem `GOOGLE_CLOUD_LOCATION` no ambiente, a região é `global`, e a autenticação continua pelas credenciais do Google Cloud mesmo com a `GOOGLE_API_KEY` no ambiente. A saída estruturada passa a ser a nativa (`json_schema`), como no `google_genai`, e o `max_retries` de `model_kwargs` ganha o alias `retries`. Com o `langchain-google-genai` anterior à 4.0 instalado, o `google_vertexai` para antes da primeira linha, com a caixa de biblioteca desatualizada. (#446)
@@ -23,6 +24,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
+- A lista dos campos que o `@model_serializer` tira do dump sai como `frozenset`, como a assinatura declara; antes saía um `set`. (#454)
 - O Ctrl-C que cai durante o despacho de uma linha no laço paralelo não deixa mais uma thread presa antes de começar, que seguraria a saída do interpretador: as threads do laço paralelo abrem de uma vez, antes da primeira linha, e não mais que uma por linha a processar. (#451)
 - O Ctrl-C que cai durante a espera do laço paralelo, ou do `claude_code` dentro de um event loop ativo, não deixa mais o worker preso ao gravar o resultado, nem a execução e a saída do interpretador esperando por ele. O worker põe a tarefa terminada numa `queue.SimpleQueue`, e o thread principal a espera com o `get` dessa fila, feito em C, no lugar do `concurrent.futures.wait`, do `add_done_callback` e do `threading.Event`, cujos passos em Python podiam sair com o lock do futuro ou do evento tomado. (#449)
 - No `claude_code` chamado de dentro de um event loop ativo, como no Jupyter, o Ctrl-C chega ao chamador em até 0,1 s com a query ainda em curso. (#448)
