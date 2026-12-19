@@ -1,6 +1,7 @@
 """Falha que impede as linhas seguintes interrompe a execução sem gastá-las."""
 
 import _thread
+import dis
 import linecache
 import re
 import threading
@@ -8,6 +9,7 @@ import time
 import warnings
 from contextlib import nullcontext
 from functools import partial
+from types import CodeType
 from unittest.mock import patch
 
 import pandas as pd
@@ -24,6 +26,7 @@ from pydantic import BaseModel
 from typing_extensions import override
 
 from dataframeit import ProviderAbortError, ProviderUsageLimitError, core, dataframeit
+from dataframeit.errors import retry_with_backoff
 
 
 class Modelo(BaseModel):
@@ -1266,6 +1269,15 @@ def test_interrupcao_marca_as_linhas_com_status_pd_na(paralelo, reprocess_column
         assert pd.isna(status.iloc[1])
 
 
+def _laco_paralelo() -> CodeType:
+    """O código do laço que despacha as linhas e espera as terminadas no modo paralelo."""
+    return next(
+        codigo
+        for codigo in core._process_rows_parallel.__code__.co_consts
+        if isinstance(codigo, CodeType) and codigo.co_name == "wait_rows"
+    )
+
+
 def test_ctrl_c_em_qualquer_passo_da_espera_das_linhas_nao_prende_o_worker(monkeypatch):
     """O Ctrl-C que cai em qualquer passo da espera do laço paralelo sai sem travar o worker.
 
@@ -1281,7 +1293,7 @@ def test_ctrl_c_em_qualquer_passo_da_espera_das_linhas_nao_prende_o_worker(monke
 
         _roda(pd.DataFrame({"texto": ["a", "b"]}), llm, parallel_requests=2)
 
-    ctrl_c_em_cada_passo_da_espera(executa, core._process_rows_parallel.__code__)
+    ctrl_c_em_cada_passo_da_espera(executa, _laco_paralelo())
 
 
 def test_ctrl_c_em_qualquer_passo_do_despacho_nao_prende_thread():
@@ -1296,7 +1308,7 @@ def test_ctrl_c_em_qualquer_passo_do_despacho_nao_prende_thread():
     def executa(_liberar):
         _roda(pd.DataFrame({"texto": ["a", "b"]}), _llm_com_ctrl_c()[1], parallel_requests=2)
 
-    passos = ctrl_c_em_cada_passo_do_despacho(executa, core._process_rows_parallel.__code__)
+    passos = ctrl_c_em_cada_passo_do_despacho(executa, _laco_paralelo())
 
     assert passos > 0
 
@@ -1391,3 +1403,95 @@ def test_ctrl_c_na_espera_do_wait_in_slices_fecha_o_pool(monkeypatch):
         presos += bool(espera_os_threads_novos(antes, 1))
 
     assert presos == 0
+
+
+def test_ctrl_c_na_espera_do_laco_paralelo_fecha_o_pool_e_grava_o_checkpoint(tmp_path, monkeypatch):
+    """O Ctrl-C que cai na espera do laço paralelo fecha o pool e grava o checkpoint.
+
+    O `interrupt_main` faz o mesmo que o SIGINT com o SA_RESTART do polars:
+    marca o Ctrl-C sem interromper a espera com prazo, e o interpretador o
+    levanta num passo do laço depois dela. A linha o dispara em momentos que
+    variam para cair em passos diferentes do laço. Quase sempre ele cai no
+    início de uma função chamada pelo laço, e não no salto de volta: o defeito
+    do salto quem pega é `test_salto_de_volta_dos_lacos_do_thread_principal_fica_no_try`.
+    """
+    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.005)
+    falhas = []
+    for rodada in range(9):
+        ckpt = tmp_path / f"ckpt{rodada}.csv"
+
+        def llm(texto, *args, folga=rodada * 0.002, **kwargs):
+            if texto == "ctrl-c":
+                time.sleep(folga)
+                _thread.interrupt_main()
+                time.sleep(0.02)
+            return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
+
+        antes = set(threading.enumerate())
+        with pytest.raises(KeyboardInterrupt):
+            _roda(
+                pd.DataFrame({"texto": ["a", "ctrl-c"]}),
+                llm,
+                parallel_requests=2,
+                batch_size=100,
+                checkpoint_path=ckpt,
+            )
+        presos = espera_os_threads_novos(antes, 1)
+        gravado = pd.read_csv(ckpt) if ckpt.exists() else None
+        if presos or gravado is None or gravado["_dataframeit_status"].isna().all():
+            falhas.append((rodada, presos, gravado is not None))
+
+    assert falhas == []
+
+
+def _saltos_de_volta_fora_do_try(codigo: CodeType) -> list[int | None]:
+    """Linhas dos saltos de volta de laço que ficam fora do `try` que cobre o início do laço.
+
+    O interpretador levanta o Ctrl-C pendente no salto de volta do laço e procura
+    o `except` ou o `finally` na tabela de exceções pelo endereço do salto. No
+    CPython 3.13 e 3.14, o compilador às vezes deixa o salto fora de toda faixa
+    da tabela, e o Ctrl-C sai da função sem passar pelo `try` que cobre o resto
+    do laço. Uma compreensão dentro do laço também conta: a faixa dela cobre o
+    início do laço dela e às vezes não o salto, e fora de `try` isso não pula
+    nada, mas o teste a acusa.
+    """
+    bytecode = dis.Bytecode(codigo)
+    # A tabela de exceções do `dis` não está no typeshed.
+    faixas = bytecode.exception_entries  # ty: ignore[missing-attribute]
+
+    def tratador(endereco: int) -> int | None:
+        return next(
+            (e.target for e in faixas if e.start <= endereco < e.end),
+            None,
+        )
+
+    linhas = [
+        instrucao.positions.lineno if instrucao.positions else None
+        for instrucao in bytecode
+        if instrucao.opname == "JUMP_BACKWARD"
+        and tratador(instrucao.offset) is None
+        and tratador(instrucao.argval) is not None
+    ]
+    for interno in codigo.co_consts:
+        if isinstance(interno, CodeType):
+            linhas += _saltos_de_volta_fora_do_try(interno)
+    return linhas
+
+
+@pytest.mark.parametrize(
+    "funcao",
+    [
+        core._process_rows,
+        core._process_rows_parallel,
+        core._wait_in_slices,
+        core._wait_for,
+        retry_with_backoff,
+    ],
+)
+def test_salto_de_volta_dos_lacos_do_thread_principal_fica_no_try(funcao):
+    """Os laços que o thread principal roda dentro de um `try` têm o salto de volta coberto.
+
+    Sem isso, o Ctrl-C levantado no salto pularia o fechamento do pool e a
+    gravação do checkpoint (ver `_saltos_de_volta_fora_do_try`).
+    """
+    assert _saltos_de_volta_fora_do_try(funcao.__code__) == []
