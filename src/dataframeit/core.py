@@ -4519,20 +4519,9 @@ def _process_rows(  # noqa: C901, PLR0913, PLR0915 (estado da execução repassa
         ):
             _try_save_checkpoint(df, checkpoint)
 
-    # Exceção que sai do laço, como o Ctrl-C ou um aviso tratado como erro:
-    # grava as linhas registradas desde a última gravação, que a retomada
-    # pagaria de novo, e relança a exceção. A linha cuja chamada foi cortada não
-    # chegou a ser registrada; ela e as seguintes são marcadas como na
-    # interrupção por ProviderAbortError, e as marcas também vão ao arquivo. O
-    # Ctrl-C que corta a gravação final a refaz. A falha dessa gravação não
-    # troca a exceção que sai; ver _on_exception.
-    # A barra fecha na saída do bloco, depois das marcas e de toda gravação;
-    # ver _ProgressBar. Sem o fechamento, ela ficaria aberta até o coletor de
-    # lixo fechá-la, no meio de outra execução.
-    with (
-        _ProgressBar(total=len(df), desc=desc) as pbar,
-        _on_exception(mark_unreached_on_exception, save_on_exception),
-    ):
+    def run_rows(pbar: _ProgressBar) -> None:
+        """Processa as linhas, num laço sem `try` (ver `_wait_for`)."""
+        nonlocal rows_processed_this_run, rows_saved
         for idx, row in itertools.compress(pbar.track(df.iterrows()), to_process):
             started = time.monotonic()
             success, values, failure = process_row(idx, row)
@@ -4567,6 +4556,22 @@ def _process_rows(  # noqa: C901, PLR0913, PLR0915 (estado da execução repassa
 
             if success and config.rate_limit_delay > 0:
                 time.sleep(config.rate_limit_delay)
+
+    # Exceção que sai do laço, como o Ctrl-C ou um aviso tratado como erro:
+    # grava as linhas registradas desde a última gravação, que a retomada
+    # pagaria de novo, e relança a exceção. A linha cuja chamada foi cortada não
+    # chegou a ser registrada; ela e as seguintes são marcadas como na
+    # interrupção por ProviderAbortError, e as marcas também vão ao arquivo. O
+    # Ctrl-C que corta a gravação final a refaz. A falha dessa gravação não
+    # troca a exceção que sai; ver _on_exception.
+    # A barra fecha na saída do bloco, depois das marcas e de toda gravação;
+    # ver _ProgressBar. Sem o fechamento, ela ficaria aberta até o coletor de
+    # lixo fechá-la, no meio de outra execução.
+    with (
+        _ProgressBar(total=len(df), desc=desc) as pbar,
+        _on_exception(mark_unreached_on_exception, save_on_exception),
+    ):
+        run_rows(pbar)
 
         # Save final: a cauda (< batch_size), o que uma gravação que falhou deixou de
         # fora e as marcas de uma interrupção, que não contam como linha processada.
@@ -5161,6 +5166,36 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
         for message in messages:
             _warn_at_user(message)
 
+    def wait_rows(pbar: _ProgressBar) -> None:
+        """Despacha as linhas e espera as terminadas, num laço sem `try` (ver `_wait_for`)."""
+        while True:
+            with lock:
+                limit = current_workers
+            while len(in_flight) < limit and not abort_event.is_set():
+                row = next(pending_rows, None)
+                if row is None:
+                    break
+                future = pool.submit(process_with_warning_site, row)
+                in_flight[future] = (row, time.monotonic())
+
+            if not in_flight:
+                break
+            # A espera tem prazo por causa do polars, que, ao ser importado,
+            # instala um handler de SIGINT com SA_RESTART. Com ele, o kernel
+            # reinicia a espera sem prazo de um lock em vez de interrompê-la, e
+            # o Ctrl-C só viraria KeyboardInterrupt quando uma linha terminasse.
+            # O que corta a espera é haver prazo, e não a duração da fatia: no
+            # Linux, a espera com prazo de um semáforo não é reiniciada nem com
+            # SA_RESTART (ver signal(7)) e volta com EINTR assim que o sinal
+            # chega, e o interpretador levanta o KeyboardInterrupt na hora. A
+            # fatia curta só limita a demora numa plataforma que reinicie também
+            # a espera com prazo. Sem linha terminada no prazo, o laço só dá a
+            # volta: relê o teto e espera de novo.
+            if (future := pool.wait(_WAIT_SLICE_SECONDS)) is not None:
+                collect(future)
+                pbar.update()
+            emit_pending_warnings()
+
     with _ProgressBar(total=len(rows_to_process), desc=desc) as pbar:
         with (
             _on_exception(mark_uncounted_rows, save_registered_rows),
@@ -5174,33 +5209,7 @@ def _process_rows_parallel(  # noqa: C901, PLR0913, PLR0915 (estado compartilhad
             except Exception as e:  # noqa: BLE001 (ver o comentário acima)
                 token_stats["abort"] = error_text(e)
                 abort_event.set()
-            while True:
-                with lock:
-                    limit = current_workers
-                while len(in_flight) < limit and not abort_event.is_set():
-                    row = next(pending_rows, None)
-                    if row is None:
-                        break
-                    future = pool.submit(process_with_warning_site, row)
-                    in_flight[future] = (row, time.monotonic())
-
-                if not in_flight:
-                    break
-                # A espera tem prazo por causa do polars, que, ao ser importado,
-                # instala um handler de SIGINT com SA_RESTART. Com ele, o kernel
-                # reinicia a espera sem prazo de um lock em vez de interrompê-la, e
-                # o Ctrl-C só viraria KeyboardInterrupt quando uma linha terminasse.
-                # O que corta a espera é haver prazo, e não a duração da fatia: no
-                # Linux, a espera com prazo de um semáforo não é reiniciada nem com
-                # SA_RESTART (ver signal(7)) e volta com EINTR assim que o sinal
-                # chega, e o interpretador levanta o KeyboardInterrupt na hora. A
-                # fatia curta só limita a demora numa plataforma que reinicie também
-                # a espera com prazo. Sem linha terminada no prazo, o laço só dá a
-                # volta: relê o teto e espera de novo.
-                if (future := pool.wait(_WAIT_SLICE_SECONDS)) is not None:
-                    collect(future)
-                    pbar.update()
-                emit_pending_warnings()
+            wait_rows(pbar)
 
         # A gravação do `with` acima não cobre o que vem depois dele. Uma exceção
         # durante as marcas de uma interrupção ou durante a gravação final, como

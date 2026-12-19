@@ -293,7 +293,7 @@ Limites conhecidos:
 O `KeyboardInterrupt` só chega ao thread principal e sai do passo em Python em que o interpretador o levanta. Se esse passo já tomou um lock que outro thread ainda vai pedir (o `Condition` de um `Future` ou de um `threading.Event`, o `_started` do `Thread.start`), o lock fica preso e o outro thread trava; se esse thread não é daemon, a saída do interpretador o espera para sempre. Os pontos em que o thread principal dispara ou espera trabalho de outro thread:
 
 - O laço paralelo (`_process_rows_parallel`, `core.py`) e o `claude_code` chamado de dentro de um event loop ativo (`_run_coroutine`, `claude_code.py`) passam pelo `_WorkerPool` (`core.py`): as threads abrem de uma vez em `start`, as tarefas entram por uma `queue.SimpleQueue` e saem, terminadas, por outra, e a espera é o `get` com prazo dessa fila. O laço paralelo abre um pool por execução, com uma thread por linha em voo; o `_run_coroutine` abre um pool de uma thread por query.
-- O Codex abre, do thread que roda a linha, threads daemon para cancelar a inscrição e interromper o turno, e um `threading.Timer` daemon para o prazo da tentativa (`codex.py`). No modo sequencial, o turno roda no thread principal.
+- O Codex abre, do thread que roda a linha, threads daemon para cancelar a inscrição e interromper o turno, e um `threading.Timer` daemon para o prazo da tentativa (`codex.py`). Com o backend aberto no thread principal, como no modo sequencial, as chamadas ao app-server rodam na thread de um `_WorkerPool` de um worker, e o thread principal as espera por `_interruptible` e `_wait_for`.
 
 Estado-alvo:
 
@@ -301,6 +301,7 @@ Estado-alvo:
 - O despacho de uma tarefa não abre thread: o `Thread.start` de threads não daemon fica na abertura do pool, antes de qualquer tarefa.
 - O fechamento do pool é uma atribuição só, e a thread ociosa sai também quando o thread principal termina: o pool que um Ctrl-C impediu de fechar não segura a saída do interpretador.
 - A saída por exceção cancela as tarefas que nenhuma thread começou e espera as threads, e não os futuros: a linha que uma thread já começou termina e entra no checkpoint, mesmo que o Ctrl-C tenha saído do `submit` antes de o laço guardar o futuro, e o `on_row_done` em curso termina antes de a chamada voltar. A linha cancelada não é paga e fica sem status, para a retomada. Um segundo Ctrl-C corta essa espera.
+- O laço do thread principal que espera ou processa linhas fica numa função sem `try` nem `with` (`_wait_for`, e o `run_rows` e o `wait_rows` dentro de `_process_rows` e `_process_rows_parallel`), e o `try` que fecha o pool e grava o checkpoint fica no chamador. No CPython 3.13 e 3.14, o compilador às vezes põe o salto de volta do laço fora da faixa da tabela de exceções que cobre o resto do laço; o `KeyboardInterrupt` que o interpretador levanta nesse salto sai da função sem passar pelo `except` nem pelo `finally` dela. Medido com `_thread.interrupt_main()`: no 3.13, o `while (f := ...) is None: pass` dentro de um `try` pulou o `finally` em 299 de 300 rodadas; no 3.14, o `while True` cujo último comando é um `if`, em 300 de 300; no 3.11, nenhuma vez. Numa função sem `try`, o salto não tem o que pular, e o `KeyboardInterrupt` sobe ao chamador pela chamada, que a tabela cobre. `test_salto_de_volta_dos_lacos_do_thread_principal_fica_no_try` confere no bytecode da versão que roda que nenhum salto de volta dessas funções sai do `try` do laço.
 - Todo ponto novo em que o thread principal espera ou despacha trabalho de outro thread ganha o teste de `tests/auxiliares_de_interrupcao.py`, que levanta o `KeyboardInterrupt` em cada passo em Python da função vigiada (`ctrl_c_em_cada_passo_da_espera` para a espera, `ctrl_c_em_cada_passo_do_despacho` para o `submit`) e reprova o thread não daemon que fica preso, inclusive o lançado que nunca marcou o início.
 
 Definição de pronto:
@@ -311,7 +312,8 @@ Definição de pronto:
 - [x] O pool que não fechou sai com o thread principal (`test_pool_que_nao_fechou_sai_quando_o_thread_principal_termina`).
 - [x] A falha ao abrir as threads interrompe a execução e deixa as linhas sem status, como a parada do provider (`test_falha_ao_abrir_as_threads_interrompe_e_grava_o_checkpoint`).
 - [x] A redução de workers por rate limit continua lendo o teto a cada reposição, sem cancelar o que está em voo.
-- [ ] O turno do Codex no modo sequencial sai do thread principal e entra nesta regra (sessão "Codex sequencial: Ctrl-C sem esperar o turno").
+- [x] O turno do Codex no modo sequencial sai do thread principal e entra nesta regra (`TestCtrlCNaLinhaSequencial::test_ctrl_c_no_turno_sai_na_hora_e_interrompe_o_turno`, `test_ctrl_c_na_espera_do_wait_in_slices_fecha_o_pool`).
+- [x] O Ctrl-C levantado no salto de volta de um laço do thread principal passa pelo fechamento do pool e pela gravação do checkpoint (`test_salto_de_volta_dos_lacos_do_thread_principal_fica_no_try`, `test_ctrl_c_na_espera_do_laco_paralelo_fecha_o_pool_e_grava_o_checkpoint`).
 
 Limites conhecidos:
 
