@@ -25,10 +25,7 @@ def _llm(text, *args, **kwargs):
 
 
 def _roda(df, llm=_llm, **kwargs):
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         return dataframeit(df, questions=Modelo, prompt="{texto}", track_tokens=False, **kwargs)
 
 

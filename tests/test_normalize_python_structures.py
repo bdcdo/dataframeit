@@ -24,6 +24,7 @@ from typing import (  # noqa: UP035 (os apelidos do typing são casos testados)
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import CaminhoProprio
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
@@ -491,17 +492,7 @@ def test_read_df_sem_modelo_normaliza_coluna_json_depois_de_coluna_numerica(tmp_
     assert list(df["itens"]) == [["a"], ["b"]]
 
 
-class _CaminhoProprio:
-    """`os.PathLike` que não é `pathlib.Path`."""
-
-    def __init__(self, caminho):
-        self.caminho = str(caminho)
-
-    def __fspath__(self):
-        return self.caminho
-
-
-@pytest.mark.parametrize("como", [Path, _CaminhoProprio])
+@pytest.mark.parametrize("como", [Path, CaminhoProprio])
 @pytest.mark.parametrize("modelo", [None, SimpleModel])
 def test_read_df_aceita_caminho_como_path(tmp_path, modelo, como):
     """O caminho `os.PathLike`, com sufixo maiúsculo, lê como o mesmo caminho em texto.

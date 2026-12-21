@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_busca import config_de_teste
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
@@ -23,7 +24,7 @@ from dataframeit.errors import (
     is_rate_limit_error,
     is_recoverable_error,
 )
-from dataframeit.llm import LLMConfig, _read_sdk_body, _sdk_rejected_response, call_langchain
+from dataframeit.llm import _read_sdk_body, _sdk_rejected_response, call_langchain
 
 
 class ComEvidencia(BaseModel):
@@ -39,15 +40,7 @@ class ComEvidencia(BaseModel):
 
 
 def _config(max_retries=3, provider="google_genai"):
-    return LLMConfig(
-        model="m",
-        provider=provider,
-        api_key="k",
-        max_retries=max_retries,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-    )
+    return config_de_teste(provider=provider, api_key="k", max_retries=max_retries)
 
 
 def _raw(conteudo, tokens=(10, 5), tool_calls=None, invalid_tool_calls=None):
@@ -623,7 +616,6 @@ class TestUsoDaLinhaQueFalha:
         llm, _ = _llm_falso([_falha(INVALIDO), fim])
         with (
             llm,
-            patch("dataframeit.core.validate_provider_dependencies"),
             caplog.at_level(logging.INFO, logger="dataframeit.stats"),
             pytest.warns(UserWarning, match="Tentativa 1/2"),
             pytest.warns(UserWarning, match=aviso),
@@ -658,7 +650,6 @@ class TestUsoDaLinhaQueFalha:
         with (
             llm,
             patch("dataframeit.core.call_langchain", side_effect=chamar),
-            patch("dataframeit.core.validate_provider_dependencies"),
             caplog.at_level(logging.INFO, logger="dataframeit.stats"),
             pytest.warns(UserWarning, match="Falha ao processar linha"),
         ):
@@ -688,7 +679,6 @@ class TestUsoDaLinhaQueFalha:
 
         with (
             patch("dataframeit.core.call_langchain", side_effect=erro),
-            patch("dataframeit.core.validate_provider_dependencies"),
             caplog.at_level(logging.INFO, logger="dataframeit.stats"),
             pytest.warns(UserWarning, match="Falha ao processar linha"),
         ):
@@ -718,7 +708,6 @@ class TestUsoDaLinhaQueFalha:
 
         with (
             llm,
-            patch("dataframeit.core.validate_provider_dependencies"),
             caplog.at_level(logging.INFO, logger="dataframeit.stats"),
             pytest.warns(UserWarning, match="Falha ao processar linha"),
         ):

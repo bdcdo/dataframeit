@@ -20,6 +20,12 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_busca import (
+    aviso_de_busca,
+    config_de_busca,
+    executar_com_busca,
+    resposta_do_agente,
+)
 from pydantic import BaseModel, Field, create_model
 
 from dataframeit.agent import (
@@ -103,17 +109,8 @@ def test_padrao_dos_parametros_de_busca(parametro, padrao):
     ],
 )
 def test_use_search_valida_os_parametros(opcoes, trecho):
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match=trecho),
-    ):
-        dataframeit(
-            pd.DataFrame({"texto": ["Paracetamol"]}),
-            questions=MedicamentoInfo,
-            prompt="Pesquise sobre {texto}",
-            use_search=True,
-            **opcoes,
-        )
+    with pytest.raises(ValueError, match=trecho):
+        executar_com_busca(MedicamentoInfo, sem_chamadas=True, use_search=True, **opcoes)
 
 
 # =============================================================================
@@ -334,30 +331,17 @@ def test_modo_por_campo_junta_os_dados_e_soma_usage():
 
     def mock_call_agent(text, model, prompt, config, save_trace=None):
         field_name = next(iter(model.model_fields.keys()))
-        return {
-            "data": {field_name: f"valor_{field_name}"},
-            "usage": {
-                "input_tokens": 100,
-                "cached_input_tokens": 20,
-                "output_tokens": 50,
-                "total_tokens": 150,
-                "reasoning_tokens": 10,
-                "search_credits": 2,
-                "search_count": 2,
-            },
-        }
+        return resposta_do_agente(
+            {field_name: f"valor_{field_name}"},
+            input_tokens=100,
+            cached_input_tokens=20,
+            output_tokens=50,
+            reasoning_tokens=10,
+            search_credits=2,
+            search_count=2,
+        )
 
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="gpt-4o-mini",
-        provider="openai",
-        api_key="test",
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0.0,
-        search_config=search_config,
-    )
+    config = config_de_busca(per_field=True)
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         result = field_extractor(MedicamentoInfo, "Pesquise sobre {texto}", config)("Paracetamol")
@@ -453,27 +437,9 @@ def test_modo_por_campo_uses_custom_prompt():
     def mock_call_agent(text, model, prompt, config, save_trace=None):
         captured_prompts.append(prompt)
         field_name = next(iter(model.model_fields.keys()))
-        return {
-            "data": {field_name: "valor"},
-            "usage": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "search_credits": 0,
-                "search_count": 0,
-            },
-        }
+        return resposta_do_agente({field_name: "valor"})
 
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, per_field=True),
-    )
+    config = config_de_busca(per_field=True)
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         field_extractor(ModelWithCustomPrompt, "Prompt base {texto}", config)("Aspirina")
@@ -494,27 +460,9 @@ def test_modo_por_campo_uses_config_override():
     def mock_call_agent(text, model, prompt, config, save_trace=None):
         captured_configs.append(config)
         field_name = next(iter(model.model_fields.keys()))
-        return {
-            "data": {field_name: "valor"},
-            "usage": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "search_credits": 0,
-                "search_count": 0,
-            },
-        }
+        return resposta_do_agente({field_name: "valor"})
 
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, per_field=True, search_depth="basic"),
-    )
+    config = config_de_busca(per_field=True, search_depth="basic")
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         field_extractor(ModelWithSearchOverride, "Prompt {texto}", config)("teste")
@@ -633,33 +581,19 @@ def test_modo_por_grupo_sums_usage():
 
     def mock_call_agent(text, model, prompt, config, save_trace=None):
         fields = list(model.model_fields.keys())
-        return {
-            "data": {f: f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 100,
-                "cached_input_tokens": 20,
-                "output_tokens": 50,
-                "total_tokens": 150,
-                "reasoning_tokens": 10,
-                "search_credits": 2,
-                "search_count": 1,
-            },
-        }
+        return resposta_do_agente(
+            {f: f"valor_{f}" for f in fields},
+            input_tokens=100,
+            cached_input_tokens=20,
+            output_tokens=50,
+            reasoning_tokens=10,
+            search_credits=2,
+            search_count=1,
+        )
 
-    search_config = SearchConfig(
-        enabled=True,
+    config = config_de_busca(
         per_field=True,
         groups={"regulatory": SearchGroupConfig(fields=["status_anvisa", "avaliacao_conitec"])},
-    )
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
     )
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
@@ -683,34 +617,14 @@ def test_modo_por_grupo_traces():
     def mock_call_agent(text, model, prompt, config, save_trace=None):
         call_counter[0] += 1
         fields = list(model.model_fields.keys())
-        result = {
-            "data": {f: f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "search_credits": 0,
-                "search_count": 0,
-            },
-        }
+        result = resposta_do_agente({f: f"valor_{f}" for f in fields})
         if save_trace:
             result["trace"] = {"call_number": call_counter[0]}
         return result
 
-    search_config = SearchConfig(
-        enabled=True,
+    config = config_de_busca(
         per_field=True,
         groups={"regulatory": SearchGroupConfig(fields=["status_anvisa", "avaliacao_conitec"])},
-    )
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
     )
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
@@ -740,19 +654,6 @@ class _ModeloComAninhados(BaseModel):
     itens: list[_ItemComPreco] = []
 
 
-def _config_por_grupo(grupos):
-    return LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, per_field=True, groups=grupos),
-    )
-
-
 def _agente_que_registra(chamadas):
     respostas = {
         "a": "1",
@@ -772,7 +673,7 @@ def _agente_que_registra(chamadas):
 def test_modo_por_grupo_busca_aninhada_em_campo_isolado():
     """Campo fora de grupo tem a busca aninhada e o enriquecimento por item do modo por campo."""
     chamadas = []
-    config = _config_por_grupo({"g": SearchGroupConfig(fields=["a"])})
+    config = config_de_busca(per_field=True, groups={"g": SearchGroupConfig(fields=["a"])})
 
     with patch("dataframeit.agent.call_agent", side_effect=_agente_que_registra(chamadas)):
         result = field_extractor(_ModeloComAninhados, "Analise {texto}", config)("t")
@@ -797,7 +698,9 @@ def test_modo_por_grupo_busca_aninhada_em_campo_isolado():
 def test_modo_por_grupo_busca_aninhada_em_campo_agrupado():
     """Campo agrupado leva o contexto aninhado ao prompt do grupo e enriquece os itens depois."""
     chamadas = []
-    config = _config_por_grupo({"g": SearchGroupConfig(fields=["a", "interno", "itens"])})
+    config = config_de_busca(
+        per_field=True, groups={"g": SearchGroupConfig(fields=["a", "interno", "itens"])}
+    )
 
     with patch("dataframeit.agent.call_agent", side_effect=_agente_que_registra(chamadas)):
         result = field_extractor(_ModeloComAninhados, "Analise {texto}", config)("t")
@@ -989,28 +892,9 @@ def test_modo_por_campo_prompt_da_lista_sem_contexto_aninhado():
         captured_prompts.append(prompt)
 
         fields = list(model.model_fields.keys())
-        return {
-            "data": {f: [] if f == "pedidos" else f"valor_busca_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "search_credits": 0,
-                "search_count": 0,
-            },
-        }
+        return resposta_do_agente({f: [] if f == "pedidos" else f"valor_busca_{f}" for f in fields})
 
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
+    config = config_de_busca(per_field=True)
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         field_extractor(AnaliseSentencaSaude, "Analise {texto}", config)("Medicamento X")
@@ -1031,28 +915,15 @@ def test_modo_por_campo_sums_nested_usage():
         call_count[0] += 1
 
         fields = list(model.model_fields.keys())
-        return {
-            "data": {f: [{"quantidade": 1}] if f == "pedidos" else f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 100,
-                "output_tokens": 50,
-                "total_tokens": 150,
-                "search_credits": 1,
-                "search_count": 1,
-            },
-        }
+        return resposta_do_agente(
+            {f: [{"quantidade": 1}] if f == "pedidos" else f"valor_{f}" for f in fields},
+            input_tokens=100,
+            output_tokens=50,
+            search_credits=1,
+            search_count=1,
+        )
 
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
+    config = config_de_busca(per_field=True)
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         result = field_extractor(AnaliseSentencaSaude, "Analise {texto}", config)("Medicamento X")
@@ -1276,16 +1147,13 @@ def test_enrich_list_items_with_search():
             captured_contexts.append(prompt[context_start:context_end])
 
         fields = list(model.model_fields.keys())
-        return {
-            "data": {f: f"busca_resultado_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "total_tokens": 15,
-                "search_credits": 1,
-                "search_count": 1,
-            },
-        }
+        return resposta_do_agente(
+            {f: f"busca_resultado_{f}" for f in fields},
+            input_tokens=10,
+            output_tokens=5,
+            search_credits=1,
+            search_count=1,
+        )
 
     # Preparar dados de teste
     list_items = [
@@ -1295,17 +1163,7 @@ def test_enrich_list_items_with_search():
 
     search_fields = _collect_configured_fields(PedidoItem)
 
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
+    config = config_de_busca(per_field=True)
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         usage: Usage = {}
@@ -1345,45 +1203,27 @@ def test_issue_84_search_count_per_item():
 
         # Se está pedindo 'pedidos', retornar uma lista com 3 itens
         if "pedidos" in fields:
-            return {
-                "data": {
+            return resposta_do_agente(
+                {
                     "pedidos": [
                         {"info_medicamento": {"principio_ativo": "Ozempic"}, "quantidade": 1},
                         {"info_medicamento": {"principio_ativo": "Aspirina"}, "quantidade": 2},
                         {"info_medicamento": {"principio_ativo": "Metformina"}, "quantidade": 3},
                     ]
                 },
-                "usage": {
-                    "input_tokens": 10,
-                    "output_tokens": 5,
-                    "total_tokens": 15,
-                    "search_credits": 0,
-                    "search_count": 0,
-                },
-            }
+                input_tokens=10,
+                output_tokens=5,
+            )
 
-        return {
-            "data": {f: f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "total_tokens": 15,
-                "search_credits": 1 if is_search_field else 0,
-                "search_count": 1 if is_search_field else 0,
-            },
-        }
+        return resposta_do_agente(
+            {f: f"valor_{f}" for f in fields},
+            input_tokens=10,
+            output_tokens=5,
+            search_credits=1 if is_search_field else 0,
+            search_count=1 if is_search_field else 0,
+        )
 
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
+    config = config_de_busca(per_field=True)
 
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         result = field_extractor(AnaliseSentencaSaude, "Analise {texto}", config)(
@@ -1476,8 +1316,6 @@ def test_dataframeit_warns_when_search_and_parallel():
     df = pd.DataFrame({"texto": ["item"] * 100})
 
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         patch("dataframeit.core._warn_search_rate_limit") as mock_warn,
         patch("dataframeit.core._process_rows_parallel") as mock_process,
     ):
@@ -1508,8 +1346,6 @@ def test_dataframeit_nao_confere_rate_limit_com_um_worker():
     df = pd.DataFrame({"texto": ["item"] * 100})
 
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         patch("dataframeit.core._warn_search_rate_limit") as mock_warn,
         patch("dataframeit.core._process_rows") as mock_process,
     ):
@@ -1531,7 +1367,6 @@ def test_dataframeit_no_warn_without_search():
 
     df = pd.DataFrame({"texto": ["item"]})
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core._warn_search_rate_limit") as mock_warn,
         patch("dataframeit.core._process_rows_parallel") as mock_process,
     ):
@@ -1557,11 +1392,7 @@ def test_dataframeit_no_warn_without_search():
     ],
 )
 def test_search_groups_com_estrutura_invalida_levanta_pela_api(grupo, mensagem):
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        pytest.raises(ValueError, match=f"Grupo 'grupo'.*{mensagem}"),
-    ):
+    with pytest.raises(ValueError, match=f"Grupo 'grupo'.*{mensagem}"):
         dataframeit(
             pd.DataFrame({"texto": ["x"]}),
             questions=RegulatoryModel,
@@ -1570,14 +1401,6 @@ def test_search_groups_com_estrutura_invalida_levanta_pela_api(grupo, mensagem):
             search_per_field=True,
             search_groups={"grupo": grupo},
         )
-
-
-def _aviso_de_busca(**kwargs) -> str | None:
-    """Mensagem do aviso de rate limit da busca, ou None quando ele não sai."""
-    with _warnings.catch_warnings(record=True) as avisos:
-        _warnings.simplefilter("always")
-        _warn_search_rate_limit(**kwargs)
-    return str(avisos[0].message) if avisos else None
 
 
 def test_pausa_entre_linhas_nao_faz_o_aviso_de_busca_aparecer():
@@ -1590,13 +1413,13 @@ def test_pausa_entre_linhas_nao_faz_o_aviso_de_busca_aparecer():
         "search_provider": "exa",
     }
 
-    assert _aviso_de_busca(**configuracao, rate_limit_delay=0.0) is None
-    assert _aviso_de_busca(**configuracao, rate_limit_delay=0.5) is None
+    assert aviso_de_busca(**configuracao, rate_limit_delay=0.0) is None
+    assert aviso_de_busca(**configuracao, rate_limit_delay=0.5) is None
 
 
 def test_aviso_por_campo_nao_recomenda_mais_workers_que_os_atuais():
     """Com dois workers e três campos, a dica mantém dois workers e pede pausa."""
-    mensagem = _aviso_de_busca(
+    mensagem = aviso_de_busca(
         num_rows=40,
         num_fields=3,
         parallel_requests=2,
@@ -1618,7 +1441,7 @@ def test_aviso_de_busca_cai_com_a_pausa_e_nunca_pede_mais_workers(provedor, sear
     for workers in [1, 2, 3, 5, 10, 20]:
         for campos in [1, 2, 3, 4, 11]:
             mensagens = [
-                _aviso_de_busca(
+                aviso_de_busca(
                     num_rows=40,
                     num_fields=campos,
                     parallel_requests=workers,
@@ -1644,7 +1467,7 @@ def test_aviso_por_campo_conta_os_agentes_da_linha_em_sequencia():
     por agente. Medido com agentes falsos de 1 s, deu pico de 3 agentes e 176
     execuções por minuto.
     """
-    mensagem = _aviso_de_busca(
+    mensagem = aviso_de_busca(
         num_rows=6,
         num_fields=4,
         parallel_requests=3,
@@ -1678,8 +1501,6 @@ def test_aviso_por_campo_estima_o_pico_de_agentes_que_a_execucao_atinge(monkeypa
     df = pd.DataFrame({"texto": [f"t{i}" for i in range(22)]})
     with (
         patch("dataframeit.agent.call_agent", side_effect=agente_falso),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         _warnings.catch_warnings(record=True) as avisos,
     ):
         _warnings.simplefilter("always")
@@ -1712,7 +1533,7 @@ def test_dica_do_aviso_de_busca_aplicada_cala_o_aviso(provedor, search_per_field
                     "search_per_field": search_per_field,
                     "search_provider": provedor,
                 }
-                mensagem = _aviso_de_busca(
+                mensagem = aviso_de_busca(
                     **configuracao, parallel_requests=workers, rate_limit_delay=pausa
                 )
                 if mensagem is None:
@@ -1720,7 +1541,7 @@ def test_dica_do_aviso_de_busca_aplicada_cala_o_aviso(provedor, search_per_field
                 dica = dict(
                     item.split("=") for item in mensagem.split("use: ")[1].rstrip(".").split(", ")
                 )
-                seguida = _aviso_de_busca(
+                seguida = aviso_de_busca(
                     **configuracao,
                     parallel_requests=int(dica["parallel_requests"]),
                     rate_limit_delay=float(dica.get("rate_limit_delay", pausa)),

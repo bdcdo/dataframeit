@@ -6,6 +6,7 @@ import re
 
 import pandas as pd
 import pytest
+from auxiliares_de_busca import config_de_teste
 
 from dataframeit import ProviderUsageLimitError
 from dataframeit.core import (
@@ -241,16 +242,7 @@ def test_handler_de_reserva_entra_uma_vez_so():
 
 
 def _config(busca: SearchConfig | None) -> LLMConfig:
-    return LLMConfig(
-        model="m",
-        provider="openai",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-        search_config=busca,
-    )
+    return config_de_teste(provider="openai", search_config=busca)
 
 
 _BACKEND = ProviderBackend(label="langchain", invoke=lambda _texto: {})

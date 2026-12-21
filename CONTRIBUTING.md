@@ -321,6 +321,33 @@ Limites conhecidos:
 - As threads daemon do Codex e o `threading.Timer` não seguram a saída do interpretador; o `Thread.start` delas tem a mesma janela, mas a thread que trava nele não roda linha nem é esperada.
 - Injetar o `KeyboardInterrupt` por `sys.settrace` num callback de `weakref` faz o interpretador descartá-lo ("Exception ignored"). O auxiliar desliga o coletor de ciclos durante a execução vigiada para que nenhum callback desses rode dentro dos passos contados; o callback disparado pela contagem de referências não é coberto, e nenhum passo vigiado hoje o dispara.
 
+### Suíte de testes
+
+Os testes ficam em `tests/`, com as fixtures comuns em `tests/conftest.py` e os auxiliares compartilhados em módulos `tests/auxiliares_de_*.py` (`auxiliares_de_busca.py`, `auxiliares_de_caixa.py`, `auxiliares_de_execucao.py` e `auxiliares_de_interrupcao.py`). A fixture `autouse` `_sem_validacao_de_dependencias` do `conftest.py` desliga o preflight de dependências (`validate_provider_dependencies` e `validate_search_dependencies`) em `core.dataframeit`: os testes das próprias validações chamam as funções de `dataframeit.errors` direto, e os que conferem a chamada pelo core instalam o próprio mock sobre o da fixture.
+
+Estado-alvo:
+
+- Nenhum teste tem par com os mesmos ramos e asserções iguais ou mais fortes; casos de mesma forma entram num `@pytest.mark.parametrize` com `pytest.param(..., id=...)`.
+- Auxiliar usado em mais de um arquivo mora num só lugar: fixtures em `tests/conftest.py`, funções e classes em `tests/auxiliares_de_*.py`, sem cópia entre arquivos.
+- Dentro de um arquivo, `LLMConfig` e `SearchConfig` dos testes com agente ou modelo falsos saem de `config_de_teste` e `config_de_busca` (`tests/auxiliares_de_busca.py`), e a resposta padrão do agente falso sai de `resposta_do_agente`, em vez de blocos repetidos.
+- Os testes de uma mesma função de `src/` ficam num só arquivo, com a mesma tabela de entradas e as mesmas asserções para todos os casos da tabela (por exemplo, `validate_search_dependencies` em `tests/test_search_providers.py`, cobrindo Tavily e Exa com as mesmas checagens).
+- A guarda automática em `tests/test_auxiliares_sem_copia.py` percorre o AST de `tests/` e reprova: (a) função ou classe auxiliar de nível de módulo, com 3 linhas ou mais (excluindo modelos de schema como `BaseModel`, `TypedDict`, `Enum` e `NamedTuple`), cujo corpo seja idêntico ao de outra em outro arquivo; (b) `patch("dataframeit.core.validate_provider_dependencies")` ou `patch("dataframeit.core.validate_search_dependencies")` sem `as`, já cobertos pela fixture do `conftest.py`.
+
+Definição de pronto:
+
+- [x] A fixture `_sem_validacao_de_dependencias` do `conftest.py` desliga o preflight no core e nenhum teste repete `patch("dataframeit.core.validate_*_dependencies")` sem `as` (`test_nenhum_teste_repete_patch_de_validate_dependencies_ja_coberto_pelo_conftest`).
+- [x] Os auxiliares compartilhados moram em `tests/auxiliares_de_busca.py`, `tests/auxiliares_de_caixa.py`, `tests/auxiliares_de_execucao.py` e `tests/auxiliares_de_interrupcao.py`, sem cópias idênticas de auxiliares de nível de módulo entre arquivos (`test_nenhum_auxiliar_de_nivel_de_modulo_tem_copia_identica_em_outro_arquivo`).
+- [x] As configurações `LLMConfig`/`SearchConfig` e as respostas do agente falso dos testes de busca saem de `config_de_teste`, `config_de_busca` e `resposta_do_agente`.
+- [x] Os testes de `validate_search_dependencies` ficam todos em `tests/test_search_providers.py`, com uma tabela única (`_PROVEDORES_DE_BUSCA`) e as mesmas asserções para Tavily e Exa (pacote ausente, chave ausente com título e variável, caminho feliz).
+- [x] O `vulture` não acusa código sem uso em `src/`, e nenhuma função ou classe dos módulos `tests/auxiliares_de_*.py` fica sem uso.
+
+Limites conhecidos:
+
+- A guarda automática cobra só cópia exata em nível de módulo (3 linhas ou mais) entre arquivos diferentes. Cópias quase iguais, auxiliares aninhados dentro de testes e duplicação de casos de teste continuam sob revisão de PR: aumentar a sensibilidade na guarda geraria falsos positivos em dublês pequenos e validadores de Pydantic específicos de cada teste.
+- Modelos de dados curtos (`BaseModel`, `TypedDict`, `Enum`, `NamedTuple`) repetidos entre arquivos de teste ficam locais a cada arquivo para preservar a leitura autocontida de cada teste e evitar acoplamento entre suítes.
+- Os `_config` específicos dos testes de providers com transporte real (`test_azure.py`, `test_antigravity.py`, `test_cache_de_prompt.py`, `test_claude_em_outros_providers.py`, `test_politica_de_tentativas.py`, `test_saida_estruturada_anthropic.py`) variam provider, credenciais e cliente HTTP de propósito e permanecem locais.
+- Os testes de `validate_provider_dependencies` continuam distribuídos por área (geral em `test_erros_de_provider.py`, versão mínima em `test_caixas_de_erro.py`, backends próprios em `test_claude_code.py`, `test_codex.py`, `test_antigravity.py` e `test_claude_em_outros_providers.py`), porque cada um depende das fixtures e mocks do respectivo backend.
+
 ## Exemplos
 
 Os notebooks de `example/` são versionados sem saídas. O teste `tests/test_exemplos.py` confere que eles usam só parâmetros que existem em `dataframeit()`. O `ruff check` confere os exemplos só com as regras de correção, listadas em `example/ruff.toml`, sem as de estilo de biblioteca, como docstring e anotação de tipo.

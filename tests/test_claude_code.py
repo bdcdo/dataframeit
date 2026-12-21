@@ -68,10 +68,7 @@ class TestUseSearchWithClaudeCode:
     def test_use_search_with_claude_code_raises(self):
         """Deve levantar ValueError quando use_search=True com provider='claude_code'."""
 
-        with (
-            patch("dataframeit.core.validate_provider_dependencies"),
-            pytest.raises(ValueError, match=r"use_search.*claude_code"),
-        ):
+        with pytest.raises(ValueError, match=r"use_search.*claude_code"):
             dataframeit(
                 ["texto teste"],
                 questions=SampleModel,
@@ -400,14 +397,13 @@ class TestUsageReal:
     def test_sem_usage_core_deixa_colunas_de_token_vazias(self, sdk_falso):
         """O core aceita usage None: colunas de token ficam nulas e a agregação não quebra."""
 
-        with patch("dataframeit.core.validate_provider_dependencies"):
-            df = dataframeit(
-                pd.DataFrame({"texto": ["um", "dois"]}),
-                questions=SampleModel,
-                prompt="Analise: {texto}",
-                provider="claude_code",
-                model="haiku",
-            )
+        df = dataframeit(
+            pd.DataFrame({"texto": ["um", "dois"]}),
+            questions=SampleModel,
+            prompt="Analise: {texto}",
+            provider="claude_code",
+            model="haiku",
+        )
 
         assert list(df["sentimento"]) == ["positivo", "positivo"]
         assert df["_input_tokens"].isna().all()
@@ -644,7 +640,6 @@ def test_resumo_soma_o_custo_das_linhas_e_das_falhas(caplog, parallel_requests):
 
     with (
         patch("dataframeit.claude_code.call_claude_code", side_effect=call_claude_code),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(),
         caplog.at_level(logging.INFO, logger="dataframeit.stats"),
     ):
@@ -728,13 +723,12 @@ def test_sem_effort_as_opcoes_nao_levam_a_chave(sdk_falso):
 
 def test_sem_modelo_o_runtime_escolhe(sdk_falso):
     """Com model=None, dataframeit não passa modelo e o Claude Code usa o seu padrão."""
-    with patch("dataframeit.core.validate_provider_dependencies"):
-        resultado = dataframeit(
-            pd.DataFrame({"texto": ["um"]}),
-            questions=SampleModel,
-            prompt="Analise: {texto}",
-            provider="claude_code",
-        )
+    resultado = dataframeit(
+        pd.DataFrame({"texto": ["um"]}),
+        questions=SampleModel,
+        prompt="Analise: {texto}",
+        provider="claude_code",
+    )
 
     assert resultado["sentimento"].tolist() == ["positivo"]
     assert "model" not in sdk_falso["opcoes"][0].kwargs
@@ -865,10 +859,7 @@ def test_sobrecarga_da_api_e_repetida_como_rate_limit(sdk_falso):
 def test_dataframeit_grava_as_tentativas_feitas_pelo_claude_code(sdk_falso):
     sdk_falso["mensagens_do_sdk"] = _erro_da_api(529, "API Error: Overloaded")
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        warnings.catch_warnings(),
-    ):
+    with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         saida = dataframeit(
             pd.DataFrame({"texto": ["a"]}),
@@ -920,10 +911,7 @@ def test_rate_limit_da_api_reduz_os_workers(sdk_falso, monkeypatch):
         lambda _intervalo, funcao: types.SimpleNamespace(start=funcao),
     )
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        warnings.catch_warnings(record=True) as avisos,
-    ):
+    with warnings.catch_warnings(record=True) as avisos:
         warnings.simplefilter("always")
         dataframeit(
             pd.DataFrame({"texto": ["a", "b"]}),

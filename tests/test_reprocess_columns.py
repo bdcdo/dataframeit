@@ -26,17 +26,16 @@ def test_reprocess_columns_validation_invalid_column():
     """Testa que reprocess_columns inválido levanta ValueError."""
     df = pd.DataFrame({"texto": ["a", "b"]})
 
-    with patch("dataframeit.core.validate_provider_dependencies"):
-        with pytest.raises(ValueError, match="campo_inexistente") as exc_info:
-            dataframeit(
-                df,
-                questions=SimpleModel,
-                prompt="Teste {texto}",
-                reprocess_columns=["campo_inexistente"],
-            )
+    with pytest.raises(ValueError, match="campo_inexistente") as exc_info:
+        dataframeit(
+            df,
+            questions=SimpleModel,
+            prompt="Teste {texto}",
+            reprocess_columns=["campo_inexistente"],
+        )
 
-        assert "campo_inexistente" in str(exc_info.value)
-        assert "não estão no modelo" in str(exc_info.value)
+    assert "campo_inexistente" in str(exc_info.value)
+    assert "não estão no modelo" in str(exc_info.value)
 
 
 def test_reprocess_columns_accepts_single_string():
@@ -50,10 +49,7 @@ def test_reprocess_columns_accepts_single_string():
     }
 
     # Deve aceitar string simples sem erro
-    with (
-        patch("dataframeit.core.call_langchain", return_value=mock_result),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", return_value=mock_result):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -79,10 +75,7 @@ def test_reprocess_columns_updates_all_columns_for_new_rows(paralelo):
     def mock_llm(text, *args, **kwargs):
         return {"data": {"campo1": f"novo-{text}", "campo2": f"novo_{text}"}, "usage": {}}
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=mock_llm):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -118,10 +111,7 @@ def test_resume_true_skips_processed_without_reprocess():
             "usage": {},
         }
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=mock_llm):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -155,7 +145,6 @@ def test_reprocess_columns_with_existing_columns_no_warning():
 
     with (
         patch("dataframeit.core.call_langchain", return_value=mock_result),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as w,
     ):
         warnings.simplefilter("always")
@@ -204,7 +193,6 @@ def test_reprocess_columns_resume_after_interrupt():
     # Primeira execução: vai processar 1 linha e travar na segunda
     with (
         patch("dataframeit.core.call_langchain", side_effect=mock_llm_with_interrupt),
-        patch("dataframeit.core.validate_provider_dependencies"),
         contextlib.suppress(KeyboardInterrupt),
     ):
         dataframeit(
@@ -233,10 +221,7 @@ def test_reprocess_columns_resume_after_interrupt():
             "usage": {},
         }
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm_normal),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=mock_llm_normal):
         dataframeit(
             df,
             questions=SimpleModel,

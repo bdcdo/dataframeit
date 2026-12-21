@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import executa_com_chat
 from pydantic import BaseModel, field_serializer
 
 from dataframeit import dataframeit
@@ -77,19 +78,7 @@ class ChatFalso:
 
 
 def _executa(modelo, respostas, textos=("a",)):
-    chat = ChatFalso(modelo, respostas)
-    with (
-        patch("dataframeit.llm.chat_model", return_value=chat),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        saida = dataframeit(
-            pd.DataFrame({"texto": list(textos)}),
-            questions=modelo,
-            prompt="{texto}",
-            provider="openai",
-            track_tokens=False,
-        )
-    return chat, saida
+    return executa_com_chat(modelo, respostas, ChatFalso, textos=textos)
 
 
 @pytest.mark.parametrize("modelo", [CampoIterable, CampoGenerator])
@@ -139,7 +128,6 @@ def test_uso_da_resposta_que_interrompe_entra_no_resumo(paralelo, caplog):
             "dataframeit.core.call_langchain",
             return_value={"data": {"campo": iter("x")}, "usage": uso},
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
         caplog.at_level(logging.INFO, logger="dataframeit.stats"),
         pytest.warns(UserWarning, match="Execução interrompida.*trouxe um iterador"),
     ):
@@ -195,8 +183,6 @@ def test_agente_de_busca_interrompe_na_primeira_resposta():
         patch("dataframeit.llm._create_langchain_llm", return_value=object()),
         patch("langchain.agents.create_agent", return_value=agente),
         patch("dataframeit.agent.get_provider", return_value=provider),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         pytest.warns(UserWarning, match="Execução interrompida.*trouxe um iterador"),
     ):
         saida = dataframeit(
@@ -237,8 +223,6 @@ def test_busca_por_campo_com_field_serializer_chega_a_saida():
     with (
         patch("dataframeit.agent.build_search_agent", side_effect=monta),
         patch("dataframeit.llm._create_langchain_llm", return_value=object()),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
     ):
         saida = dataframeit(
             pd.DataFrame({"texto": ["a"]}),

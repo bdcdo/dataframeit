@@ -2,13 +2,13 @@
 
 import re
 from pathlib import Path
-from unittest.mock import patch
 
+import auxiliares_de_execucao
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import llm_que_esgota, roda_com_llm
 from pydantic import BaseModel, Field
 
-from dataframeit import dataframeit
 from dataframeit.core import (
     _raise_if_overwritten,
     _validate_field_configs,
@@ -25,27 +25,11 @@ def _exata(mensagem: str) -> str:
 
 
 def _llm(prefixo: str, limite: int = 100):
-    """LLM que responde `prefixo` numerado e interrompe a execução depois de `limite` linhas."""
-    chamadas = []
-
-    def llm(*args, **kwargs):
-        chamadas.append(1)
-        if len(chamadas) > limite:
-            raise SystemExit
-        return {
-            "data": {"campo1": f"{prefixo}{len(chamadas)}"},
-            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
-        }
-
-    return chamadas, llm
+    return llm_que_esgota(limite, prefixo=prefixo)
 
 
 def _roda(df, llm, **kwargs):
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        return dataframeit(df.copy(), questions=Modelo, prompt="{texto}", **kwargs)
+    return roda_com_llm(df, llm, Modelo, copiar=True, **kwargs)
 
 
 def _valida_status(df, status_col):
@@ -192,7 +176,7 @@ def test_checkpoint_recusado_avisa_na_linha_que_chamou_dataframeit(tmp_path):
         saida = _roda(df, llm, batch_size=1, checkpoint_path=ckpt)
 
     assert [type(aviso.message) for aviso in avisos] == [UserWarning]
-    assert avisos[0].filename == __file__
+    assert avisos[0].filename == auxiliares_de_execucao.__file__
     assert len(chamadas) == 1
     assert saida["campo1"].tolist() == ["novo1"]
 

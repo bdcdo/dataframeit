@@ -8,11 +8,13 @@ from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 import pytest
+from auxiliares_de_busca import config_de_busca
+from auxiliares_de_caixa import linha_da_biblioteca, linha_do_pip
 from pydantic import BaseModel, Field
 
 from dataframeit.agent import _extract_usage, call_agent
 from dataframeit.errors import validate_search_dependencies
-from dataframeit.llm import LLMConfig, SearchConfig
+from dataframeit.llm import SearchConfig
 from dataframeit.search import ExaProvider, TavilyProvider, get_available_providers, get_provider
 
 
@@ -75,13 +77,32 @@ def test_exa_calculate_credits_large_results():
 # Testes de validação de dependências
 # =============================================================================
 
+_PROVEDORES_DE_BUSCA = [
+    pytest.param(
+        "tavily",
+        "langchain_tavily",
+        "langchain-tavily",
+        "TAVILY_API_KEY",
+        "Tavily Search",
+        id="tavily",
+    ),
+    pytest.param(
+        "exa",
+        "exa_py",
+        "exa-py",
+        "EXA_API_KEY",
+        "Exa Search",
+        id="exa",
+    ),
+]
+
 
 @pytest.mark.parametrize(
-    ("search_provider", "env_var", "pacote"),
-    [("tavily", "TAVILY_API_KEY", "langchain_tavily"), ("exa", "EXA_API_KEY", "exa_py")],
+    ("search_provider", "pacote", "_instalar", "env_var", "_nome"),
+    _PROVEDORES_DE_BUSCA,
 )
 def test_validate_search_dependencies_com_pacote_e_chave_passa(
-    monkeypatch, search_provider, env_var, pacote
+    monkeypatch, search_provider, pacote, _instalar, env_var, _nome
 ):
     importados = []
     monkeypatch.setattr(importlib, "import_module", importados.append)
@@ -92,14 +113,44 @@ def test_validate_search_dependencies_com_pacote_e_chave_passa(
     assert importados == [pacote]
 
 
-def test_validate_search_dependencies_exa_missing_key(monkeypatch):
-    """Verifica erro quando EXA_API_KEY não está configurada."""
+@pytest.mark.parametrize(
+    ("search_provider", "pacote", "instalar", "_env_var", "nome"),
+    _PROVEDORES_DE_BUSCA,
+)
+def test_validate_search_dependencies_pacote_ausente(
+    monkeypatch, search_provider, pacote, instalar, _env_var, nome
+):
+    import_module = importlib.import_module
 
-    monkeypatch.setattr(importlib, "import_module", lambda nome: None)
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    def importar(modulo):
+        if modulo == pacote:
+            raise ImportError(modulo)
+        return import_module(modulo)
 
-    with pytest.raises(ValueError, match="EXA_API_KEY"):
-        validate_search_dependencies("exa")
+    monkeypatch.setattr(importlib, "import_module", importar)
+
+    with pytest.raises(ImportError) as exc_info:
+        validate_search_dependencies(search_provider)
+
+    linhas = str(exc_info.value).splitlines()
+    assert linha_da_biblioteca(pacote, nome) in linhas
+    assert linha_do_pip(instalar) in linhas
+
+
+@pytest.mark.parametrize(
+    ("search_provider", "_pacote", "_instalar", "env_var", "nome"),
+    _PROVEDORES_DE_BUSCA,
+)
+def test_validate_search_dependencies_chave_ausente(
+    monkeypatch, search_provider, _pacote, _instalar, env_var, nome
+):
+    monkeypatch.setattr(importlib, "import_module", lambda _modulo: None)
+    monkeypatch.delenv(env_var, raising=False)
+
+    with pytest.raises(ValueError, match=env_var) as exc_info:
+        validate_search_dependencies(search_provider)
+
+    assert f"CHAVE DE API DO {nome.upper()} NÃO CONFIGURADA" in str(exc_info.value)
 
 
 # =============================================================================
@@ -214,17 +265,7 @@ def test_call_agent_uses_provider_factory(monkeypatch):
         mock_provider.calculate_credits.return_value = 0
         mock_get_provider.return_value = mock_provider
 
-        config = LLMConfig(
-            model="gpt-4o-mini",
-            provider="openai",
-            api_key=None,
-            max_retries=1,
-            base_delay=0.0,
-            max_delay=0.0,
-            rate_limit_delay=0.0,
-            model_kwargs={},
-            search_config=SearchConfig(enabled=True, provider="tavily"),
-        )
+        config = config_de_busca(model="gpt-4o-mini", provider="openai")
 
         call_agent("teste", SampleModel, "Responda {texto}", config)
 
@@ -257,16 +298,7 @@ def test_call_agent_sem_resposta_estruturada_conta_uso_na_falha(registro_da_falh
     provider = MagicMock()
     provider.name = "tavily"
     provider.calculate_credits.return_value = 1
-    config = LLMConfig(
-        model="m",
-        provider="openai",
-        api_key=None,
-        max_retries=1,
-        base_delay=0,
-        max_delay=0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, provider="tavily"),
-    )
+    config = config_de_busca(provider="openai")
     built = SimpleNamespace(
         agent=AgenteSemResposta(),
         provider=provider,
@@ -323,16 +355,7 @@ def test_call_agent_preserva_uso_quando_invoke_levanta(busca_concluida, registro
     provider = MagicMock()
     provider.name = "tavily"
     provider.calculate_credits.return_value = 1
-    config = LLMConfig(
-        model="m",
-        provider="openai",
-        api_key=None,
-        max_retries=1,
-        base_delay=0,
-        max_delay=0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, provider="tavily"),
-    )
+    config = config_de_busca(provider="openai")
     built = SimpleNamespace(
         agent=AgenteQueFalha(),
         provider=provider,
@@ -381,16 +404,7 @@ def test_call_agent_conta_so_chamadas_da_ferramenta_de_busca(monkeypatch):
         provider.calculate_credits.side_effect = lambda search_count, **kw: search_count
         get_provider.return_value = provider
 
-        config = LLMConfig(
-            model="m",
-            provider="openai",
-            api_key=None,
-            max_retries=1,
-            base_delay=0.0,
-            max_delay=0.0,
-            rate_limit_delay=0.0,
-            search_config=SearchConfig(enabled=True, provider="tavily"),
-        )
+        config = config_de_busca(provider="openai")
         resultado = call_agent("teste", ResearchResult, "Responda {texto}", config)
 
     assert resultado["usage"]["search_count"] == 1

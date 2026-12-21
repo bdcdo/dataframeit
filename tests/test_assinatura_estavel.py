@@ -2213,11 +2213,7 @@ def test_default_de_dataclass_somente_na_classe_muda_assinatura_e_recusa_retomad
             batch_size=1,
         )
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", side_effect=agente),
-    ):
+    with patch("dataframeit.agent.call_agent", side_effect=agente):
         primeira = roda()
         assert chamadas == ["tipo", "desconto"]
         assert primeira["desconto"].tolist() == [1.0]

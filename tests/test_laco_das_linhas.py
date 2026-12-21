@@ -6,35 +6,25 @@ import re
 import threading
 import warnings
 from types import SimpleNamespace
-from unittest.mock import patch
 
+import auxiliares_de_execucao
 import numpy as np
 import pandas as pd
 import pytest
+from auxiliares_de_busca import config_de_teste
+from auxiliares_de_execucao import ErroIlegivel, roda_com_llm
 from pydantic import BaseModel
-from typing_extensions import override
 
-from dataframeit import ProviderOverloadedError, ProviderUsageLimitError, core, dataframeit
-from dataframeit.llm import LLMConfig, SearchConfig
+from dataframeit import ProviderOverloadedError, ProviderUsageLimitError, core
+from dataframeit.llm import SearchConfig
 
 
 class Modelo(BaseModel):
     campo1: str
 
 
-class _ErroIlegivel(Exception):
-    @override
-    def __str__(self):
-        msg = "sem texto"
-        raise RuntimeError(msg)
-
-
 def _roda(df, llm, **kwargs):
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        return dataframeit(df, questions=Modelo, prompt="{texto}", **kwargs)
+    return roda_com_llm(df, llm, Modelo, **kwargs)
 
 
 def _resposta(texto, *args, **kwargs):
@@ -151,16 +141,7 @@ def _grava_sucesso(resultado, *, search_config=None, trace_mode=None):
         resultado,
         status_col="s",
         expected_columns=["campo1"],
-        config=LLMConfig(
-            model="m",
-            provider="openai",
-            api_key=None,
-            max_retries=1,
-            base_delay=0,
-            max_delay=0,
-            rate_limit_delay=0,
-            search_config=search_config,
-        ),
+        config=config_de_teste(provider="openai", search_config=search_config),
         track_tokens=False,
         row_already_processed=False,
         reprocess_columns=None,
@@ -423,7 +404,7 @@ def test_erro_do_executor_depois_do_registro_aponta_a_chamada(tmp_path, monkeypa
         )
 
     (aviso,) = [a for a in avisos if "Erro inesperado no executor" in str(a.message)]
-    assert aviso.filename == __file__
+    assert aviso.filename == auxiliares_de_execucao.__file__
     assert "dataframeit(" in linecache.getline(aviso.filename, aviso.lineno)
 
 
@@ -546,7 +527,7 @@ def test_excecao_que_sai_do_laco_grava_antes_as_linhas_processadas(
     ("erro", "detalhe"),
     [
         (ValueError("resposta ruim"), "[Falhou sem nova tentativa] ValueError: resposta ruim"),
-        (_ErroIlegivel(), "[Falha ao registrar o erro] _ErroIlegivel: _ErroIlegivel()"),
+        (ErroIlegivel(), "[Falha ao registrar o erro] ErroIlegivel: ErroIlegivel()"),
     ],
     ids=["normal", "reserva"],
 )

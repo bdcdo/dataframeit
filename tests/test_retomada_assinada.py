@@ -24,6 +24,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import CaminhoProprio, llm_que_esgota, roda_com_llm
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -59,31 +60,11 @@ class ModeloOpcional(BaseModel):
 
 
 def _llm(limite, erro, prefixo="v"):
-    chamadas = []
-
-    def llm(*args, **kwargs):
-        chamadas.append(1)
-        if len(chamadas) > limite:
-            raise erro
-        return {
-            "data": {"campo1": f"{prefixo}{len(chamadas)}"},
-            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
-        }
-
-    return chamadas, llm
+    return llm_que_esgota(limite, erro, prefixo=prefixo)
 
 
 def _roda(df, llm, prompt="{texto}", modelo=Modelo, **kwargs):
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        return dataframeit(
-            df.clone() if hasattr(df, "clone") else df.copy(),
-            questions=modelo,
-            prompt=prompt,
-            **kwargs,
-        )
+    return roda_com_llm(df, llm, modelo, prompt=prompt, copiar=True, **kwargs)
 
 
 @pytest.mark.parametrize("interrupcao", [KeyboardInterrupt(), ProviderUsageLimitError("limite")])
@@ -2675,17 +2656,7 @@ def test_linha_pendente_com_erro_volta_none_na_retomada(tmp_path, formato, na_en
     assert list(retomada["obs"]) == list(direta["obs"]) == ["ra", "rb", None]
 
 
-class _CaminhoProprio:
-    """`os.PathLike` que não é `pathlib.Path`."""
-
-    def __init__(self, caminho):
-        self.caminho = str(caminho)
-
-    def __fspath__(self):
-        return self.caminho
-
-
-@pytest.mark.parametrize("como", [str, Path, _CaminhoProprio])
+@pytest.mark.parametrize("como", [str, Path, CaminhoProprio])
 def test_checkpoint_path_aceita_caminho_como_path(tmp_path, como):
     """A assinatura fica ao lado do checkpoint, e a retomada a encontra."""
     ckpt = tmp_path / "ckpt.csv"

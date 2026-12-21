@@ -10,8 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import ErroIlegivel
 from pydantic import BaseModel, Field
-from typing_extensions import override
 
 from dataframeit import llm as llm_module
 from dataframeit.core import dataframeit
@@ -45,10 +45,7 @@ def _llm_falso():
 def test_sem_busca_modelo_e_structured_output_uma_vez(parallel_requests):
     llm = _llm_falso()
 
-    with (
-        patch("dataframeit.llm._create_langchain_llm", return_value=llm) as criar,
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.llm._create_langchain_llm", return_value=llm) as criar:
         resultado = dataframeit(
             pd.DataFrame({"texto": TEXTOS}),
             Resposta,
@@ -165,13 +162,6 @@ def _parada(alvo, resto):
     )
 
 
-class _ErroIlegivel(Exception):
-    @override
-    def __str__(self):
-        msg = "str quebrado"
-        raise RuntimeError(msg)
-
-
 def _executar(df, modelo, parallel_requests, falha=None, erro=None, **kwargs):
     """Roda com o provider e o agente falsos; `falha` é o ponto de montagem que levanta `erro`.
 
@@ -203,8 +193,6 @@ def _executar(df, modelo, parallel_requests, falha=None, erro=None, **kwargs):
             "langchain.agents.create_agent", falhar if falha == "agente de busca" else create_agent
         ),
         patch("dataframeit.agent.get_provider", return_value=provider),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")
@@ -255,12 +243,12 @@ def test_falha_de_montagem_sem_texto_tambem_interrompe(parallel_requests):
         Resposta,
         parallel_requests,
         "modelo",
-        erro=_ErroIlegivel(),
+        erro=ErroIlegivel(),
     )
 
     assert resultado["_dataframeit_status"].isna().all()
     assert aviso.startswith(
-        _parada("do modelo", f"_ErroIlegivel: _ErroIlegivel(). {len(TEXTOS)} linha(s) ficaram")
+        _parada("do modelo", f"ErroIlegivel: ErroIlegivel(). {len(TEXTOS)} linha(s) ficaram")
     )
 
 

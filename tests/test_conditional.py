@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_busca import config_de_busca
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, create_model
 from pydantic.json_schema import JsonDict
 
@@ -36,7 +37,7 @@ from dataframeit.conditional import (
     topological_sort,
 )
 from dataframeit.core import _executed_form, _validate_processed_rows, _validated_where_same
-from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig
+from dataframeit.llm import SearchGroupConfig
 
 
 class TestGetNestedValue:
@@ -573,24 +574,6 @@ class ModeloPessoaCondicional(BaseModel):
     razao_social: str | None = Field(None, json_schema_extra=_CONDICAO_PJ)
 
 
-def _config_por_grupo(grupos):
-
-    return LLMConfig(
-        model="teste",
-        provider="teste",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(
-            enabled=True,
-            per_field=True,
-            groups={nome: SearchGroupConfig(fields=campos) for nome, campos in grupos.items()},
-        ),
-    )
-
-
 def _call_agent_falso(valores, chamadas):
     """Simula call_agent: registra os campos pedidos e devolve `valores`."""
 
@@ -612,7 +595,7 @@ class TestCondicaoNoModoPorGrupo:
 
         chamadas = []
         valores = {"tipo": "pf", "cpf": "123", "cnpj": "999", "razao_social": "XYZ"}
-        config = _config_por_grupo({"empresa": ["cnpj", "razao_social"]})
+        config = config_de_busca(per_field=True, groups={"empresa": ["cnpj", "razao_social"]})
 
         with patch(
             "dataframeit.agent.call_agent", side_effect=_call_agent_falso(valores, chamadas)
@@ -634,7 +617,7 @@ class TestCondicaoNoModoPorGrupo:
 
         chamadas = []
         valores = {"tipo": "pj", "cpf": "123", "cnpj": "999", "razao_social": "XYZ"}
-        config = _config_por_grupo({"documentos": ["cpf", "cnpj"]})
+        config = config_de_busca(per_field=True, groups={"documentos": ["cpf", "cnpj"]})
 
         with patch(
             "dataframeit.agent.call_agent", side_effect=_call_agent_falso(valores, chamadas)
@@ -652,7 +635,7 @@ class TestCondicaoNoModoPorGrupo:
 
         chamadas = []
         valores = {"tipo": "pj", "cpf": "123", "cnpj": "999", "razao_social": "XYZ"}
-        config = _config_por_grupo({"identificacao": ["tipo", "cpf"]})
+        config = config_de_busca(per_field=True, groups={"identificacao": ["tipo", "cpf"]})
 
         with patch(
             "dataframeit.agent.call_agent", side_effect=_call_agent_falso(valores, chamadas)
@@ -674,7 +657,7 @@ class TestCondicaoNoModoPorGrupo:
                 None, json_schema_extra={"condition": {"field": "b", "exists": True}}
             )
 
-        config = _config_por_grupo({"g": ["a", "c"]})
+        config = config_de_busca(per_field=True, groups={"g": ["a", "c"]})
 
         with (
             patch("dataframeit.agent.call_agent") as call_agent,
@@ -687,7 +670,7 @@ class TestCondicaoNoModoPorGrupo:
 
         chamadas = []
         valores = {"tipo": "pj", "cpf": "123", "cnpj": "999", "razao_social": "XYZ"}
-        config = _config_por_grupo({"empresa": ["razao_social", "cnpj"]})
+        config = config_de_busca(per_field=True, groups={"empresa": ["razao_social", "cnpj"]})
 
         with patch(
             "dataframeit.agent.call_agent", side_effect=_call_agent_falso(valores, chamadas)
@@ -743,8 +726,6 @@ class TestCondicaoForaDoModoPorCampo:
     def test_condition_sem_search_per_field_levanta_erro(self, opcoes_busca):
 
         with (
-            patch("dataframeit.core.validate_provider_dependencies"),
-            patch("dataframeit.core.validate_search_dependencies"),
             patch("dataframeit.core.call_langchain", return_value=_RESPOSTA_PF) as call_langchain,
             patch("dataframeit.agent.call_agent", return_value=_RESPOSTA_PF) as call_agent,
             pytest.raises(ValueError, match="search_per_field=True"),
@@ -765,7 +746,6 @@ class TestCondicaoForaDoModoPorCampo:
             b: str = Field(json_schema_extra={"depends_on": ["a"]})
 
         with (
-            patch("dataframeit.core.validate_provider_dependencies"),
             patch(
                 "dataframeit.core.call_langchain",
                 return_value={"data": {"a": "1", "b": "2"}, "usage": None},
@@ -788,11 +768,7 @@ class TestCondicaoForaDoModoPorCampo:
 def _executar_por_campo(modelo, valores):
     """Roda dataframeit por campo com call_agent falso; devolve a linha e os campos pedidos."""
     chamadas = []
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", side_effect=_call_agent_falso(valores, chamadas)),
-    ):
+    with patch("dataframeit.agent.call_agent", side_effect=_call_agent_falso(valores, chamadas)):
         resultado = dataframeit(
             pd.DataFrame({"texto": ["x"]}),
             questions=modelo,
@@ -918,8 +894,6 @@ class TestCondicaoPelaApi:
             detalhe: str | None = Field(None, json_schema_extra=configuracao)
 
         with (
-            patch("dataframeit.core.validate_provider_dependencies"),
-            patch("dataframeit.core.validate_search_dependencies"),
             patch("dataframeit.agent.call_agent") as call_agent,
             pytest.raises(ValueError, match="Campo 'detalhe'"),
         ):
@@ -950,8 +924,6 @@ class TestCondicaoPelaApi:
             detalhe: str | None = Field(None, json_schema_extra={"condition": condicao})
 
         with (
-            patch("dataframeit.core.validate_provider_dependencies"),
-            patch("dataframeit.core.validate_search_dependencies"),
             patch("dataframeit.agent.call_agent") as call_agent,
             pytest.raises(ValueError, match="Campo 'detalhe' tem 'condition'"),
         ):
@@ -973,7 +945,6 @@ def test_modelo_auto_referente_e_validado_sem_laco():
         filhos: list["No"] = []
 
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch(
             "dataframeit.core.call_langchain",
             return_value={"data": {"nome": "raiz", "filhos": []}, "usage": None},
@@ -1475,8 +1446,6 @@ def test_caminho_aninhado_inexistente_falha_antes_de_processar():
     )
 
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         patch("dataframeit.agent.call_agent") as call_agent,
         pytest.raises(ValueError, match=re.escape("inexistentes: ['endereco.cidadee']")),
     ):
@@ -1673,8 +1642,6 @@ def _rodar_com_parada(modelo, parar_em=None, df=None, **kwargs):
 
     with (
         patch("dataframeit.agent.call_agent", side_effect=call_agent),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         warnings.catch_warnings(),
     ):
         warnings.simplefilter("ignore")

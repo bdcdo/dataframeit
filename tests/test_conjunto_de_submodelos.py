@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import executa_com_chat
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -164,19 +165,7 @@ def _executa_resposta(resposta, textos=("a",)):
 
 
 def _executa(modelo, resposta, textos=("a",), chat=ChatFalso):
-    chat = chat(modelo, resposta)
-    with (
-        patch("dataframeit.llm.chat_model", return_value=chat),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        saida = dataframeit(
-            pd.DataFrame({"texto": list(textos)}),
-            questions=modelo,
-            prompt="{texto}",
-            provider="openai",
-            track_tokens=False,
-        )
-    return chat, saida
+    return executa_com_chat(modelo, resposta, chat, textos=textos)
 
 
 @pytest.mark.parametrize("modelo", [ConjuntoDeModelo, ConjuntoCongeladoDeModelo])
@@ -324,8 +313,6 @@ def test_agente_de_busca_devolve_o_conjunto_de_submodelos_como_lista():
         patch("dataframeit.llm._create_langchain_llm", return_value=object()),
         patch("langchain.agents.create_agent", return_value=agente),
         patch("dataframeit.agent.get_provider", return_value=provider),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
     ):
         saida = dataframeit(
             pd.DataFrame({"texto": ["a", "b"]}),
@@ -385,10 +372,7 @@ class ChatEmFila(ChatFalso):
 
 def _roda_em_fila(df, modelo, respostas, **opcoes):
     chat = ChatEmFila(modelo, list(respostas))
-    with (
-        patch("dataframeit.llm.chat_model", return_value=chat),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.llm.chat_model", return_value=chat):
         saida = dataframeit(
             df, questions=modelo, prompt="{texto}", provider="openai", track_tokens=False, **opcoes
         )
@@ -471,7 +455,6 @@ def test_retomada_com_chave_de_dict_que_e_submodelo_falha_com_a_mensagem_do_dump
     )
 
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.raises(
             ProviderAbortError,
             match=r"O modelo \w+ tem um set, um frozenset ou uma chave de dict.*"
@@ -1108,8 +1091,6 @@ def test_modo_por_campo_interrompe_quando_o_dump_da_linha_cai():
 
     with (
         patch("dataframeit.agent.call_agent", side_effect=responde) as chamadas,
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         pytest.warns(UserWarning, match="Execução interrompida.*a chave do dict é um submodelo"),
     ):
         saida = dataframeit(
@@ -1150,8 +1131,6 @@ def test_modo_por_campo_interrompe_antes_das_chamadas_que_faltam_na_linha():
 
     with (
         patch("dataframeit.agent.call_agent", side_effect=responde),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         pytest.warns(UserWarning, match="Execução interrompida.*a chave do dict é um submodelo"),
     ):
         saida = dataframeit(

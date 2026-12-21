@@ -41,7 +41,6 @@ def test_aviso_da_linha_aponta_a_chamada_sob_trampolim(parallel_requests):
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=ValueError("falha observável")),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")

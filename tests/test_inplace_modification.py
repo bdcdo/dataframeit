@@ -29,7 +29,6 @@ def test_no_warnings():
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=_resposta),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")
@@ -67,7 +66,6 @@ def test_retomada_de_fatia_nao_avisa_escrita_em_fatia(pendente):
             "dataframeit.core.call_langchain",
             return_value={"data": {"itens": ["z"]}, "usage": None},
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         resultado = dataframeit(fatia, ModeloComLista, PROMPT, resume=True, max_retries=1)
 
