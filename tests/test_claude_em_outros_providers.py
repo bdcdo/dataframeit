@@ -457,8 +457,14 @@ def test_dataframeit_com_o_claude_no_bedrock(monkeypatch):
     [("bedrock_converse", "us.amazon.nova-pro-v1:0"), ("bedrock", "meta.llama3-70b-instruct-v1:0")],
 )
 def test_modelo_que_nao_e_o_claude_segue_o_padrao_da_integracao(provider, model):
-    """No Bedrock, o Nova e o Llama não passam pela regra do Claude."""
-    assert forces_tool_choice(chat_model(_config(provider, model))) is True
+    """No Bedrock, o Nova e o Llama não passam pelas regras do Claude.
+
+    A integração força a ferramenta, e o prompt não ganha o marcador de cache.
+    """
+    modelo = chat_model(_config(provider, model))
+
+    assert forces_tool_choice(modelo) is True
+    assert prompt_cache_marker(modelo) is None
 
 
 def test_converse_forca_a_ferramenta_fora_do_claude(monkeypatch):
@@ -514,14 +520,6 @@ def test_parte_fixa_marcada_para_o_cache(monkeypatch, provider, model, model_kwa
     else:
         assert conteudo[0]["cache_control"] == MARCA
         assert "cache_control" not in conteudo[1]
-
-
-@pytest.mark.parametrize(
-    ("provider", "model"),
-    [("bedrock_converse", "us.amazon.nova-pro-v1:0"), ("bedrock", "meta.llama3-70b-instruct-v1:0")],
-)
-def test_modelo_que_nao_e_o_claude_nao_recebe_o_marcador_do_claude(provider, model):
-    assert prompt_cache_marker(chat_model(_config(provider, model))) is None
 
 
 # =============================================================================

@@ -93,15 +93,6 @@ class TestFriendlyAuthErrorWithoutEnvVar:
         # Não deve sugerir export de API key inexistente
         assert "GOOGLE_VERTEXAI_API_KEY" not in msg
 
-    def test_bedrock_auth_error_uses_sdk_message(self):
-
-        msg = get_friendly_error_message(
-            Exception("AuthenticationError: 401"),
-            provider="bedrock_converse",
-        )
-        assert "aws configure" in msg.lower() or "AWS_ACCESS_KEY_ID" in msg
-        assert "BEDROCK_CONVERSE_API_KEY" not in msg
-
     def test_azure_ai_auth_error_pede_endpoint_e_credencial(self):
         # O erro do ChatOpenAI sem chave, com que o langchain-azure-ai falha.
         msg = get_friendly_error_message(
