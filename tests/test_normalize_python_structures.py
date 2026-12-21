@@ -117,15 +117,15 @@ class Ponto(NamedTuple):
 @pytest.mark.parametrize(
     "anotacao",
     [
-        list,
-        list[str],
-        list[int],
+        pytest.param(list, id="list"),
+        pytest.param(list[str], id="list_str"),
+        pytest.param(list[int], id="list_int"),
         pytest.param(list[str] | None, id="list_ou_none"),
-        dict,
-        dict[str, int],
+        pytest.param(dict, id="dict"),
+        pytest.param(dict[str, int], id="dict_str_int"),
         pytest.param(dict[str, int] | None, id="dict_ou_none"),
-        tuple,
-        tuple[int, str],
+        pytest.param(tuple, id="tuple"),
+        pytest.param(tuple[int, str], id="tuple_int_str"),
         Sequence[str],
         MutableSequence[str],
         set[str],
@@ -175,7 +175,7 @@ class CorTexto(StrEnum):
     ],
 )
 def test_is_complex_type_escalar_texto_e_bytes_nao_sao_estrutura(anotacao):
-    """O str e o bytes são Sequence para o collections.abc, mas a célula guarda o valor inteiro."""
+    """Escalar não é estrutura, nem texto e bytes, que são Sequence para o collections.abc."""
     assert is_complex_type(anotacao) is False
 
 
@@ -233,26 +233,15 @@ def test_normalize_value_json_vira_estrutura(texto, esperado):
 @pytest.mark.parametrize(
     "valor",
     [
-        [1, 2, 3],
-        {"a": 1},
-        None,
-        "texto normal",
-        "   ",
-        42,
-        3.14,
-        "[1, 2, 3",
-        "[Nota do editor] Este é um texto",
-    ],
-    ids=[
-        "lista",
-        "dict",
-        "none",
-        "texto",
-        "so_espacos",
-        "int",
-        "float",
-        "json_incompleto",
-        "colchete_sem_json",
+        pytest.param([1, 2, 3], id="lista"),
+        pytest.param({"a": 1}, id="dict"),
+        pytest.param(None, id="none"),
+        pytest.param("texto normal", id="texto"),
+        pytest.param("   ", id="so_espacos"),
+        pytest.param(42, id="int"),
+        pytest.param(3.14, id="float"),
+        pytest.param("[1, 2, 3", id="json_incompleto"),
+        pytest.param("[Nota do editor] Este é um texto", id="colchete_sem_json"),
     ],
 )
 def test_normalize_value_volta_intacto(valor):

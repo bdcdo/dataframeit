@@ -131,11 +131,11 @@ def test_no_checkpoint_when_params_none(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("batch_size", "arquivo"),
-    [(10, None), (None, "x.csv")],
+    ("batch_size", "com_caminho"),
+    [(10, False), (None, True)],
     ids=["batch_size_sem_caminho", "caminho_sem_batch_size"],
 )
-def test_validation_batch_size_e_checkpoint_path_vem_juntos(batch_size, arquivo, tmp_path):
+def test_validation_batch_size_e_checkpoint_path_vem_juntos(batch_size, com_caminho, tmp_path):
     df = pd.DataFrame({"texto": ["a"]})
     with (
         patch("dataframeit.core.validate_provider_dependencies"),
@@ -146,7 +146,7 @@ def test_validation_batch_size_e_checkpoint_path_vem_juntos(batch_size, arquivo,
             questions=SimpleModel,
             prompt="Teste {texto}",
             batch_size=batch_size,
-            checkpoint_path=tmp_path / arquivo if arquivo else None,
+            checkpoint_path=tmp_path / "x.csv" if com_caminho else None,
         )
 
 
