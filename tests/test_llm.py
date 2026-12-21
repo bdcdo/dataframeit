@@ -322,25 +322,14 @@ class TestCallLangchain:
 
         assert result["usage"]["reasoning_tokens"] == 0
 
-    def test_raw_sem_usage_metadata_retorna_usage_none(self):
+    @pytest.mark.parametrize(
+        "raw",
+        # Nem todo provider expõe usage_metadata: sem o atributo ou com None, usage é None.
+        [SimpleNamespace(), SimpleNamespace(usage_metadata=None)],
+        ids=["sem_atributo", "none"],
+    )
+    def test_sem_usage_metadata_retorna_usage_none(self, raw):
 
-        raw = SimpleNamespace()  # sem atributo usage_metadata
-        structured_llm = MagicMock()
-        structured_llm.invoke.return_value = {
-            "parsed": SampleModel(campo="x"),
-            "raw": raw,
-            "parsing_error": None,
-        }
-
-        with _patch_call_langchain(structured_llm):
-            result = call_langchain("t", SampleModel, "{texto}", _make_config())
-
-        assert result["usage"] is None
-
-    def test_usage_metadata_vazio_retorna_usage_none(self):
-        """usage_metadata=None (nao todo provider o expoe) -> usage None."""
-
-        raw = SimpleNamespace(usage_metadata=None)
         structured_llm = MagicMock()
         structured_llm.invoke.return_value = {
             "parsed": SampleModel(campo="x"),
