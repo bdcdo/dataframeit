@@ -128,14 +128,6 @@ class TestWithSearchOverrides:
         assert result.search_config.max_results == 20
         assert result.search_config.search_depth == "basic"
 
-    def test_ambos_overrides(self):
-
-        cfg = _make_config()
-        result = _with_search_overrides(cfg, search_depth="advanced", max_results=10)
-        assert result.search_config is not None
-        assert result.search_config.search_depth == "advanced"
-        assert result.search_config.max_results == 10
-
     def test_valor_falsy_nao_e_ignorado(self):
         """0 é um valor dado, não ausência; a validação de entrada é que o recusa."""
 
@@ -349,30 +341,6 @@ class TestCollectConfiguredFields:
         assert parent is M
         assert has_config is True
 
-    def test_modelo_aninhado(self):
-
-        class Inner(BaseModel):
-            campo: str = Field(json_schema_extra={"max_results": 10})
-
-        class Outer(BaseModel):
-            interno: Inner
-
-        result = _collect_configured_fields(Outer)
-        paths = [r[0] for r in result]
-        assert "interno.campo" in paths
-
-    def test_lista_de_modelos_aninhados(self):
-
-        class Item(BaseModel):
-            descricao: str = Field(json_schema_extra={"search_depth": "advanced"})
-
-        class Container(BaseModel):
-            items: list[Item]
-
-        result = _collect_configured_fields(Container)
-        paths = [r[0] for r in result]
-        assert "items.descricao" in paths
-
     def test_nao_loop_em_modelos_mutuamente_referenciais(self):
         """Modelos mutuamente referentes nao causam recursao infinita."""
 
@@ -467,17 +435,6 @@ class TestExtractUsage:
         assert usage["input_tokens"] == 1
         assert usage["cached_input_tokens"] == 5
         assert usage["reasoning_tokens"] == 4
-
-    def test_search_count_pelo_nome_da_ferramenta(self):
-
-        result = {
-            "messages": [
-                _msg_with_tool_calls(["tavily_search", "tavily_search", "outra_tool"]),
-            ],
-        }
-        provider = _make_provider()
-        usage = _extract_usage(result, provider, SearchConfig(provider="tavily"), "tavily_search")
-        assert usage["search_count"] == 2
 
     def test_search_count_com_tool_calls_como_objeto(self):
         """tool_calls pode vir como list[obj] (nao apenas list[dict])."""

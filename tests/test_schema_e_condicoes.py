@@ -294,6 +294,8 @@ class TestValidacaoAntesDeProcessar:
         [
             ({"max_results": 50}, "max_results"),
             ({"max_results": 0}, "max_results"),
+            # bool é subclasse de int, mas True não é um número de resultados.
+            ({"max_results": True}, "max_results"),
             ({"search_depth": "profunda"}, "search_depth"),
         ],
     )
@@ -717,14 +719,6 @@ def test_configuracao_em_lista_de_listas_levanta_erro():
         matriz: list[list[Item]] = []
 
     with pytest.raises(ValueError, match=r"matriz\.x"):
-        _executar(Modelo, use_search=True, search_per_field=True)
-
-
-def test_max_results_booleano_levanta_erro():
-    class Modelo(BaseModel):
-        campo: Optional[str] = Field(None, json_schema_extra={"max_results": True})
-
-    with pytest.raises(ValueError, match="max_results"):
         _executar(Modelo, use_search=True, search_per_field=True)
 
 

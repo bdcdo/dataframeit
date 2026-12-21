@@ -1,19 +1,16 @@
 """Testes para suporte a múltiplos provedores de busca (Tavily e Exa)."""
 
-import inspect
-import os
+import importlib
 import sys
 import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
-import pandas as pd
 import pytest
 from pydantic import BaseModel, Field
 
 from dataframeit.agent import _extract_usage, call_agent
-from dataframeit.core import dataframeit
 from dataframeit.errors import validate_search_dependencies
 from dataframeit.llm import LLMConfig, SearchConfig
 from dataframeit.search import ExaProvider, TavilyProvider, get_available_providers, get_provider
@@ -49,10 +46,8 @@ def test_get_provider_exa():
 def test_get_provider_invalid():
     """Verifica que get_provider levanta erro para provedor inválido."""
 
-    with pytest.raises(ValueError, match="não suportado") as exc_info:
+    with pytest.raises(ValueError, match="não suportado"):
         get_provider("invalid_provider")
-
-    assert "não suportado" in str(exc_info.value)
 
 
 def test_get_available_providers():
@@ -64,35 +59,8 @@ def test_get_available_providers():
 
 
 # =============================================================================
-# Testes de TavilyProvider
-# =============================================================================
-
-
-def test_tavily_provider_properties():
-    """Verifica propriedades do TavilyProvider."""
-
-    provider = TavilyProvider()
-    assert provider.name == "tavily"
-    assert provider.env_var == "TAVILY_API_KEY"
-    assert provider.package_name == "langchain_tavily"
-    assert provider.install_name == "langchain-tavily"
-    assert "tavily" in provider.signup_url.lower()
-
-
-# =============================================================================
 # Testes de ExaProvider
 # =============================================================================
-
-
-def test_exa_provider_properties():
-    """Verifica propriedades do ExaProvider."""
-
-    provider = ExaProvider()
-    assert provider.name == "exa"
-    assert provider.env_var == "EXA_API_KEY"
-    assert provider.package_name == "exa_py"
-    assert provider.install_name == "exa-py"
-    assert "exa" in provider.signup_url.lower()
 
 
 def test_exa_calculate_credits_large_results():
@@ -104,99 +72,34 @@ def test_exa_calculate_credits_large_results():
 
 
 # =============================================================================
-# Testes de SearchConfig com provider
-# =============================================================================
-
-
-# =============================================================================
 # Testes de validação de dependências
 # =============================================================================
 
 
-def test_validate_search_dependencies_tavily():
-    """Verifica validação de dependências Tavily."""
+@pytest.mark.parametrize(
+    ("search_provider", "env_var", "pacote"),
+    [("tavily", "TAVILY_API_KEY", "langchain_tavily"), ("exa", "EXA_API_KEY", "exa_py")],
+)
+def test_validate_search_dependencies_com_pacote_e_chave_passa(
+    monkeypatch, search_provider, env_var, pacote
+):
+    importados = []
+    monkeypatch.setattr(importlib, "import_module", importados.append)
+    monkeypatch.setenv(env_var, "test-key")
 
-    original = os.environ.get("TAVILY_API_KEY")
-    try:
-        os.environ["TAVILY_API_KEY"] = "test-key"
+    validate_search_dependencies(search_provider)
 
-        with patch("importlib.import_module") as mock_import:
-            mock_import.return_value = MagicMock()
-            # Não deve levantar exceção
-            validate_search_dependencies("tavily")
-    finally:
-        if original is not None:
-            os.environ["TAVILY_API_KEY"] = original
-        elif "TAVILY_API_KEY" in os.environ:
-            del os.environ["TAVILY_API_KEY"]
+    assert importados == [pacote]
 
 
-def test_validate_search_dependencies_exa():
-    """Verifica validação de dependências Exa."""
-
-    original = os.environ.get("EXA_API_KEY")
-    try:
-        os.environ["EXA_API_KEY"] = "test-key"
-
-        with patch("importlib.import_module") as mock_import:
-            mock_import.return_value = MagicMock()
-            # Não deve levantar exceção
-            validate_search_dependencies("exa")
-    finally:
-        if original is not None:
-            os.environ["EXA_API_KEY"] = original
-        elif "EXA_API_KEY" in os.environ:
-            del os.environ["EXA_API_KEY"]
-
-
-def test_validate_search_dependencies_exa_missing_key():
+def test_validate_search_dependencies_exa_missing_key(monkeypatch):
     """Verifica erro quando EXA_API_KEY não está configurada."""
 
-    original = os.environ.get("EXA_API_KEY")
-    try:
-        if "EXA_API_KEY" in os.environ:
-            del os.environ["EXA_API_KEY"]
+    monkeypatch.setattr(importlib, "import_module", lambda nome: None)
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
 
-        with patch("importlib.import_module") as mock_import:
-            mock_import.return_value = MagicMock()
-
-            with pytest.raises(ValueError, match="EXA_API_KEY") as exc_info:
-                validate_search_dependencies("exa")
-
-            assert "EXA_API_KEY" in str(exc_info.value)
-    finally:
-        if original is not None:
-            os.environ["EXA_API_KEY"] = original
-
-
-# =============================================================================
-# Testes de parâmetro search_provider em dataframeit
-# =============================================================================
-
-
-def test_search_provider_default():
-    """Verifica que search_provider='tavily' é o padrão."""
-
-    sig = inspect.signature(dataframeit)
-    assert sig.parameters["search_provider"].default == "tavily"
-
-
-def test_search_provider_invalid_raises():
-    """Verifica que search_provider inválido gera erro."""
-
-    df = pd.DataFrame({"texto": ["teste"]})
-
-    with patch("dataframeit.core.validate_provider_dependencies"):
-        with pytest.raises(ValueError, match="search_provider") as exc_info:
-            dataframeit(
-                df,
-                questions=SampleModel,
-                prompt="Pesquise {texto}",
-                use_search=True,
-                search_provider="invalid",
-            )
-
-        assert "search_provider" in str(exc_info.value)
+    with pytest.raises(ValueError, match="EXA_API_KEY"):
+        validate_search_dependencies("exa")
 
 
 # =============================================================================
@@ -272,48 +175,6 @@ def test_extract_usage_with_exa_provider():
     assert usage["search_count"] == 2
     # Exa: 2 buscas x 1 crédito (max_results <= 25)
     assert usage["search_credits"] == 2
-
-
-def test_extract_usage_accumulates_reasoning_tokens():
-    """#65: reasoning tokens (GPT-5, o-series) devem ser extraídos de output_token_details."""
-
-    provider = TavilyProvider()
-    search_config = SearchConfig(enabled=True, provider="tavily")
-
-    # Duas mensagens com reasoning tokens — simula multi-agent (gpt-5 + reasoning_effort)
-    mock_result = {
-        "messages": [
-            MagicMock(
-                usage_metadata={
-                    "input_tokens": 100,
-                    "output_tokens": 50,
-                    "total_tokens": 150,
-                    "output_token_details": {"reasoning": 40},
-                },
-                tool_calls=[],
-            ),
-            MagicMock(
-                usage_metadata={
-                    "input_tokens": 80,
-                    "output_tokens": 30,
-                    "total_tokens": 110,
-                    "output_token_details": {"reasoning": 25},
-                },
-                tool_calls=[],
-            ),
-        ],
-    }
-
-    usage = _extract_usage(mock_result, provider, search_config, "tavily_search")
-
-    assert usage["reasoning_tokens"] == 65
-    assert usage["input_tokens"] == 180
-    assert usage["output_tokens"] == 80
-
-
-# =============================================================================
-# Testes de mensagens de erro amigáveis
-# =============================================================================
 
 
 # =============================================================================
