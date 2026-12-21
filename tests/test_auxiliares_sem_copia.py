@@ -11,12 +11,13 @@ from typing_extensions import override
 _TESTS_DIR = Path(__file__).resolve().parent
 _MIN_LINHAS_AUXILIAR = 3
 _BASES_DE_SCHEMA = frozenset({"BaseModel", "Enum", "IntEnum", "NamedTuple", "StrEnum", "TypedDict"})
-_PATCHES_AUTOUSE = frozenset(
+_ALVOS_AUTOUSE = frozenset(
     {
-        "patch('dataframeit.core.validate_provider_dependencies')",
-        "patch('dataframeit.core.validate_search_dependencies')",
+        "dataframeit.core.validate_provider_dependencies",
+        "dataframeit.core.validate_search_dependencies",
     }
 )
+_ATRIBUTOS_AUTOUSE = frozenset({"validate_provider_dependencies", "validate_search_dependencies"})
 
 
 class _SemAnotacoes(ast.NodeTransformer):
@@ -65,7 +66,7 @@ def _chave_do_auxiliar(no: ast.stmt) -> str | None:
         corpo_bruto = list(normalizado.body)
     elif isinstance(no, ast.ClassDef) and not no.name.startswith("Test"):
         bases = [ast.unparse(base) for base in no.bases]
-        if any(base in _BASES_DE_SCHEMA for base in bases):
+        if any(base.rsplit(".", 1)[-1] in _BASES_DE_SCHEMA for base in bases):
             return None
         normalizado = _SemAnotacoes().visit(no)
         assert isinstance(normalizado, ast.ClassDef)
@@ -105,15 +106,35 @@ def test_nenhum_auxiliar_de_nivel_de_modulo_tem_copia_identica_em_outro_arquivo(
     )
 
 
+def _eh_patch_redundante(item: ast.withitem) -> bool:
+    if item.optional_vars is not None or not isinstance(item.context_expr, ast.Call):
+        return False
+    chamada = item.context_expr
+    alvo = ast.unparse(chamada.func)
+    if alvo in {"patch", "unittest.mock.patch"} and len(chamada.args) == 1:
+        arg = chamada.args[0]
+        return (
+            isinstance(arg, ast.Constant) and arg.value in _ALVOS_AUTOUSE and not chamada.keywords
+        )
+    if alvo in {"patch.object", "unittest.mock.patch.object"} and len(chamada.args) == 2:
+        segundo = chamada.args[1]
+        return (
+            isinstance(segundo, ast.Constant)
+            and segundo.value in _ATRIBUTOS_AUTOUSE
+            and not chamada.keywords
+        )
+    return False
+
+
 def test_nenhum_teste_repete_patch_de_validate_dependencies_ja_coberto_pelo_conftest():
     """`conftest.py` já desliga o preflight de dependências no `core.dataframeit`."""
     redundantes = [
         f"{caminho.name}:{item.context_expr.lineno}"
         for caminho in sorted(_TESTS_DIR.glob("*.py"))
         for no in ast.walk(ast.parse(caminho.read_text(encoding="utf-8"), filename=str(caminho)))
-        if isinstance(no, ast.With)
+        if isinstance(no, (ast.With, ast.AsyncWith))
         for item in no.items
-        if item.optional_vars is None and ast.unparse(item) in _PATCHES_AUTOUSE
+        if _eh_patch_redundante(item)
     ]
 
     assert redundantes == [], (

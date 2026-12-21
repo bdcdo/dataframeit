@@ -351,7 +351,7 @@ def test_busca_bloqueada_pelo_teto_nao_conta(monkeypatch):
 @pytest.mark.parametrize("valor", [0, True, 2.5])
 def test_max_search_calls_invalido(valor):
     with pytest.raises(ValueError, match="max_search_calls"):
-        executar_com_busca(Resposta, max_search_calls=valor)
+        executar_com_busca(Resposta, sem_chamadas=True, max_search_calls=valor)
 
 
 @pytest.mark.parametrize("valor", [3, np.int64(3)], ids=["int", "int_do_numpy"])
@@ -392,7 +392,7 @@ def test_max_search_calls_invalido_por_campo():
         a: str = Field(json_schema_extra={"max_search_calls": 0})
 
     with pytest.raises(ValueError, match="Campo 'a': max_search_calls"):
-        executar_com_busca(Modelo, search_per_field=True)
+        executar_com_busca(Modelo, sem_chamadas=True, search_per_field=True)
 
 
 @pytest.mark.parametrize("chave", ["prompt", "prompt_replace", "prompt_append"])
@@ -405,13 +405,13 @@ def test_prompt_nao_texto_por_campo_e_recusado_antes_de_processar(chave):
         itens: list[Item] = []
 
     with pytest.raises(ValueError, match=f"Campo 'a': {chave} deve ser texto, não int"):
-        executar_com_busca(Modelo, search_per_field=True)
+        executar_com_busca(Modelo, sem_chamadas=True, search_per_field=True)
 
     class SoAninhado(BaseModel):
         itens: list[Item] = []
 
     with pytest.raises(ValueError, match=f"Campo 'itens.nome': {chave} deve ser texto, não list"):
-        executar_com_busca(SoAninhado, search_per_field=True)
+        executar_com_busca(SoAninhado, sem_chamadas=True, search_per_field=True)
 
 
 def test_prompt_none_por_campo_e_aceito():
@@ -430,6 +430,7 @@ def test_prompt_nao_texto_por_grupo_e_recusado_antes_de_processar():
     with pytest.raises(ValueError, match="Grupo 'g': prompt deve ser texto, não int"):
         executar_com_busca(
             Modelo,
+            sem_chamadas=True,
             search_per_field=True,
             search_groups={"g": {"fields": ["b", "c"], "prompt": 123}},
         )
@@ -459,6 +460,7 @@ def test_max_search_calls_invalido_por_grupo():
     with pytest.raises(ValueError, match="max_search_calls"):
         executar_com_busca(
             Modelo,
+            sem_chamadas=True,
             search_per_field=True,
             search_groups={"g": {"fields": ["b", "c"], "max_search_calls": 0}},
         )

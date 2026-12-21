@@ -189,9 +189,7 @@ class TestValidacaoAntesDeProcessar:
             campo: Optional[str] = Field(None, json_schema_extra=extra)
 
         with pytest.raises(ValueError, match=trecho):
-            executar_com_busca(
-                sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-            )
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_prompt_de_grupo_so_espacos_e_recusado_antes_da_linha(self):
         class Modelo(BaseModel):
@@ -201,7 +199,6 @@ class TestValidacaoAntesDeProcessar:
             executar_com_busca(
                 sem_chamadas=True,
                 questions=Modelo,
-                use_search=True,
                 search_per_field=True,
                 search_groups={"g": {"fields": ["campo"], "prompt": "  "}},
             )
@@ -230,7 +227,7 @@ class TestValidacaoAntesDeProcessar:
     @pytest.mark.parametrize(
         "opcoes",
         [
-            {},
+            {"use_search": False},
             {"use_search": True, "search_per_field": True},
         ],
     )
@@ -249,9 +246,7 @@ class TestValidacaoAntesDeProcessar:
             itens: list[Item] = []
 
         with pytest.raises(ValueError, match=r"itens\.valor"):
-            executar_com_busca(
-                sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-            )
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     @pytest.mark.parametrize(
         ("extra", "trecho"),
@@ -268,9 +263,7 @@ class TestValidacaoAntesDeProcessar:
             campo: Optional[str] = Field(None, json_schema_extra=extra)
 
         with pytest.raises(ValueError, match=trecho):
-            executar_com_busca(
-                sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-            )
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_override_invalido_em_campo_aninhado_levanta_erro(self):
         class Interno(BaseModel):
@@ -280,9 +273,7 @@ class TestValidacaoAntesDeProcessar:
             interno: Optional[Interno] = None
 
         with pytest.raises(ValueError, match=r"interno\.campo"):
-            executar_com_busca(
-                sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-            )
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_dependencia_circular_levanta_erro_antes_das_linhas(self):
         class Modelo(BaseModel):
@@ -294,9 +285,7 @@ class TestValidacaoAntesDeProcessar:
             )
 
         with pytest.raises(ValueError, match="circular"):
-            executar_com_busca(
-                sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-            )
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_dependencia_circular_entre_grupo_e_campo_levanta_erro(self):
         class Modelo(BaseModel):
@@ -312,7 +301,6 @@ class TestValidacaoAntesDeProcessar:
             executar_com_busca(
                 sem_chamadas=True,
                 questions=Modelo,
-                use_search=True,
                 search_per_field=True,
                 search_groups={"g": {"fields": ["a", "b"]}},
             )
@@ -328,15 +316,13 @@ class TestValidacaoAntesDeProcessar:
             itens: list[Item] = []
 
         with pytest.raises(ValueError, match=r"itens\.subs\.x"):
-            executar_com_busca(
-                sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-            )
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     @pytest.mark.parametrize(
         ("opcoes", "falta"),
         [
-            ({}, "use_search=True e search_per_field=True"),
-            ({"search_per_field": True}, "use_search=True"),
+            ({"use_search": False}, "use_search=True e search_per_field=True"),
+            ({"use_search": False, "search_per_field": True}, "use_search=True"),
             ({"use_search": True}, "search_per_field=True"),
         ],
     )
@@ -677,9 +663,7 @@ def test_condition_em_lista_com_referencia_adiantada_levanta_erro():
         itens: list["Item"] = []
 
     with pytest.raises(ValueError, match=r"itens\.valor"):
-        executar_com_busca(
-            sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-        )
+        executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
 
 def test_configuracao_em_lista_de_listas_levanta_erro():
@@ -690,9 +674,7 @@ def test_configuracao_em_lista_de_listas_levanta_erro():
         matriz: list[list[Item]] = []
 
     with pytest.raises(ValueError, match=r"matriz\.x"):
-        executar_com_busca(
-            sem_chamadas=True, questions=Modelo, use_search=True, search_per_field=True
-        )
+        executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
 
 def test_mesmo_modelo_em_dois_campos_e_coletado_nos_dois():

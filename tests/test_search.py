@@ -47,7 +47,7 @@ from dataframeit.core import (
 from dataframeit.errors import (
     NON_RECOVERABLE_ERRORS,
 )
-from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig, Usage
+from dataframeit.llm import SearchConfig, SearchGroupConfig, Usage
 from dataframeit.search import TavilyProvider
 from dataframeit.utils import (
     ORIGINAL_TYPE_PANDAS_DF,
@@ -110,7 +110,7 @@ def test_padrao_dos_parametros_de_busca(parametro, padrao):
 )
 def test_use_search_valida_os_parametros(opcoes, trecho):
     with pytest.raises(ValueError, match=trecho):
-        executar_com_busca(MedicamentoInfo, sem_chamadas=True, use_search=True, **opcoes)
+        executar_com_busca(MedicamentoInfo, sem_chamadas=True, **opcoes)
 
 
 # =============================================================================
@@ -146,17 +146,7 @@ def test_search_agent_uses_initialized_model(monkeypatch):
         sys.modules, "langchain_tavily", types.SimpleNamespace(TavilySearch=DummyTavily)
     )
 
-    config = LLMConfig(
-        model="gpt-4o-mini",
-        provider="openai",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-        model_kwargs={},
-        search_config=SearchConfig(enabled=True),
-    )
+    config = config_de_busca(model="gpt-4o-mini", provider="openai")
 
     result = call_agent("teste", TestOutput, "Responda {texto}", config)
 
@@ -1483,7 +1473,7 @@ def test_aviso_por_campo_conta_os_agentes_da_linha_em_sequencia():
     )
 
 
-def test_aviso_por_campo_estima_o_pico_de_agentes_que_a_execucao_atinge(monkeypatch):
+def test_aviso_por_campo_estima_o_pico_de_agentes_que_a_execucao_atinge():
     """Onze workers e dois campos: o aviso estima 11 agentes, e o pico medido não passa disso."""
     trava = threading.Lock()
     estado = {"ativos": 0, "pico": 0}
@@ -1497,7 +1487,6 @@ def test_aviso_por_campo_estima_o_pico_de_agentes_que_a_execucao_atinge(monkeypa
             estado["ativos"] -= 1
         return {"data": dict.fromkeys(model.model_fields, "x"), "usage": {}}
 
-    monkeypatch.setenv("TAVILY_API_KEY", "falsa")
     df = pd.DataFrame({"texto": [f"t{i}" for i in range(22)]})
     with (
         patch("dataframeit.agent.call_agent", side_effect=agente_falso),

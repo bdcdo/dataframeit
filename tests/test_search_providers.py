@@ -109,8 +109,11 @@ def test_validate_search_dependencies_com_pacote_e_chave_passa(
     monkeypatch.setenv(env_var, "test-key")
 
     validate_search_dependencies(search_provider)
-
-    assert importados == [pacote]
+    if search_provider == "tavily":
+        validate_search_dependencies()
+        assert importados == [pacote, pacote]
+    else:
+        assert importados == [pacote]
 
 
 @pytest.mark.parametrize(

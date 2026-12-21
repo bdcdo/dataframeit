@@ -345,7 +345,7 @@ Limites conhecidos:
 
 - A guarda automática cobra só cópia exata em nível de módulo (3 linhas ou mais) entre arquivos diferentes. Cópias quase iguais, auxiliares aninhados dentro de testes e duplicação de casos de teste continuam sob revisão de PR: aumentar a sensibilidade na guarda geraria falsos positivos em dublês pequenos e validadores de Pydantic específicos de cada teste.
 - Modelos de dados curtos (`BaseModel`, `TypedDict`, `Enum`, `NamedTuple`) repetidos entre arquivos de teste ficam locais a cada arquivo para preservar a leitura autocontida de cada teste e evitar acoplamento entre suítes.
-- Os `_config` específicos dos testes de providers com transporte real (`test_azure.py`, `test_antigravity.py`, `test_cache_de_prompt.py`, `test_claude_em_outros_providers.py`, `test_politica_de_tentativas.py`, `test_saida_estruturada_anthropic.py`) variam provider, credenciais e cliente HTTP de propósito e permanecem locais.
+- Os `_config` específicos dos testes de providers com transporte ou runtime próprios (como `test_azure.py`, `test_antigravity.py`, `test_cache_de_prompt.py`, `test_claude_code.py`, `test_claude_em_outros_providers.py`, `test_codex*.py`, `test_politica_de_tentativas.py` e `test_saida_estruturada_anthropic.py`) variam provider, credenciais e cliente de propósito e permanecem locais.
 - Os testes de `validate_provider_dependencies` continuam distribuídos por área (geral em `test_erros_de_provider.py`, versão mínima em `test_caixas_de_erro.py`, backends próprios em `test_claude_code.py`, `test_codex.py`, `test_antigravity.py` e `test_claude_em_outros_providers.py`), porque cada um depende das fixtures e mocks do respectivo backend.
 
 ## Exemplos

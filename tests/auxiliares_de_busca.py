@@ -101,16 +101,14 @@ def aviso_de_busca(**kwargs: Any) -> str | None:
 def executar_com_busca(
     questions: type[BaseModel],
     *,
+    use_search: bool = True,
     sem_chamadas: bool = False,
     **opcoes: Any,
 ) -> MagicMock:
     """Roda `dataframeit` com `call_agent` e `call_langchain` mockados e devolve o mock de `call_agent`.
 
-    Com `sem_chamadas=True`, `use_search` segue o padrão da API (`False`), e no
-    `finally` o auxiliar confere que nenhum dos dois foi chamado. Sem ele,
-    `use_search` entra como `True` por padrão.
+    Com `sem_chamadas=True`, confere no `finally` que nenhum dos dois foi chamado.
     """
-    opcoes.setdefault("use_search", not sem_chamadas)
     with (
         patch("dataframeit.agent.call_agent") as call_agent,
         patch("dataframeit.core.call_langchain") as call_langchain,
@@ -121,6 +119,7 @@ def executar_com_busca(
                 pd.DataFrame({"texto": ["a"]}),
                 questions=questions,
                 prompt="{texto}",
+                use_search=use_search,
                 track_tokens=False,
                 **opcoes,
             )
