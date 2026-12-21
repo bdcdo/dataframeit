@@ -97,40 +97,6 @@ class ComplexModel(BaseModel):
 # =============================================================================
 
 
-def test_is_complex_type_list():
-    """Testa detecção de tipo list."""
-    assert is_complex_type(list) is True
-    assert is_complex_type(list[str]) is True
-    assert is_complex_type(list[int]) is True
-
-
-def test_is_complex_type_dict():
-    """Testa detecção de tipo dict."""
-    assert is_complex_type(dict) is True
-    assert is_complex_type(dict[str, int]) is True
-
-
-def test_is_complex_type_tuple():
-    """Testa detecção de tipo tuple."""
-    assert is_complex_type(tuple) is True
-    assert is_complex_type(tuple[int, str]) is True
-
-
-def test_is_complex_type_simple():
-    """Testa que tipos simples não são detectados como complexos."""
-    assert is_complex_type(str) is False
-    assert is_complex_type(int) is False
-    assert is_complex_type(float) is False
-    assert is_complex_type(bool) is False
-
-
-def test_is_complex_type_optional():
-    """Testa detecção de Optional com tipo complexo interno."""
-    assert is_complex_type(list[str] | None) is True
-    assert is_complex_type(dict[str, int] | None) is True
-    assert is_complex_type(str | None) is False
-
-
 def test_is_complex_type_annotated_dentro_de_optional():
     """O Pydantic tira o Annotated só do nível de cima da anotação."""
     assert is_complex_type(Annotated[list[str], Field(min_length=1)] | None) is True
@@ -151,6 +117,15 @@ class Ponto(NamedTuple):
 @pytest.mark.parametrize(
     "anotacao",
     [
+        pytest.param(list, id="list"),
+        pytest.param(list[str], id="list_str"),
+        pytest.param(list[int], id="list_int"),
+        pytest.param(list[str] | None, id="list_ou_none"),
+        pytest.param(dict, id="dict"),
+        pytest.param(dict[str, int], id="dict_str_int"),
+        pytest.param(dict[str, int] | None, id="dict_ou_none"),
+        pytest.param(tuple, id="tuple"),
+        pytest.param(tuple[int, str], id="tuple_int_str"),
         Sequence[str],
         MutableSequence[str],
         set[str],
@@ -185,10 +160,22 @@ class CorTexto(StrEnum):
 
 @pytest.mark.parametrize(
     "anotacao",
-    [bytes, bytearray, UserString, CorTexto, Literal["a", "b"], Optional[Literal["a"]]],
+    [
+        str,
+        int,
+        float,
+        bool,
+        pytest.param(str | None, id="str_ou_none"),
+        bytes,
+        bytearray,
+        UserString,
+        CorTexto,
+        Literal["a", "b"],
+        Optional[Literal["a"]],
+    ],
 )
-def test_is_complex_type_texto_e_bytes_nao_sao_estrutura(anotacao):
-    """O str e o bytes são Sequence para o collections.abc, mas a célula guarda o valor inteiro."""
+def test_is_complex_type_escalar_texto_e_bytes_nao_sao_estrutura(anotacao):
+    """Escalar não é estrutura, nem texto e bytes, que são Sequence para o collections.abc."""
     assert is_complex_type(anotacao) is False
 
 
@@ -203,32 +190,20 @@ def test_get_complex_fields_simple_model():
     assert len(fields) == 0
 
 
-def test_get_complex_fields_with_list():
-    """Testa modelo com campo de lista."""
-    fields = get_complex_fields(ModelWithList)
-    assert "itens" in fields
-    assert "quantidade" not in fields
-
-
-def test_get_complex_fields_with_dict():
-    """Testa modelo com campo de dicionário."""
-    fields = get_complex_fields(ModelWithDict)
-    assert "dados" in fields
-    assert "nome" not in fields
-
-
-def test_get_complex_fields_with_tuple():
-    """Testa modelo com campo de tupla."""
-    fields = get_complex_fields(ModelWithTuple)
-    assert "coordenadas" in fields
-    assert "label" not in fields
-
-
-def test_get_complex_fields_optional():
-    """Testa modelo com campo de lista opcional."""
-    fields = get_complex_fields(ModelWithOptionalList)
-    assert "tags" in fields
-    assert "nome" not in fields
+@pytest.mark.parametrize(
+    ("modelo", "complexo", "simples"),
+    [
+        (ModelWithList, "itens", "quantidade"),
+        (ModelWithDict, "dados", "nome"),
+        (ModelWithTuple, "coordenadas", "label"),
+        (ModelWithOptionalList, "tags", "nome"),
+    ],
+    ids=["lista", "dict", "tupla", "lista_opcional"],
+)
+def test_get_complex_fields_separa_o_campo_de_estrutura(modelo, complexo, simples):
+    fields = get_complex_fields(modelo)
+    assert complexo in fields
+    assert simples not in fields
 
 
 # =============================================================================
@@ -236,83 +211,42 @@ def test_get_complex_fields_optional():
 # =============================================================================
 
 
-def test_normalize_value_list_string():
-    """Testa normalização de string JSON para lista."""
-    result = normalize_value("[1, 2, 3]")
-    assert result == [1, 2, 3]
-    assert isinstance(result, list)
+@pytest.mark.parametrize(
+    ("texto", "esperado"),
+    [
+        ("[1, 2, 3]", [1, 2, 3]),
+        ('{"a": 1, "b": 2}', {"a": 1, "b": 2}),
+        ('["item1", "item2", "item3"]', ["item1", "item2", "item3"]),
+        (
+            '[{"nome": "tratamento1"}, {"nome": "tratamento2"}]',
+            [{"nome": "tratamento1"}, {"nome": "tratamento2"}],
+        ),
+    ],
+    ids=["lista", "dict", "lista_de_textos", "aninhado"],
+)
+def test_normalize_value_json_vira_estrutura(texto, esperado):
+    result = normalize_value(texto)
+    assert result == esperado
+    assert type(result) is type(esperado)
 
 
-def test_normalize_value_dict_string():
-    """Testa normalização de string JSON para dict."""
-    result = normalize_value('{"a": 1, "b": 2}')
-    assert result == {"a": 1, "b": 2}
-    assert isinstance(result, dict)
-
-
-def test_normalize_value_list_of_strings():
-    """Testa normalização de lista de strings."""
-    result = normalize_value('["item1", "item2", "item3"]')
-    assert result == ["item1", "item2", "item3"]
-
-
-def test_normalize_value_nested():
-    """Testa normalização de estrutura aninhada."""
-    result = normalize_value('[{"nome": "tratamento1"}, {"nome": "tratamento2"}]')
-    assert result == [{"nome": "tratamento1"}, {"nome": "tratamento2"}]
-
-
-def test_normalize_value_already_list():
-    """Testa que lista já existente não é alterada."""
-    original = [1, 2, 3]
-    result = normalize_value(original)
-    assert result == original
-    assert result is original
-
-
-def test_normalize_value_already_dict():
-    """Testa que dict já existente não é alterado."""
-    original = {"a": 1}
-    result = normalize_value(original)
-    assert result == original
-    assert result is original
-
-
-def test_normalize_value_none():
-    """Testa que None é preservado."""
-    result = normalize_value(None)
-    assert result is None
-
-
-def test_normalize_value_regular_string():
-    """Testa que string normal não é alterada."""
-    result = normalize_value("texto normal")
-    assert result == "texto normal"
-
-
-def test_normalize_value_so_com_espacos_volta_intacto():
-    """Célula só com espaços não é JSON e mantém os espaços, sem virar vazio."""
-    assert normalize_value("   ") == "   "
-
-
-def test_normalize_value_number():
-    """Testa que números não são alterados."""
-    assert normalize_value(42) == 42
-    assert normalize_value(3.14) == 3.14
-
-
-def test_normalize_value_invalid_json():
-    """Testa que JSON inválido retorna a string original."""
-    invalid = "[1, 2, 3"  # Falta o ]
-    result = normalize_value(invalid)
-    assert result == invalid
-
-
-def test_normalize_value_string_starting_with_bracket_not_json():
-    """Testa string que começa com [ mas não é JSON."""
-    text = "[Nota do editor] Este é um texto"
-    result = normalize_value(text)
-    assert result == text
+@pytest.mark.parametrize(
+    "valor",
+    [
+        pytest.param([1, 2, 3], id="lista"),
+        pytest.param({"a": 1}, id="dict"),
+        pytest.param(None, id="none"),
+        pytest.param("texto normal", id="texto"),
+        pytest.param("   ", id="so_espacos"),
+        pytest.param(42, id="int"),
+        pytest.param(3.14, id="float"),
+        pytest.param("[1, 2, 3", id="json_incompleto"),
+        pytest.param("[Nota do editor] Este é um texto", id="colchete_sem_json"),
+    ],
+)
+def test_normalize_value_volta_intacto(valor):
+    """Estrutura, escalar e texto que não é JSON voltam como o próprio objeto recebido."""
+    assert normalize_value(valor) is valor
 
 
 # =============================================================================
@@ -439,24 +373,6 @@ def test_integration_complex_model_fields():
 # =============================================================================
 # TESTES PARA read_df
 # =============================================================================
-
-
-def test_read_df_csv_with_model():
-    """Testa leitura de CSV com modelo Pydantic."""
-    # Criar arquivo temporário
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as f:
-        f.write("nome,itens,quantidade\n")
-        f.write('teste1,"[""a"", ""b""]",2\n')
-        f.write('teste2,"[""c"", ""d"", ""e""]",3\n')
-        temp_path = f.name
-
-    try:
-        df = read_df(temp_path, ModelWithList)
-        assert df["itens"].iloc[0] == ["a", "b"]
-        assert df["itens"].iloc[1] == ["c", "d", "e"]
-        assert df["quantidade"].iloc[0] == 2
-    finally:
-        Path(temp_path).unlink()
 
 
 def test_read_df_csv_auto_normalize():

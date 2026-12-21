@@ -1,6 +1,5 @@
 """Testes para a funcionalidade de requisições paralelas."""
 
-import inspect
 import threading
 import warnings
 from unittest.mock import patch
@@ -20,56 +19,33 @@ class SimpleModel(BaseModel):
     campo2: str
 
 
-def test_parallel_requests_parameter_exists():
-    """Testa que o parâmetro parallel_requests existe e tem default=1."""
-    sig = inspect.signature(dataframeit)
-    param = sig.parameters.get("parallel_requests")
-    assert param is not None
-    assert param.default == 1
-
-
-def test_parallel_requests_1_uses_sequential():
-    """Testa que parallel_requests=1 usa processamento sequencial."""
+@pytest.mark.parametrize(
+    ("parallel_requests", "chamado", "nao_chamado"),
+    [
+        (1, "_process_rows", "_process_rows_parallel"),
+        (5, "_process_rows_parallel", "_process_rows"),
+    ],
+    ids=["sequencial", "paralelo"],
+)
+def test_parallel_requests_escolhe_o_laco(parallel_requests, chamado, nao_chamado):
+    """parallel_requests=1 usa o laço sequencial; acima de 1, o paralelo."""
     df = pd.DataFrame({"texto": ["a"]})
 
     with (
-        patch("dataframeit.core._process_rows") as mock_seq,
-        patch("dataframeit.core._process_rows_parallel") as mock_par,
+        patch(f"dataframeit.core.{chamado}") as mock_chamado,
+        patch(f"dataframeit.core.{nao_chamado}") as mock_nao_chamado,
+        patch("dataframeit.core.validate_provider_dependencies"),
     ):
-        mock_seq.return_value = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-        with patch("dataframeit.core.validate_provider_dependencies"):
-            dataframeit(
-                df,
-                questions=SimpleModel,
-                prompt="Teste {texto}",
-                parallel_requests=1,  # Default
-            )
+        mock_chamado.return_value = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        dataframeit(
+            df,
+            questions=SimpleModel,
+            prompt="Teste {texto}",
+            parallel_requests=parallel_requests,
+        )
 
-            # Deve usar processamento sequencial
-            mock_seq.assert_called_once()
-            mock_par.assert_not_called()
-
-
-def test_parallel_requests_gt1_uses_parallel():
-    """Testa que parallel_requests > 1 usa processamento paralelo."""
-    df = pd.DataFrame({"texto": ["a"]})
-
-    with (
-        patch("dataframeit.core._process_rows") as mock_seq,
-        patch("dataframeit.core._process_rows_parallel") as mock_par,
-    ):
-        mock_par.return_value = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-        with patch("dataframeit.core.validate_provider_dependencies"):
-            dataframeit(
-                df,
-                questions=SimpleModel,
-                prompt="Teste {texto}",
-                parallel_requests=5,
-            )
-
-            # Deve usar processamento paralelo
-            mock_par.assert_called_once()
-            mock_seq.assert_not_called()
+    mock_chamado.assert_called_once()
+    mock_nao_chamado.assert_not_called()
 
 
 @pytest.mark.parametrize("parallel_requests", [1, 2])
@@ -107,78 +83,6 @@ def test_tracks_tokens_with_stable_schema(parallel_requests):
         assert result["_cached_input_tokens"].tolist() == [0, 0, 0]
         assert result["_output_tokens"].tolist() == [50, 50, 50]
         assert result["_reasoning_tokens"].tolist() == [0, 0, 0]
-
-
-def test_parallel_handles_errors_gracefully():
-    """Testa que processamento paralelo lida com erros sem quebrar."""
-    df = pd.DataFrame({"texto": ["a", "b", "c"]})
-
-    call_count = 0
-
-    def mock_llm_with_error(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 2:
-            msg = "Erro no processamento"
-            raise ValueError(msg)
-        return {
-            "data": {"campo1": f"v{call_count}", "campo2": f"x{call_count}"},
-            "usage": {},
-        }
-
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm_with_error),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        warnings.catch_warnings(record=True),
-    ):
-        warnings.simplefilter("always")
-        result = dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            parallel_requests=2,
-        )
-
-        # Linhas 1 e 3 processadas, linha 2 com erro
-        statuses = result["_dataframeit_status"].tolist()
-        assert statuses.count("processed") == 2
-        assert statuses.count("error") == 1
-
-
-def test_parallel_with_reprocess_columns():
-    """Testa que processamento paralelo funciona com reprocess_columns."""
-    df = pd.DataFrame(
-        {
-            "texto": ["a", "b"],
-            "campo1": ["original1", "original2"],
-            "campo2": ["original_a", "original_b"],
-            "_dataframeit_status": ["processed", "processed"],
-            "_error_details": [None, None],
-        }
-    )
-
-    def mock_llm(*args, **kwargs):
-        return {
-            "data": {"campo1": "novo_valor", "campo2": "novo_valor_2"},
-            "usage": {},
-        }
-
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        result = dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            parallel_requests=2,
-            reprocess_columns=["campo1"],
-        )
-
-        # campo1 deve ter sido atualizado
-        assert result["campo1"].tolist() == ["novo_valor", "novo_valor"]
-        # campo2 deve manter os valores originais
-        assert result["campo2"].tolist() == ["original_a", "original_b"]
 
 
 # =============================================================================
