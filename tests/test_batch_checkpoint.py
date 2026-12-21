@@ -51,7 +51,6 @@ def _gravacoes(tmp_path, linhas, **opcoes):
     with (
         patch("dataframeit.core._save_checkpoint", side_effect=spy),
         patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         dataframeit(
             df,
@@ -101,7 +100,6 @@ def test_falta_do_pacote_do_formato_falha_na_validacao(tmp_path, ext, pacote):
 
     with (
         patch("dataframeit.core.call_langchain") as mock_llm,
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("importlib.util.find_spec", side_effect=fake_find_spec),
     ):
         with pytest.raises(ImportError, match=pacote):
@@ -123,7 +121,6 @@ def test_no_checkpoint_when_params_none(tmp_path):
     with (
         patch("dataframeit.core._save_checkpoint") as mock_save,
         patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         dataframeit(df, questions=SimpleModel, prompt="Teste {texto}")
 
@@ -137,10 +134,7 @@ def test_no_checkpoint_when_params_none(tmp_path):
 )
 def test_validation_batch_size_e_checkpoint_path_vem_juntos(batch_size, com_caminho, tmp_path):
     df = pd.DataFrame({"texto": ["a"]})
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="devem ser usados juntos"),
-    ):
+    with pytest.raises(ValueError, match="devem ser usados juntos"):
         dataframeit(
             df,
             questions=SimpleModel,
@@ -153,10 +147,7 @@ def test_validation_batch_size_e_checkpoint_path_vem_juntos(batch_size, com_cami
 @pytest.mark.parametrize("bad_value", [0, -1, 1.5, "10", True, 2.0])
 def test_validation_invalid_batch_size(bad_value, tmp_path):
     df = pd.DataFrame({"texto": ["a"]})
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="batch_size deve ser int"),
-    ):
+    with pytest.raises(ValueError, match="batch_size deve ser int"):
         dataframeit(
             df,
             questions=SimpleModel,
@@ -169,10 +160,7 @@ def test_validation_invalid_batch_size(bad_value, tmp_path):
 def test_unsupported_extension_rejected_early(tmp_path):
     """Extensão inválida falha na validação antes de processar linhas."""
     df = pd.DataFrame({"texto": ["a", "b"]})
-    with (
-        patch("dataframeit.core.call_langchain") as mock_llm,
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain") as mock_llm:
         with pytest.raises(ValueError, match="Extensão"):
             dataframeit(
                 df,
@@ -204,7 +192,6 @@ def test_resume_after_simulated_crash(tmp_path):
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.raises(SystemExit),
     ):
         dataframeit(
@@ -229,10 +216,7 @@ def test_resume_after_simulated_crash(tmp_path):
             "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
         }
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm_ok),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=mock_llm_ok):
         final = dataframeit(
             loaded,
             questions=SimpleModel,
@@ -273,7 +257,6 @@ def test_checkpoint_paralelo_serializa_gravacoes_em_ordem(tmp_path):
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm_lento),
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core._save_checkpoint", side_effect=gravacao_lenta),
     ):
         resultado = dataframeit(
@@ -296,10 +279,7 @@ def test_checkpoint_parquet_grava_o_resultado(tmp_path):
     ckpt = tmp_path / "ckpt.parquet"
     _, mock_llm = _mock_llm_factory()
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=mock_llm):
         dataframeit(
             pd.DataFrame({"texto": ["a", "b"]}),
             questions=SimpleModel,
@@ -374,10 +354,7 @@ def _roda(df, llm, ckpt, **kwargs):
     chamada receberia o frame já preenchido pela primeira.
     """
     df = df.copy()
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         return dataframeit(
             df,
             questions=SimpleModel,
@@ -450,7 +427,6 @@ def test_checkpoint_de_outro_prompt_ou_modelo_nao_e_reaproveitado(tmp_path):
     total_calls = [0]
     with (
         patch("dataframeit.core.call_langchain", side_effect=_crash_depois_de(100, total_calls)),
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.warns(UserWarning, match="outra configuração"),
     ):
         dataframeit(
@@ -527,15 +503,11 @@ def test_campo_do_modelo_ja_presente_na_entrada_recebe_o_valor_do_checkpoint(tmp
     total_calls = [0]
     with (
         patch("dataframeit.core.call_langchain", side_effect=_crash_depois_de(2, total_calls)),
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.raises(SystemExit),
     ):
         dataframeit(df.copy(), ModeloOpcional, "{texto}", batch_size=1, checkpoint_path=ckpt)
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=_crash_depois_de(100, total_calls)),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=_crash_depois_de(100, total_calls)):
         final = dataframeit(
             df.copy(), ModeloOpcional, "{texto}", batch_size=1, checkpoint_path=ckpt
         )
@@ -616,7 +588,6 @@ def test_modelo_sem_json_schema_ainda_assina_o_checkpoint(tmp_path):
             patch(
                 "dataframeit.core.call_langchain", side_effect=_crash_depois_de(100, total_calls)
             ),
-            patch("dataframeit.core.validate_provider_dependencies"),
         ):
             dataframeit(df.copy(), SemSchema, "{texto}", batch_size=1, checkpoint_path=ckpt)
 

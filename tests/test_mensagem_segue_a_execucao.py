@@ -88,7 +88,6 @@ def _executar(fabrica, monkeypatch, parallel_requests=2, erro_da_linha=None, tex
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")

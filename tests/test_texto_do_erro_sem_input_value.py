@@ -56,7 +56,6 @@ def test_validation_error_na_chamada_nao_grava_nem_mostra_a_chave(parallel_reque
 
     with (
         patch("dataframeit.llm._create_langchain_llm", return_value=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")

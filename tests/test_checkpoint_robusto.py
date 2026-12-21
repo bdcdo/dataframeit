@@ -54,7 +54,6 @@ def test_falha_de_gravacao_nao_marca_a_linha_como_erro(tmp_path, parallel_reques
     with (
         patch("dataframeit.core._save_checkpoint", side_effect=grava_ou_falha),
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")
@@ -80,7 +79,6 @@ def test_gravacao_sempre_falhando_nao_interrompe_a_execucao(tmp_path, parallel_r
     with (
         patch("dataframeit.core._save_checkpoint", side_effect=OSError("disco cheio")),
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True),
     ):
         warnings.simplefilter("always")
@@ -134,10 +132,7 @@ def test_retomada_de_checkpoint_textual_nao_reprocessa(tmp_path, extensao):
         observacao = None if text == "x" else "N/A"
         return {"data": {**_RESPOSTA_RICA, "observacao": observacao}, "usage": None}
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=responde),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=responde):
         dataframeit(
             pd.DataFrame({"texto": ["x", "y"]}),
             questions=ModeloRico,
@@ -147,10 +142,7 @@ def test_retomada_de_checkpoint_textual_nao_reprocessa(tmp_path, extensao):
         )
 
     df_lido = read_df(str(ckpt), ModeloRico)
-    with (
-        patch("dataframeit.core.call_langchain") as call_langchain,
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain") as call_langchain:
         retomado = dataframeit(
             df_lido,
             questions=ModeloRico,
@@ -205,11 +197,7 @@ def test_retomada_aceita_campo_condicional_pulado_com_tipo_obrigatorio():
             "_dataframeit_status": ["processed", "processed"],
         }
     )
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent") as call_agent,
-    ):
+    with patch("dataframeit.agent.call_agent") as call_agent:
         resultado = dataframeit(
             df,
             questions=Pessoa,
@@ -240,7 +228,6 @@ def test_texto_obrigatorio_vazio_em_csv_continua_acusado(tmp_path):
             "dataframeit.core.call_langchain",
             return_value={"data": {"observacao": ""}, "usage": None},
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         dataframeit(
             pd.DataFrame({"texto": ["x"]}),
@@ -250,10 +237,7 @@ def test_texto_obrigatorio_vazio_em_csv_continua_acusado(tmp_path):
             checkpoint_path=ckpt,
         )
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="observacao"),
-    ):
+    with pytest.raises(ValueError, match="observacao"):
         dataframeit(
             read_df(str(ckpt), ComObservacao),
             questions=ComObservacao,
@@ -275,11 +259,7 @@ def test_campo_condicional_ausente_com_condicao_verdadeira_e_acusado():
             "_dataframeit_status": ["processed"],
         }
     )
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        pytest.raises(ValueError, match="cpf"),
-    ):
+    with pytest.raises(ValueError, match="cpf"):
         dataframeit(
             df,
             questions=Pessoa,
@@ -399,7 +379,6 @@ def test_falha_na_ultima_gravacao_intermediaria_e_coberta_pela_final(tmp_path, p
     with (
         patch("dataframeit.core._save_checkpoint", side_effect=grava),
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(),
     ):
         warnings.simplefilter("ignore")
@@ -909,10 +888,7 @@ def test_estrutura_anotada_e_opcional_volta_do_checkpoint_csv(tmp_path):
         chamadas.append(text)
         return {"data": {"tags": ["x", "y"]}, "usage": None}
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         for _ in range(2):
             saida = dataframeit(
                 pd.DataFrame({"texto": ["a"]}),
@@ -935,8 +911,6 @@ def test_estrutura_anotada_e_opcional_volta_do_checkpoint_csv(tmp_path):
 def _retomar(df, modelo, **opcoes):
     """Retoma um checkpoint sem provider; devolve o resultado e o dublê do LLM."""
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         patch("dataframeit.agent.call_agent") as call_agent,
         patch("dataframeit.core.call_langchain") as call_langchain,
     ):
@@ -1118,7 +1092,6 @@ def test_retomada_de_checkpoint_csv_com_newtype_e_apelido(tmp_path):
             "dataframeit.core.call_langchain",
             return_value={"data": resposta, "usage": None},
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         dataframeit(
             pd.DataFrame({"texto": ["x"]}),
@@ -1128,10 +1101,7 @@ def test_retomada_de_checkpoint_csv_com_newtype_e_apelido(tmp_path):
             checkpoint_path=ckpt,
         )
 
-    with (
-        patch("dataframeit.core.call_langchain") as call_langchain,
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain") as call_langchain:
         retomado = dataframeit(
             read_df(str(ckpt), ComNewTypeEApelido),
             questions=ComNewTypeEApelido,
@@ -1180,7 +1150,6 @@ def test_coluna_do_usuario_com_userstring_vai_ao_checkpoint(tmp_path, formato, v
         df = pd.DataFrame({"texto": ["a", "b"], "extra": valores})
         with (
             patch("dataframeit.core.call_langchain", side_effect=call_langchain),
-            patch("dataframeit.core.validate_provider_dependencies"),
             warnings.catch_warnings(record=True) as avisos,
         ):
             warnings.simplefilter("always")
@@ -1215,10 +1184,7 @@ def test_retomada_com_status_pd_na_de_convert_dtypes(reprocess_columns, parallel
     ).convert_dtypes()
     assert df["_dataframeit_status"].isna().tolist() == [False, True]
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         saida = dataframeit(
             df,
             ModeloSimples,
@@ -1238,10 +1204,7 @@ def test_retomada_do_checkpoint_numa_fatia_nao_avisa_escrita_em_fatia(tmp_path):
     ckpt = tmp_path / "ckpt.csv"
     base = pd.DataFrame({"texto": ["fora", "a", "b"]})
     chamadas, llm = _llm_contador()
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         dataframeit(
             base[base["texto"] != "fora"].copy(),
             questions=ModeloSimples,

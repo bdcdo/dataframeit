@@ -314,7 +314,6 @@ def test_reprocessing_new_field_updates_processed_and_pending_rows(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(core, "validate_provider_dependencies", Mock())
     monkeypatch.setattr(core, "_provider_backend", expanded_backend)
     data = pd.DataFrame(
         {
@@ -350,7 +349,6 @@ def test_reprocessing_covers_required_null_field(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(core, "validate_provider_dependencies", Mock())
     monkeypatch.setattr(core, "_provider_backend", expanded_backend)
     data = pd.DataFrame(
         {
@@ -391,7 +389,6 @@ def test_reprocessing_null_field_also_fills_absent_default(monkeypatch):
             },
         )
 
-    monkeypatch.setattr(core, "validate_provider_dependencies", Mock())
     monkeypatch.setattr(core, "_provider_backend", expanded_backend)
     data = pd.DataFrame(
         {
@@ -477,7 +474,6 @@ def test_codex_preflight_failure_does_not_mutate_dataframe(monkeypatch):
         yield
 
     codex_module = importlib.import_module("dataframeit.codex")
-    monkeypatch.setattr(core, "validate_provider_dependencies", Mock())
     monkeypatch.setattr(codex_module, "open_codex_backend", failing_backend)
     data = pd.DataFrame({"text": ["pending"]})
     original = data.copy(deep=True)
@@ -578,7 +574,6 @@ def test_malformed_backend_result_is_recorded_as_row_error(monkeypatch, parallel
             invoke=lambda text: {"usage": None},
         )
 
-    monkeypatch.setattr(core, "validate_provider_dependencies", Mock())
     monkeypatch.setattr(core, "_provider_backend", malformed_backend)
     data = pd.DataFrame({"text": ["row"]})
 

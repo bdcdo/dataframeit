@@ -32,10 +32,7 @@ def _mock_call_langchain(*args, **kwargs):
 )
 def test_infere_a_coluna_de_texto_pelo_nome(dados):
     """Sem text_column, a coluna com nome conhecido é a do texto."""
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain):
         result = dataframeit(pd.DataFrame(dados), _Model, "analise")
     assert result["resumo"].tolist() == ["ok"]
 
@@ -47,7 +44,6 @@ def test_warns_when_multiple_candidates_present():
     df = pd.DataFrame({"texto": ["foo"], "content": ["bar"]})
     with (
         patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as captured,
     ):
         warnings.simplefilter("always")
@@ -60,10 +56,7 @@ def test_raises_when_no_candidate_matches():
     """Multi-col sem nenhum candidato bater: ValueError informativo."""
 
     df = pd.DataFrame({"id": [1], "payload": ["x"]})
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="Nenhuma coluna de texto identificada") as exc_info,
-    ):
+    with pytest.raises(ValueError, match="Nenhuma coluna de texto identificada") as exc_info:
         dataframeit(df, _Model, "analise")
     msg = str(exc_info.value)
     assert "Nenhuma coluna de texto identificada" in msg
@@ -75,10 +68,7 @@ def test_single_column_df_uses_that_column():
     """DataFrame com apenas 1 coluna (sem nome canônico) usa-a como texto."""
 
     df = pd.DataFrame({"mensagem": ["hello"]})
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain):
         result = dataframeit(df, _Model, "analise")
     assert result["resumo"].tolist() == ["ok"]
 
@@ -93,9 +83,6 @@ def test_explicit_text_column_overrides_inference():
         captured_text.append(args[0])
         return _mock_call_langchain(*args, **kwargs)
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=capture),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=capture):
         dataframeit(df, _Model, "analise", text_column="meu_campo")
     assert captured_text == ["usado"]

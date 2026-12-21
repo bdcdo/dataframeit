@@ -93,7 +93,6 @@ def _executa(codigo, linhas_da_tabela):
     saidas = []
     with (
         patch("dataframeit.core.call_langchain", side_effect=_resposta),
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch.object(pacote, "dataframeit", wraps=pacote.dataframeit) as chamada,
         patch.object(
             pd.DataFrame,

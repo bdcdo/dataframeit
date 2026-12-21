@@ -5,7 +5,6 @@ cada padrão de texto decide a caixa sozinho, e cada mensagem traz o pacote, o
 nome e o comando certos, e não só algum deles.
 """
 
-import importlib
 import random
 import time
 
@@ -20,7 +19,6 @@ from dataframeit.errors import (
     get_friendly_error_message,
     is_rate_limit_error,
     retry_with_backoff,
-    validate_search_dependencies,
     validation_error_summary,
 )
 from dataframeit.search import SearchToolError
@@ -52,14 +50,6 @@ def test_resumo_da_validacao_junta_o_caminho_com_ponto_e_as_regras_com_ponto_e_v
 # =============================================================================
 # Pacote ausente
 # =============================================================================
-
-
-def test_chave_de_busca_ausente_traz_o_servico_em_maiusculas(monkeypatch):
-    monkeypatch.setattr(importlib, "import_module", lambda nome: None)
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-
-    with pytest.raises(ValueError, match="CHAVE DE API DO TAVILY SEARCH NÃO CONFIGURADA"):
-        validate_search_dependencies("tavily")
 
 
 def test_nome_de_distribuicao_segue_a_normalizacao_da_pep_503():

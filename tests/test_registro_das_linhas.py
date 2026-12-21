@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import ErroIlegivel
 from pydantic import BaseModel
 from typing_extensions import override
 
@@ -26,13 +27,6 @@ from dataframeit.llm import _set_failed_usage
 class Modelo(BaseModel):
     campo1: str
     campo2: str
-
-
-class _ErroIlegivel(Exception):
-    @override
-    def __str__(self):
-        msg = "sem texto"
-        raise RuntimeError(msg)
 
 
 def _llm(erros=None):
@@ -51,10 +45,7 @@ def _llm(erros=None):
 
 def _roda(textos, llm, **kwargs):
     df = textos if isinstance(textos, pd.DataFrame) else pd.DataFrame({"texto": textos})
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         return dataframeit(df, questions=Modelo, prompt="{texto}", **kwargs)
 
 
@@ -103,7 +94,7 @@ def test_custo_do_erro_entra_no_resumo_so_quando_informado(custo, esperado):
     assert estatisticas["cost_usd"] == esperado
 
 
-@pytest.mark.parametrize("classe", [ValueError, _ErroIlegivel], ids=["normal", "reserva"])
+@pytest.mark.parametrize("classe", [ValueError, ErroIlegivel], ids=["normal", "reserva"])
 def test_uso_das_chamadas_feitas_pela_linha_em_erro_entra_no_resumo(classe):
     erro = classe()
     _set_failed_usage(
@@ -149,7 +140,7 @@ def test_uso_das_chamadas_feitas_pela_linha_em_erro_entra_no_resumo(classe):
 def test_nota_de_valores_mantidos_so_na_linha_processada_sob_reprocessamento(
     registro, ja_processada, reprocessar
 ):
-    erro = ValueError("falhou") if registro == "normal" else _ErroIlegivel()
+    erro = ValueError("falhou") if registro == "normal" else ErroIlegivel()
     df = pd.DataFrame({"s": [None], "_error_details": [None]}, dtype=object)
 
     aviso = core._record_error_safely(
@@ -628,8 +619,6 @@ def test_paralelo_pede_so_os_campos_reprocessados_e_grava_o_trace_por_campo():
     )
     with (
         patch("dataframeit.agent.field_extractor", side_effect=fabrica),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         pytest.warns(UserWarning, match="pode exceder rate limits de busca"),
     ):
         saida = dataframeit(
@@ -773,7 +762,7 @@ def test_rate_limit_reduz_os_workers_pela_metade(monkeypatch, capsys):
 @pytest.mark.parametrize("parallel_requests", [1, 2])
 def test_erro_sem_texto_legivel_nao_conta_como_rate_limit(parallel_requests):
     with pytest.warns(UserWarning, match="Falha ao processar linha 0") as avisos:
-        saida = _roda(["a", "b"], _llm({"a": _ErroIlegivel()}), parallel_requests=parallel_requests)
+        saida = _roda(["a", "b"], _llm({"a": ErroIlegivel()}), parallel_requests=parallel_requests)
 
     assert saida["_dataframeit_status"].tolist() == ["error", "processed"]
     assert not [a for a in avisos if "workers" in str(a.message).lower()]

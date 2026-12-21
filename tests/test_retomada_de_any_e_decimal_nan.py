@@ -64,7 +64,6 @@ def _rodar(df, anotacao, respostas, **opcoes):
     with (
         warnings.catch_warnings(),
         patch("dataframeit.core.call_langchain", side_effect=llm) as chamadas,
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         warnings.simplefilter("ignore")
         saida = dataframeit(
@@ -1132,10 +1131,7 @@ _AVISO_DO_NAN_DE_ANY = r"As colunas \['campo'\], de campo `Any`, têm NaN em lin
 
 def _retomar(df, modelo, **opcoes):
     """Retoma sem chamada ao LLM e sem esconder os avisos."""
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=AssertionError("sem chamada")),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=AssertionError("sem chamada")):
         return dataframeit(
             df, questions=modelo, prompt="Analise {texto}", track_tokens=False, **opcoes
         )
@@ -1257,12 +1253,11 @@ def _backend_campo_a_campo(conhecidos):
         conhecidos.append(valores)
         return {"data": {"outro": "novo"}, "usage": None}
 
-    with patch("dataframeit.core.validate_provider_dependencies"):
-        yield lambda *args, **kwargs: _contexto(
-            core.ProviderBackend(
-                label="falso", invoke=lambda texto: {"data": {}}, invoke_partial=invoke_partial
-            )
+    yield lambda *args, **kwargs: _contexto(
+        core.ProviderBackend(
+            label="falso", invoke=lambda texto: {"data": {}}, invoke_partial=invoke_partial
         )
+    )
 
 
 @contextmanager

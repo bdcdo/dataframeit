@@ -34,7 +34,6 @@ def _executar(dados, parallel_requests=1, **kwargs):
             "dataframeit.core.call_langchain",
             side_effect=_llm_que_ecoa_o_texto(textos_enviados),
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         resultado = dataframeit(
             dados,

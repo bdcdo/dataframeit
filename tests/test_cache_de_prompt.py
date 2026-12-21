@@ -321,8 +321,6 @@ def test_execucao_usa_a_chave_do_template_e_do_schema(use_search):
         patch("dataframeit.llm._with_openai_cache_key", side_effect=com_chave),
         patch("langchain.agents.create_agent", return_value=agente),
         patch("dataframeit.agent.get_provider", return_value=provider),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
     ):
         dataframeit(pd.DataFrame({"texto": ["a", "b"]}), Resposta, TEMPLATE, use_search=use_search)
 

@@ -11,7 +11,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from auxiliares_de_caixa import assert_moldura_de_80, resposta_http
+from auxiliares_de_caixa import (
+    ErroComStatusCode,
+    assert_moldura_de_80,
+    linha_da_biblioteca,
+    linha_do_pip,
+    resposta_http,
+)
+from auxiliares_de_execucao import falha_sempre
 from langchain_core.exceptions import (
     ContextOverflowError,
     ModelAPIError,
@@ -33,7 +40,6 @@ from dataframeit.errors import (
     is_recoverable_error,
     retry_with_backoff,
     validate_provider_dependencies,
-    validate_search_dependencies,
 )
 from dataframeit.search import SearchToolError
 
@@ -197,20 +203,10 @@ def test_erro_da_busca_sobrevive_a_pickle_e_copy():
 # =============================================================================
 
 
-def _falha_sempre(erro):
-    chamadas = []
-
-    def func():
-        chamadas.append(1)
-        raise erro
-
-    return chamadas, func
-
-
 @pytest.mark.parametrize("classe", [ProviderAbortError, ProviderUsageLimitError])
 def test_parada_deliberada_sobe_sem_nova_tentativa_e_sem_aviso(classe, recwarn):
     erro = classe("app-server encerrado")
-    chamadas, func = _falha_sempre(erro)
+    chamadas, func = falha_sempre(erro)
 
     with pytest.raises(classe) as levantado:
         retry_with_backoff(func, max_retries=3, base_delay=0.0)
@@ -232,7 +228,7 @@ def _cota_esgotada_da_openai():
 
 def test_cota_esgotada_da_openai_interrompe_sem_nova_tentativa():
     erro = _cota_esgotada_da_openai()
-    chamadas, func = _falha_sempre(erro)
+    chamadas, func = falha_sempre(erro)
 
     with pytest.raises(ProviderUsageLimitError, match="adicione crédito") as levantado:
         retry_with_backoff(func, max_retries=3, base_delay=0.0)
@@ -282,7 +278,7 @@ def _embrulhada(causa):
 
 
 def test_cota_esgotada_embrulhada_por_outra_excecao_tambem_interrompe():
-    chamadas, func = _falha_sempre(_embrulhada(_cota_esgotada_da_openai()))
+    chamadas, func = falha_sempre(_embrulhada(_cota_esgotada_da_openai()))
 
     with pytest.raises(ProviderUsageLimitError):
         retry_with_backoff(func, max_retries=3, base_delay=0.0)
@@ -329,7 +325,7 @@ POR_DIA = "Too many tokens per day, please wait before trying again."
     ],
 )
 def test_cota_da_conta_na_aws_interrompe(fabrica, codigo, mensagem, detalhe):
-    chamadas, func = _falha_sempre(_embrulhada(fabrica(codigo, mensagem)))
+    chamadas, func = falha_sempre(_embrulhada(fabrica(codigo, mensagem)))
 
     with pytest.raises(ProviderUsageLimitError, match=detalhe):
         retry_with_backoff(func, max_retries=3, base_delay=0.0)
@@ -456,7 +452,7 @@ def test_cota_esgotada_escolhe_a_caixa_de_cota_e_nao_a_de_rate_limit(fabrica, de
     ],
 )
 def test_outras_falhas_da_busca_nao_viram_limite_de_uso(erro, tentativas):
-    chamadas, func = _falha_sempre(erro)
+    chamadas, func = falha_sempre(erro)
 
     with pytest.raises(SearchToolError):
         retry_with_backoff(func, max_retries=2, base_delay=0.0)
@@ -682,14 +678,6 @@ def test_caixa_generica_alinha_o_tipo_com_nome_largo():
 # =============================================================================
 
 
-class _ErroDeSdk(Exception):
-    """Como o erro de SDK que chega pelo LangChain, com o status em status_code."""
-
-    def __init__(self, mensagem, status_code):
-        super().__init__(mensagem)
-        self.status_code = status_code
-
-
 def _erro_do_claude_code(status):
     resultado = SimpleNamespace(
         is_error=True,
@@ -712,7 +700,7 @@ def test_claude_code_repete_os_mesmos_status_que_o_langchain(status):
     erro = _erro_do_claude_code(status)
 
     assert erro.status_code == status
-    esperado = is_recoverable_error(_ErroDeSdk("falhou", status))
+    esperado = is_recoverable_error(ErroComStatusCode("falhou", status))
     assert is_recoverable_error(erro) is esperado
 
 
@@ -733,7 +721,7 @@ def test_codex_repete_os_mesmos_status_que_o_langchain(status):
         _raise_turn_error(turno)
 
     assert erro.value.status_code == status
-    esperado = is_recoverable_error(_ErroDeSdk("falhou", status))
+    esperado = is_recoverable_error(ErroComStatusCode("falhou", status))
     assert is_recoverable_error(erro.value) is esperado
 
 
@@ -792,22 +780,6 @@ def test_sem_metadados_do_pacote_a_dica_do_extra_all_some(monkeypatch):
     assert "dataframeit[all]" not in str(exc_info.value)
 
 
-def _linha_da_caixa(texto):
-    """A linha da moldura de 80 colunas com o texto, depois da margem de dois espaços."""
-    return f"║  {texto:<76}║"
-
-
-def _linha_do_pip(instalar):
-    """A linha do comando; o nome com extra vai entre aspas, que o zsh exige."""
-    if "[" in instalar:
-        instalar = f'"{instalar}"'
-    return _linha_da_caixa(f"    pip install {instalar}")
-
-
-def _linha_da_biblioteca(pacote, nome):
-    return _linha_da_caixa(f"A biblioteca '{pacote}' é necessária para usar {nome}.")
-
-
 @pytest.mark.parametrize(
     ("provider", "ausente", "instalar", "nome", "alternativa"),
     [
@@ -837,34 +809,14 @@ def test_pacote_ausente_nomeia_o_pacote_o_provider_e_o_comando(
             validate_provider_dependencies(provider)
 
     linhas = str(exc_info.value).splitlines()
-    assert _linha_da_biblioteca(ausente, nome) in linhas
-    pip = linhas.index(_linha_do_pip(instalar))
+    assert linha_da_biblioteca(ausente, nome) in linhas
+    pip = linhas.index(linha_do_pip(instalar))
     if alternativa is None:
         # Sem alternativa, a linha em branco depois do comando leva direto ao fim.
         assert linhas[pip + 2].startswith("║  Após instalar, execute seu código novamente.")
         assert not any("Ou, para instalar" in linha for linha in linhas)
     else:
-        assert _linha_do_pip(alternativa) in linhas
-
-
-@pytest.mark.parametrize(
-    ("search_provider", "pacote", "instalar", "nome"),
-    [
-        ("tavily", "langchain_tavily", "langchain-tavily", "Tavily Search"),
-        ("exa", "exa_py", "exa-py", "Exa Search"),
-    ],
-)
-def test_pacote_de_busca_ausente_nomeia_o_pacote_e_o_servico(
-    monkeypatch, search_provider, pacote, instalar, nome
-):
-    _sem_o_pacote(monkeypatch, pacote)
-
-    with pytest.raises(ImportError) as exc_info:
-        validate_search_dependencies(search_provider)
-
-    linhas = str(exc_info.value).splitlines()
-    assert _linha_da_biblioteca(pacote, nome) in linhas
-    assert _linha_do_pip(instalar) in linhas
+        assert linha_do_pip(alternativa) in linhas
 
 
 def test_pacotes_do_extra_all_lidos_dos_metadados_batem_com_o_pyproject():

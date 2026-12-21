@@ -69,10 +69,7 @@ def test_provider_sem_modelo_padrao_exige_model():
 def test_claude_code_sem_modelo_deixa_o_runtime_escolher():
 
     df = pd.DataFrame({"texto": ["a"]})
-    with (
-        patch("dataframeit.claude_code.call_claude_code", side_effect=_resposta) as chamada,
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.claude_code.call_claude_code", side_effect=_resposta) as chamada:
         dataframeit(df, _Modelo, "resuma: {texto}", provider="claude_code", track_tokens=False)
 
     assert chamada.call_args.args[3].model is None
@@ -88,10 +85,7 @@ def test_codex_sem_modelo_deixa_o_runtime_escolher():
         yield type("Backend", (), {"invoke": staticmethod(_resposta)})()
 
     df = pd.DataFrame({"texto": ["a"]})
-    with (
-        patch("dataframeit.codex.open_codex_backend", side_effect=backend_falso),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.codex.open_codex_backend", side_effect=backend_falso):
         dataframeit(df, _Modelo, "resuma: {texto}", provider="codex", track_tokens=False)
 
     assert [c.model for c in configs] == [None]

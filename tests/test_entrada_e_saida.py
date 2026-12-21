@@ -161,10 +161,7 @@ def _responde_em_sequencia_com_uso(uso, *respostas):
 
 def _rodar(df, questions=Modelo, llm=None, **opcoes):
     llm = llm or _responde(x=lambda t: f"x-{t}")
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm) as call_langchain,
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm) as call_langchain:
         opcoes.setdefault("track_tokens", False)
         resultado = dataframeit(df, questions=questions, prompt="Analise {texto}", **opcoes)
     return resultado, call_langchain
@@ -332,7 +329,6 @@ def _recusa(entrada, match, questions=ModeloCategoria, **opcoes):
         patch(
             "dataframeit.core.call_langchain", side_effect=_responde(categoria="llm", nota=1)
         ) as llm,
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.raises(ValueError, match=match),
     ):
         dataframeit(entrada, questions=questions, **opcoes)
@@ -533,11 +529,7 @@ def test_busca_por_campo_nao_grava_o_campo_com_exclude():
         return {"data": {campo: f"llm-{campo}" for campo in model.model_fields}, "usage": {}}
 
     entrada = pd.DataFrame({"texto": ["a"], "anotacao": ["nota humana"]})
-    with (
-        patch("dataframeit.agent.call_agent", side_effect=call_agent) as llm,
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-    ):
+    with patch("dataframeit.agent.call_agent", side_effect=call_agent) as llm:
         resultado = dataframeit(
             entrada,
             questions=ModeloComExcluido,
@@ -578,8 +570,6 @@ def _rodar_com_dump(entrada, modelo, respostas, *, por_campo, **opcoes):
     with (
         patch("dataframeit.agent.call_agent", side_effect=responde),
         patch("dataframeit.core.call_langchain", side_effect=responde),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
     ):
         return dataframeit(
             entrada,
@@ -864,8 +854,6 @@ def test_uso_das_chamadas_feitas_entra_no_resumo_com_a_linha_que_falha(  # noqa:
     respostas = {"inicio": 2031, "fim": fim}
     with (
         patch("dataframeit.agent.call_agent", side_effect=_responde_com_uso(respostas)),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         caplog.at_level(logging.INFO, logger="dataframeit.stats"),
         pytest.warns(UserWarning, match=aviso),
     ):
@@ -900,8 +888,6 @@ def test_uso_de_falhas_paralelas_com_a_mesma_excecao_fica_na_linha_certa(caplog)
 
     with (
         patch("dataframeit.agent.call_agent", side_effect=falhar),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         caplog.at_level(logging.INFO, logger="dataframeit.stats"),
         warnings.catch_warnings(),
     ):
@@ -932,8 +918,6 @@ def test_excecao_reutilizada_por_campo_soma_o_uso_uma_vez(caplog, paralelo):
 
     with (
         patch("dataframeit.agent.call_agent", side_effect=falhar),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         caplog.at_level(logging.INFO, logger="dataframeit.stats"),
         pytest.warns(UserWarning, match="Falha ao processar linha"),
     ):
@@ -1327,7 +1311,6 @@ def test_perguntas_emite_deprecation_warning():
     with (
         pytest.warns(DeprecationWarning, match="questions"),
         patch("dataframeit.core.call_langchain", side_effect=_responde(x="1")),
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         dataframeit(pd.DataFrame({"texto": ["a"]}), perguntas=Modelo, prompt="{texto}")
 
@@ -1565,8 +1548,6 @@ def test_estatisticas_de_busca_de_ponta_a_ponta_usam_o_provider(caplog):
     }
     with (
         patch("dataframeit.agent.call_agent", return_value=resposta),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         caplog.at_level(logging.INFO, logger="dataframeit.stats"),
     ):
         dataframeit(
@@ -2721,7 +2702,6 @@ def test_aviso_de_object_aponta_para_a_linha_que_chamou_dataframeit():
         patch(
             "dataframeit.core.call_langchain", side_effect=_responde_por_linha("campo", [1, "x"])
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")
@@ -3569,11 +3549,7 @@ def test_reprocessamento_por_campo_recebe_o_nan_gravado_como_valor(parallel_requ
             "_dataframeit_status": ["processed"],
         }
     )
-    with (
-        patch("dataframeit.agent.field_extractor", side_effect=fabrica),
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-    ):
+    with patch("dataframeit.agent.field_extractor", side_effect=fabrica):
         saida = dataframeit(
             entrada,
             questions=modelo,

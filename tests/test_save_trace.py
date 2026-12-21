@@ -26,40 +26,35 @@ def test_save_trace_requires_use_search():
     """Testa que save_trace sem use_search levanta ValueError."""
     df = pd.DataFrame({"texto": ["a"]})
 
-    with patch("dataframeit.core.validate_provider_dependencies"):
-        with pytest.raises(ValueError, match="save_trace requer use_search=True") as exc_info:
-            dataframeit(
-                df,
-                questions=SimpleModel,
-                prompt="Teste {texto}",
-                save_trace=True,
-                use_search=False,  # save_trace requer use_search=True
-            )
+    with pytest.raises(ValueError, match="save_trace requer use_search=True") as exc_info:
+        dataframeit(
+            df,
+            questions=SimpleModel,
+            prompt="Teste {texto}",
+            save_trace=True,
+            use_search=False,  # save_trace requer use_search=True
+        )
 
-        assert "save_trace requer use_search=True" in str(exc_info.value)
+    assert "save_trace requer use_search=True" in str(exc_info.value)
 
 
 def test_save_trace_invalid_value():
     """Testa que valores inválidos para save_trace levantam ValueError."""
     df = pd.DataFrame({"texto": ["a"]})
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-    ):
-        with pytest.raises(
-            ValueError, match="save_trace deve ser True, 'full' ou 'minimal'"
-        ) as exc_info:
-            # Valor fora do tipo de propósito: o teste confere a recusa em tempo de execução.
-            dataframeit(  # ty: ignore[no-matching-overload]
-                df,
-                questions=SimpleModel,
-                prompt="Teste {texto}",
-                save_trace="invalid",
-                use_search=True,
-            )
+    with pytest.raises(
+        ValueError, match="save_trace deve ser True, 'full' ou 'minimal'"
+    ) as exc_info:
+        # Valor fora do tipo de propósito: o teste confere a recusa em tempo de execução.
+        dataframeit(  # ty: ignore[no-matching-overload]
+            df,
+            questions=SimpleModel,
+            prompt="Teste {texto}",
+            save_trace="invalid",
+            use_search=True,
+        )
 
-        assert "save_trace deve ser True, 'full' ou 'minimal'" in str(exc_info.value)
+    assert "save_trace deve ser True, 'full' ou 'minimal'" in str(exc_info.value)
 
 
 def test_save_trace_normalizes_true_to_full():
@@ -78,11 +73,7 @@ def test_save_trace_normalizes_true_to_full():
         },
     }
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", return_value=mock_result),
-    ):
+    with patch("dataframeit.agent.call_agent", return_value=mock_result):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -215,11 +206,7 @@ def test_save_trace_creates_trace_column():
         },
     }
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", return_value=mock_result),
-    ):
+    with patch("dataframeit.agent.call_agent", return_value=mock_result):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -261,11 +248,7 @@ def test_save_trace_per_field_creates_multiple_columns():
         },
     }
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.field_extractor", return_value=lambda *_, **__: mock_result),
-    ):
+    with patch("dataframeit.agent.field_extractor", return_value=lambda *_, **__: mock_result):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -294,11 +277,7 @@ def test_save_trace_disabled_by_default():
         "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
     }
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", return_value=mock_result),
-    ):
+    with patch("dataframeit.agent.call_agent", return_value=mock_result):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -392,11 +371,7 @@ def _executar_ficha(monkeypatch):
 
     monkeypatch.setattr("dataframeit.llm._create_langchain_llm", lambda *a, **k: object())
     monkeypatch.setattr("langchain.agents.create_agent", create_agent)
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.get_provider", return_value=provider),
-    ):
+    with patch("dataframeit.agent.get_provider", return_value=provider):
         resultado = dataframeit(
             pd.DataFrame({"texto": ["ficha da Ana"]}),
             questions=Ficha,

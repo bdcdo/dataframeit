@@ -25,6 +25,31 @@ def assert_moldura_de_80(caixa: str) -> None:
     assert {largura_exibida(linha) for linha in linhas} == {80}, caixa
 
 
+def _linha_da_caixa(texto: str) -> str:
+    """A linha da moldura de 80 colunas com o texto, depois da margem de dois espaços."""
+    return f"║  {texto:<76}║"
+
+
+def linha_do_pip(instalar: str) -> str:
+    """A linha do comando; o nome com extra vai entre aspas, que o zsh exige."""
+    if "[" in instalar:
+        instalar = f'"{instalar}"'
+    return _linha_da_caixa(f"    pip install {instalar}")
+
+
+def linha_da_biblioteca(pacote: str, nome: str) -> str:
+    """A linha de aviso da biblioteca ausente dentro da moldura de 80 colunas."""
+    return _linha_da_caixa(f"A biblioteca '{pacote}' é necessária para usar {nome}.")
+
+
+class ErroComStatusCode(Exception):
+    """Imita openai.APIStatusError, anthropic.APIStatusError e httpx."""
+
+    def __init__(self, mensagem: str, status_code: int) -> None:
+        super().__init__(mensagem)
+        self.status_code = status_code
+
+
 class ErroHttp(Exception):
     """Erro de SDK com status e, com host, o pedido HTTP, como os do SDK da Anthropic."""
 

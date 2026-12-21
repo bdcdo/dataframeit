@@ -12,8 +12,10 @@ from functools import partial
 from types import CodeType
 from unittest.mock import patch
 
+import auxiliares_de_execucao
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import llm_que_esgota, roda_com_llm
 from auxiliares_de_interrupcao import (
     ctrl_c,
     ctrl_c_depois,
@@ -33,40 +35,21 @@ class Modelo(BaseModel):
     campo1: str
 
 
-def _llm_que_esgota(limite: int, erro: Exception):
-    chamadas = []
-
-    def llm(*args, **kwargs):
-        chamadas.append(1)
-        if len(chamadas) > limite:
-            raise erro
-        return {
-            "data": {"campo1": f"v{len(chamadas)}"},
-            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
-        }
-
-    return chamadas, llm
-
-
 def _roda(df, llm, **kwargs):
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        return dataframeit(df, questions=Modelo, prompt="{texto}", **kwargs)
+    return roda_com_llm(df, llm, Modelo, **kwargs)
 
 
 def _aponta_a_chamada_do_usuario(avisos: list[warnings.WarningMessage], mensagem: str) -> None:
-    """O único aviso com `mensagem` aponta a linha de `_roda` que chama dataframeit."""
+    """O único aviso com `mensagem` aponta a linha de `roda_com_llm` que chama dataframeit."""
     (aviso,) = [a for a in avisos if mensagem in str(a.message)]
-    assert aviso.filename == __file__
-    assert "return dataframeit(df" in linecache.getline(aviso.filename, aviso.lineno)
+    assert aviso.filename == auxiliares_de_execucao.__file__
+    assert "return dataframeit(" in linecache.getline(aviso.filename, aviso.lineno)
 
 
 @pytest.mark.parametrize("paralelo", [1, 2])
 def test_limite_de_uso_interrompe_e_deixa_as_linhas_sem_status(paralelo):
     df = pd.DataFrame({"texto": [f"linha{i}" for i in range(8)]})
-    chamadas, llm = _llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
+    chamadas, llm = llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
 
     with pytest.warns(UserWarning, match=r"interrompida.*usage limit.*resume=True"):
         saida = _roda(df, llm, parallel_requests=paralelo)
@@ -82,11 +65,11 @@ def test_limite_de_uso_interrompe_e_deixa_as_linhas_sem_status(paralelo):
 
 def test_retomada_depois_da_interrupcao_processa_so_o_que_faltou():
     df = pd.DataFrame({"texto": [f"linha{i}" for i in range(5)]})
-    _, llm = _llm_que_esgota(3, ProviderAbortError("app-server encerrou"))
+    _, llm = llm_que_esgota(3, ProviderAbortError("app-server encerrou"))
     with pytest.warns(UserWarning, match="interrompida"):
         parcial = _roda(df, llm)
 
-    chamadas, llm_ok = _llm_que_esgota(100, ProviderAbortError("nunca"))
+    chamadas, llm_ok = llm_que_esgota(100, ProviderAbortError("nunca"))
     final = _roda(parcial, llm_ok, resume=True)
 
     assert len(chamadas) == 2
@@ -103,7 +86,7 @@ def test_interrupcao_no_reprocessamento_marca_as_linhas_que_ficaram_com_valor_an
             "_dataframeit_status": ["processed"] * 6,
         }
     )
-    _, llm = _llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
 
     with pytest.warns(
         UserWarning, match=r"0 linha\(s\) ficaram sem status, e \d+ não foram reprocessadas"
@@ -127,11 +110,11 @@ def test_aviso_do_reprocessamento_interrompido_diz_que_a_repeticao_refaz_todas_a
             "_dataframeit_status": ["processed"] * 4,
         }
     )
-    _, llm = _llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
     with pytest.warns(UserWarning, match="refaz todas as linhas, inclusive as já reprocessadas"):
         parcial = _roda(df, llm, reprocess_columns=["campo1"])
 
-    chamadas, llm = _llm_que_esgota(100, ProviderUsageLimitError("nunca"))
+    chamadas, llm = llm_que_esgota(100, ProviderUsageLimitError("nunca"))
     _roda(parcial, llm, reprocess_columns=["campo1"])
 
     assert len(chamadas) == 4
@@ -140,7 +123,7 @@ def test_aviso_do_reprocessamento_interrompido_diz_que_a_repeticao_refaz_todas_a
 @pytest.mark.parametrize("paralelo", [1, 2])
 def test_interrupcao_no_reprocessamento_de_dict_com_chaves_tupla(paralelo):
     entrada = {("sp", ano): f"t{ano}" for ano in range(2020, 2026)}
-    _, llm = _llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
 
     with pytest.warns(UserWarning, match="interrompida"):
         saida = _roda(entrada, llm, reprocess_columns=["campo1"], parallel_requests=paralelo)
@@ -158,7 +141,7 @@ def test_linha_com_erro_que_ia_ser_refeita_volta_a_ficar_pendente():
             "_error_details": ["x", "x", "x"],
         }
     )
-    _, llm = _llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
 
     with pytest.warns(UserWarning, match=r"2 linha\(s\) ficaram sem status"):
         saida = _roda(df, llm, resume=False)
@@ -203,7 +186,7 @@ def test_aviso_so_oferece_resume_sobre_a_saida_quando_ela_traz_o_texto(
 ):
     # O texto inteiro da via de retomada é fixado, ancorado no fim da mensagem,
     # para que nenhuma via a mais apareça.
-    _, llm = _llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
     extra = {"checkpoint_path": tmp_path / "c.csv", "batch_size": 1} if com_checkpoint else {}
 
     with pytest.warns(UserWarning, match=re.escape(f"Para retomar, {via}") + "$"):
@@ -251,7 +234,7 @@ class _InterrupcaoIlegivel(ProviderAbortError):
 @pytest.mark.parametrize("paralelo", [1, 2])
 def test_interrupcao_com_texto_ilegivel_ainda_interrompe(paralelo):
     df = pd.DataFrame({"texto": [f"linha{i}" for i in range(4)]})
-    _, llm = _llm_que_esgota(0, _InterrupcaoIlegivel())
+    _, llm = llm_que_esgota(0, _InterrupcaoIlegivel())
 
     with pytest.warns(
         UserWarning, match=r"interrompida: _InterrupcaoIlegivel: _InterrupcaoIlegivel\(\)\. 4 linha"
@@ -499,7 +482,7 @@ def test_falha_ao_gravar_na_thread_do_executor_avisa_de_dentro_do_dataframeit(tm
     As gravações a cada batch_size saem das threads do executor, e a final, que
     tenta de novo, sai da thread do usuário.
     """
-    _, llm = _llm_que_esgota(100, ProviderAbortError("nunca"))
+    _, llm = llm_que_esgota(100, ProviderAbortError("nunca"))
     with (
         patch("dataframeit.core._save_checkpoint", side_effect=OSError("disco cheio")),
         pytest.warns(UserWarning, match="Falha ao gravar o checkpoint") as avisos,
@@ -517,7 +500,7 @@ def test_falha_ao_gravar_na_thread_do_executor_avisa_de_dentro_do_dataframeit(tm
     ]
     assert nas_threads
     assert set(nas_threads) == {core.__file__}
-    assert final == __file__
+    assert final == auxiliares_de_execucao.__file__
 
 
 @requer_pthread_kill
@@ -535,7 +518,7 @@ def test_ctrl_c_ao_marcar_as_linhas_de_uma_interrupcao_grava_a_cauda(tmp_path, p
         ctrl_c()
         return marca(*args, **kwargs)
 
-    _, llm = _llm_que_esgota(7, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(7, ProviderUsageLimitError("usage limit"))
     with (
         patch.object(core, "_mark_unreached", interrompe_e_marca),
         pytest.raises(KeyboardInterrupt),
@@ -888,10 +871,7 @@ def test_execucao_nao_espera_as_threads_de_outra_chamada_concorrente():
         )
 
     longa = threading.Thread(target=roda_longa)
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         try:
             longa.start()
             assert longas_comecaram.wait(timeout=prazo)
@@ -1133,7 +1113,7 @@ def test_ctrl_c_ao_marcar_um_reprocessamento_interrompido_completa_as_marcas(par
             ctrl_c()
         return marca(*args, **kwargs)
 
-    _, llm = _llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(2, ProviderUsageLimitError("usage limit"))
     with (
         patch.object(core, "_mark_unreached", interrompe_a_primeira_e_marca),
         pytest.raises(KeyboardInterrupt),
@@ -1233,7 +1213,7 @@ def test_interrupcao_marca_as_linhas_com_status_pd_na(paralelo, reprocess_column
             "_error_details": [None, "falha antiga"] + [None] * 4,
         }
     ).convert_dtypes()
-    _, llm = _llm_que_esgota(0, ProviderUsageLimitError("usage limit"))
+    _, llm = llm_que_esgota(0, ProviderUsageLimitError("usage limit"))
 
     with pytest.warns(UserWarning, match=r"interrompida.*usage limit"):
         saida = _roda(

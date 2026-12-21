@@ -6,28 +6,20 @@ from typing import Annotated, Optional
 from unittest.mock import patch
 
 import pytest
+from auxiliares_de_busca import config_de_busca
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from typing_extensions import override
 
 from dataframeit import field_condition
 from dataframeit.agent import field_extractor
 from dataframeit.conditional import _walk_fields
-from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig, _set_failed_usage
+from dataframeit.llm import SearchGroupConfig, _set_failed_usage
 
 PROMPT = "Analise {texto}"
 
 
 def _config(grupos=None, provider="tavily"):
-    return LLMConfig(
-        model="m",
-        provider="p",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, provider=provider, per_field=True, groups=grupos),
-    )
+    return config_de_busca(search_provider=provider, per_field=True, groups=grupos)
 
 
 def _extrair(modelo, config, texto="t", save_trace=None, **kwargs):

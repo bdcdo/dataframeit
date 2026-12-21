@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import ErroIlegivel
 from pydantic import BaseModel
 from typing_extensions import override
 
@@ -34,7 +35,6 @@ def test_parallel_requests_escolhe_o_laco(parallel_requests, chamado, nao_chamad
     with (
         patch(f"dataframeit.core.{chamado}") as mock_chamado,
         patch(f"dataframeit.core.{nao_chamado}") as mock_nao_chamado,
-        patch("dataframeit.core.validate_provider_dependencies"),
     ):
         mock_chamado.return_value = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
         dataframeit(
@@ -59,10 +59,7 @@ def test_tracks_tokens_with_stable_schema(parallel_requests):
             "usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150},
         }
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=mock_llm):
         result = dataframeit(
             df,
             questions=SimpleModel,
@@ -137,7 +134,6 @@ def test_rate_limit_reduz_workers_e_pausa_as_linhas_seguintes(monkeypatch):
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(record=True) as avisos,
     ):
         warnings.simplefilter("always")
@@ -231,7 +227,6 @@ def test_rate_limit_baixa_o_teto_da_reposicao(monkeypatch):
     thread_maestro.start()
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         warnings.catch_warnings(),
     ):
         warnings.simplefilter("ignore")
@@ -249,15 +244,6 @@ def test_rate_limit_baixa_o_teto_da_reposicao(monkeypatch):
     assert resultado["_dataframeit_status"].tolist() == ["error"] + ["processed"] * 4
 
 
-class _ErroIlegivel(Exception):
-    """Erro cujo texto não pode ser montado, como o de um SDK com __str__ quebrado."""
-
-    @override
-    def __str__(self):
-        msg = "sem texto"
-        raise RuntimeError(msg)
-
-
 def test_linha_nova_entra_assim_que_uma_vaga_abre_sem_esperar_a_onda():
     """Com 2 em voo, 'c' começa enquanto 'a', a mais lenta, ainda roda."""
     liberar_a = threading.Event()
@@ -272,10 +258,7 @@ def test_linha_nova_entra_assim_que_uma_vaga_abre_sem_esperar_a_onda():
             liberar_a.set()
         return {"data": {"campo1": text, "campo2": text}, "usage": None}
 
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
+    with patch("dataframeit.core.call_langchain", side_effect=llm):
         resultado = dataframeit(
             pd.DataFrame({"texto": ["a", "b", "c"]}),
             questions=SimpleModel,
@@ -292,12 +275,11 @@ def test_linha_nova_entra_assim_que_uma_vaga_abre_sem_esperar_a_onda():
 def test_falha_ao_registrar_o_erro_marca_a_linha_e_segue(paralelo):
     def llm(text, *args, **kwargs):
         if text == "b":
-            raise _ErroIlegivel
+            raise ErroIlegivel
         return {"data": {"campo1": text, "campo2": text}, "usage": None}
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.warns(UserWarning, match="Falha ao processar linha 1"),
     ):
         resultado = dataframeit(
@@ -311,7 +293,7 @@ def test_falha_ao_registrar_o_erro_marca_a_linha_e_segue(paralelo):
     assert resultado["_dataframeit_status"].tolist() == ["processed", "error", "processed"]
     assert resultado["campo1"].tolist()[0::2] == ["a", "c"]
     assert resultado["_error_details"].iloc[1] == (
-        "[Falha ao registrar o erro] _ErroIlegivel: _ErroIlegivel()"
+        "[Falha ao registrar o erro] ErroIlegivel: ErroIlegivel()"
     )
 
 
@@ -325,7 +307,6 @@ def test_falha_fora_do_tratamento_da_linha_marca_a_linha_no_paralelo():
             "dataframeit.core.call_langchain",
             side_effect=lambda text, *a, **k: {"data": {"campo1": text, "campo2": text}},
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core._record_missing_text", side_effect=gravacao_que_falha),
         pytest.warns(UserWarning, match="sem texto não vão ao LLM"),
         pytest.warns(UserWarning, match="Falha ao processar linha 1"),
@@ -354,7 +335,6 @@ def test_aviso_da_falha_fora_do_tratamento_da_linha_sai_com_a_linha_registrada(t
     ckpt = tmp_path / "c.csv"
     with (
         patch("dataframeit.core.call_langchain", side_effect=AssertionError),
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core._record_missing_text", side_effect=gravacao_que_falha),
         warnings.catch_warnings(),
     ):
@@ -379,13 +359,13 @@ def test_aviso_da_falha_fora_do_tratamento_da_linha_sai_com_a_linha_registrada(t
 
 
 def test_texto_do_erro_sem_str_nem_repr_fica_so_com_o_tipo():
-    class _ErroMudo(_ErroIlegivel):
+    class _ErroMudo(ErroIlegivel):
         @override
         def __repr__(self):
             msg = "sem repr"
             raise RuntimeError(msg)
 
-    assert error_text(_ErroIlegivel()) == "_ErroIlegivel: _ErroIlegivel()"
+    assert error_text(ErroIlegivel()) == "ErroIlegivel: ErroIlegivel()"
     assert error_text(_ErroMudo()) == "_ErroMudo"
 
 
@@ -405,7 +385,6 @@ def test_falha_ao_gravar_o_snapshot_nao_regrava_a_linha_ja_registrada(tmp_path):
             "dataframeit.core.call_langchain",
             side_effect=lambda text, *a, **k: {"data": {"campo1": text, "campo2": text}},
         ),
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch.object(core._SnapshotWriter, "save", save_que_falha_uma_vez),
         pytest.warns(
             UserWarning,
@@ -433,7 +412,7 @@ def test_falha_ao_gravar_o_snapshot_nao_regrava_a_linha_ja_registrada(tmp_path):
 def test_falha_ao_registrar_o_erro_no_reprocessamento_avisa_que_manteve_os_valores(paralelo):
     def llm(text, *args, **kwargs):
         if text == "b":
-            raise _ErroIlegivel
+            raise ErroIlegivel
         return {"data": {"campo1": text}, "usage": None}
 
     df = pd.DataFrame(
@@ -446,7 +425,6 @@ def test_falha_ao_registrar_o_erro_no_reprocessamento_avisa_que_manteve_os_valor
     )
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.warns(UserWarning, match="Falha ao processar linha 1"),
     ):
         resultado = dataframeit(
@@ -460,5 +438,5 @@ def test_falha_ao_registrar_o_erro_no_reprocessamento_avisa_que_manteve_os_valor
 
     assert resultado["campo1"].tolist() == ["a", "antigo"]
     assert resultado["_error_details"].iloc[1] == (
-        "[Falha ao registrar o erro] _ErroIlegivel: _ErroIlegivel()" + core._KEPT_VALUES_NOTE
+        "[Falha ao registrar o erro] ErroIlegivel: ErroIlegivel()" + core._KEPT_VALUES_NOTE
     )

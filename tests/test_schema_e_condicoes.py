@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from auxiliares_de_busca import config_de_busca, executar_com_busca
 from pydantic import BaseModel, Field
 
 from dataframeit import dataframeit, field_condition
@@ -29,7 +30,7 @@ from dataframeit.conditional import (
     _walk_fields,
     get_field_execution_order,
 )
-from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig, build_prompt
+from dataframeit.llm import SearchGroupConfig, build_prompt
 from dataframeit.utils import resolve_forward_refs
 
 _CHAVES_DA_BIBLIOTECA = (
@@ -44,16 +45,7 @@ _CHAVES_DA_BIBLIOTECA = (
 
 
 def _config(groups=None):
-    return LLMConfig(
-        model="teste",
-        provider="teste",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0,
-        search_config=SearchConfig(enabled=True, per_field=True, groups=groups),
-    )
+    return config_de_busca(per_field=True, groups=groups)
 
 
 def _call_agent_que_gera_schema(valores, schemas, prompts=None):
@@ -89,13 +81,6 @@ class ModeloMulta(BaseModel):
 
 
 _VALORES_MULTA = {"tem_multa": True, "valor_multa": 100.0}
-
-
-def _patches_de_execucao():
-    return (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-    )
 
 
 # =============================================================================
@@ -140,8 +125,7 @@ class TestSchemaSemChavesDaBiblioteca:
     def test_dataframeit_processa_a_linha(self):
         schemas = []
         falso = _call_agent_que_gera_schema(_VALORES_MULTA, schemas)
-        provider, busca = _patches_de_execucao()
-        with provider, busca, patch("dataframeit.agent.call_agent", side_effect=falso):
+        with patch("dataframeit.agent.call_agent", side_effect=falso):
             resultado = dataframeit(
                 pd.DataFrame({"texto": ["auto de infração"]}),
                 questions=ModeloMulta,
@@ -180,26 +164,6 @@ class TestSchemaSemChavesDaBiblioteca:
 # =============================================================================
 
 
-def _executar(questions, **opcoes):
-    provider, busca = _patches_de_execucao()
-    with (
-        provider,
-        busca,
-        patch("dataframeit.agent.call_agent") as call_agent,
-        patch("dataframeit.core.call_langchain") as call_langchain,
-    ):
-        try:
-            return dataframeit(
-                pd.DataFrame({"texto": ["x", "y"]}),
-                questions=questions,
-                prompt="Analise {texto}",
-                **opcoes,
-            )
-        finally:
-            call_agent.assert_not_called()
-            call_langchain.assert_not_called()
-
-
 class Endereco(BaseModel):
     uf: str
     cidade: Optional[str] = Field(
@@ -225,16 +189,16 @@ class TestValidacaoAntesDeProcessar:
             campo: Optional[str] = Field(None, json_schema_extra=extra)
 
         with pytest.raises(ValueError, match=trecho):
-            _executar(Modelo, use_search=True, search_per_field=True)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_prompt_de_grupo_so_espacos_e_recusado_antes_da_linha(self):
         class Modelo(BaseModel):
             campo: Optional[str] = None
 
         with pytest.raises(ValueError, match="prompt"):
-            _executar(
-                Modelo,
-                use_search=True,
+            executar_com_busca(
+                sem_chamadas=True,
+                questions=Modelo,
                 search_per_field=True,
                 search_groups={"g": {"fields": ["campo"], "prompt": "  "}},
             )
@@ -244,14 +208,9 @@ class TestValidacaoAntesDeProcessar:
             campo: str = Field(json_schema_extra={"prompt": "", "prompt_replace": "Use {texto}"})
 
         prompts: list[str] = []
-        provider, busca = _patches_de_execucao()
-        with (
-            provider,
-            busca,
-            patch(
-                "dataframeit.agent.call_agent",
-                side_effect=_call_agent_que_gera_schema({"campo": "ok"}, [], prompts),
-            ),
+        with patch(
+            "dataframeit.agent.call_agent",
+            side_effect=_call_agent_que_gera_schema({"campo": "ok"}, [], prompts),
         ):
             saida = dataframeit(
                 pd.DataFrame({"texto": ["x"]}),
@@ -268,13 +227,13 @@ class TestValidacaoAntesDeProcessar:
     @pytest.mark.parametrize(
         "opcoes",
         [
-            {},
+            {"use_search": False},
             {"use_search": True, "search_per_field": True},
         ],
     )
     def test_condition_em_campo_aninhado_levanta_erro(self, opcoes):
         with pytest.raises(ValueError, match=r"endereco\.cidade"):
-            _executar(ModeloComCondicaoAninhada, **opcoes)
+            executar_com_busca(sem_chamadas=True, questions=ModeloComCondicaoAninhada, **opcoes)
 
     def test_condition_em_item_de_lista_levanta_erro(self):
         class Item(BaseModel):
@@ -287,7 +246,7 @@ class TestValidacaoAntesDeProcessar:
             itens: list[Item] = []
 
         with pytest.raises(ValueError, match=r"itens\.valor"):
-            _executar(Modelo, use_search=True, search_per_field=True)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     @pytest.mark.parametrize(
         ("extra", "trecho"),
@@ -304,7 +263,7 @@ class TestValidacaoAntesDeProcessar:
             campo: Optional[str] = Field(None, json_schema_extra=extra)
 
         with pytest.raises(ValueError, match=trecho):
-            _executar(Modelo, use_search=True, search_per_field=True)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_override_invalido_em_campo_aninhado_levanta_erro(self):
         class Interno(BaseModel):
@@ -314,7 +273,7 @@ class TestValidacaoAntesDeProcessar:
             interno: Optional[Interno] = None
 
         with pytest.raises(ValueError, match=r"interno\.campo"):
-            _executar(Modelo, use_search=True, search_per_field=True)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_dependencia_circular_levanta_erro_antes_das_linhas(self):
         class Modelo(BaseModel):
@@ -326,7 +285,7 @@ class TestValidacaoAntesDeProcessar:
             )
 
         with pytest.raises(ValueError, match="circular"):
-            _executar(Modelo, use_search=True, search_per_field=True)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     def test_dependencia_circular_entre_grupo_e_campo_levanta_erro(self):
         class Modelo(BaseModel):
@@ -339,9 +298,9 @@ class TestValidacaoAntesDeProcessar:
             )
 
         with pytest.raises(ValueError, match="circular"):
-            _executar(
-                Modelo,
-                use_search=True,
+            executar_com_busca(
+                sem_chamadas=True,
+                questions=Modelo,
                 search_per_field=True,
                 search_groups={"g": {"fields": ["a", "b"]}},
             )
@@ -357,13 +316,13 @@ class TestValidacaoAntesDeProcessar:
             itens: list[Item] = []
 
         with pytest.raises(ValueError, match=r"itens\.subs\.x"):
-            _executar(Modelo, use_search=True, search_per_field=True)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
     @pytest.mark.parametrize(
         ("opcoes", "falta"),
         [
-            ({}, "use_search=True e search_per_field=True"),
-            ({"search_per_field": True}, "use_search=True"),
+            ({"use_search": False}, "use_search=True e search_per_field=True"),
+            ({"use_search": False, "search_per_field": True}, "use_search=True"),
             ({"use_search": True}, "search_per_field=True"),
         ],
     )
@@ -372,7 +331,7 @@ class TestValidacaoAntesDeProcessar:
             campo: Optional[str] = Field(None, json_schema_extra={"prompt_append": "x"})
 
         with pytest.raises(ValueError, match=re.escape(f"requerem {falta}")) as erro:
-            _executar(Modelo, **opcoes)
+            executar_com_busca(sem_chamadas=True, questions=Modelo, **opcoes)
         assert f"requerem {falta}" in str(erro.value)
 
 
@@ -503,7 +462,6 @@ def test_reprocess_columns_por_campo_chama_so_os_campos_pedidos(parallel_request
         chamadas.append((text, list(model.model_fields)))
         return {"data": dict.fromkeys(model.model_fields, "novo"), "usage": {}}
 
-    provider, busca = _patches_de_execucao()
     # Dois workers sem rate_limit_delay passam do limite de requisições do Tavily.
     aviso_de_taxa = (
         pytest.warns(UserWarning, match="pode exceder rate limits de busca")
@@ -511,8 +469,6 @@ def test_reprocess_columns_por_campo_chama_so_os_campos_pedidos(parallel_request
         else nullcontext()
     )
     with (
-        provider,
-        busca,
         patch("dataframeit.agent.call_agent", side_effect=call_agent),
         aviso_de_taxa,
     ):
@@ -657,8 +613,7 @@ def test_reprocess_columns_passa_vazio_como_none_para_a_condicao():
             "_dataframeit_status": ["processed"],
         }
     )
-    provider, busca = _patches_de_execucao()
-    with provider, busca, patch("dataframeit.agent.call_agent") as call_agent:
+    with patch("dataframeit.agent.call_agent") as call_agent:
         resultado = dataframeit(
             df,
             questions=Modelo,
@@ -708,7 +663,7 @@ def test_condition_em_lista_com_referencia_adiantada_levanta_erro():
         itens: list["Item"] = []
 
     with pytest.raises(ValueError, match=r"itens\.valor"):
-        _executar(Modelo, use_search=True, search_per_field=True)
+        executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
 
 def test_configuracao_em_lista_de_listas_levanta_erro():
@@ -719,7 +674,7 @@ def test_configuracao_em_lista_de_listas_levanta_erro():
         matriz: list[list[Item]] = []
 
     with pytest.raises(ValueError, match=r"matriz\.x"):
-        _executar(Modelo, use_search=True, search_per_field=True)
+        executar_com_busca(sem_chamadas=True, questions=Modelo, search_per_field=True)
 
 
 def test_mesmo_modelo_em_dois_campos_e_coletado_nos_dois():
@@ -786,8 +741,7 @@ def test_reprocess_columns_em_grupo_nao_pede_campo_de_condicao_falsa():
         valores = {"tipo": "pf", "cpf": "novo", "nome": "Nome"}
         return {"data": {campo: valores[campo] for campo in model.model_fields}, "usage": {}}
 
-    provider, busca = _patches_de_execucao()
-    with provider, busca, patch("dataframeit.agent.call_agent", side_effect=call_agent):
+    with patch("dataframeit.agent.call_agent", side_effect=call_agent):
         dataframeit(
             df,
             questions=Modelo,
@@ -822,10 +776,7 @@ class FolhaPosterior(BaseModel):
 
 def test_configuracao_em_modelo_declarado_depois_do_dono_e_detectada():
     """A configuração da folha exige busca por campo, mesmo com o dono ainda incompleto."""
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="requerem use_search=True e search_per_field=True"),
-    ):
+    with pytest.raises(ValueError, match="requerem use_search=True e search_per_field=True"):
         dataframeit(
             pd.DataFrame({"texto": ["x"]}), questions=DonoDeFolhaPosterior, prompt="{texto}"
         )
@@ -916,8 +867,7 @@ def test_configuracao_dentro_de_annotated_aninhado_e_recusada(extra, erro):
     class Dono(BaseModel):
         itens: list[typing.Annotated[list["Folha"], "grupo"]] = []
 
-    provider, busca = _patches_de_execucao()
-    with provider, busca, pytest.raises(ValueError, match=erro):
+    with pytest.raises(ValueError, match=erro):
         dataframeit(
             pd.DataFrame({"texto": ["x"]}),
             questions=Dono,

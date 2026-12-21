@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from auxiliares_de_busca import config_de_teste
 from pydantic import BaseModel, ConfigDict, Field
 
 from dataframeit.llm import (
@@ -178,16 +179,7 @@ class TestLLMConfigDefaults:
 
 
 def _make_config():
-
-    return LLMConfig(
-        model="gemini-test",
-        provider="google_genai",
-        api_key="key",
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-    )
+    return config_de_teste(model="gemini-test", provider="google_genai", api_key="key")
 
 
 def _patch_call_langchain(structured_llm):

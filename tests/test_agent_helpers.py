@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional, cast
 from unittest.mock import MagicMock, patch
 
+from auxiliares_de_busca import config_de_busca
 from pydantic import BaseModel, Field
 
 from dataframeit.agent import (
@@ -16,30 +17,10 @@ from dataframeit.agent import (
     _with_search_overrides,
     field_extractor,
 )
-from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig
+from dataframeit.llm import SearchConfig, SearchGroupConfig
 
 if TYPE_CHECKING:
     from dataframeit.search.base import SearchProvider
-
-
-def _make_config(**overrides):
-    """Helper: monta LLMConfig com SearchConfig basico."""
-
-    cfg = LLMConfig(
-        model="m",
-        provider="p",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-        search_config=SearchConfig(
-            enabled=True, provider="tavily", max_results=5, search_depth="basic"
-        ),
-    )
-    for k, v in overrides.items():
-        setattr(cfg, k, v)
-    return cfg
 
 
 # =============================================================================
@@ -107,12 +88,12 @@ class TestBuildFieldPrompt:
 class TestWithSearchOverrides:
     def test_sem_overrides_retorna_config_original(self):
 
-        cfg = _make_config()
+        cfg = config_de_busca()
         assert _with_search_overrides(cfg) is cfg
 
     def test_search_depth_override(self):
 
-        cfg = _make_config()
+        cfg = config_de_busca()
         result = _with_search_overrides(cfg, search_depth="advanced")
         assert result is not cfg
         assert result.search_config is not None
@@ -122,7 +103,7 @@ class TestWithSearchOverrides:
 
     def test_max_results_override(self):
 
-        cfg = _make_config()
+        cfg = config_de_busca()
         result = _with_search_overrides(cfg, max_results=20)
         assert result.search_config is not None
         assert result.search_config.max_results == 20
@@ -131,15 +112,16 @@ class TestWithSearchOverrides:
     def test_valor_falsy_nao_e_ignorado(self):
         """0 é um valor dado, não ausência; a validação de entrada é que o recusa."""
 
-        cfg = _make_config()
+        cfg = config_de_busca()
         result = _with_search_overrides(cfg, max_results=0)
         assert result.search_config is not None
         assert result.search_config.max_results == 0
 
     def test_nao_muta_config_original(self):
 
-        cfg = _make_config()
+        cfg = config_de_busca()
         _with_search_overrides(cfg, search_depth="advanced", max_results=99)
+        assert cfg.search_config is not None
         assert cfg.search_config.max_results == 5
         assert cfg.search_config.search_depth == "basic"
 
@@ -185,7 +167,7 @@ class TestRepasseDosOverrides:
 
         falso, chamadas = self._registrar({"itens": [{"nome": "a"}], "status": "ok"})
         with patch("dataframeit.agent.call_agent", side_effect=falso):
-            field_extractor(Modelo, "Analise {texto}", _make_config())("t")
+            field_extractor(Modelo, "Analise {texto}", config_de_busca())("t")
 
         assert (8, "advanced") in [
             (m, d) for nome, m, d in chamadas if nome.startswith("ItemSearch")
@@ -203,7 +185,7 @@ class TestRepasseDosOverrides:
 
         falso, chamadas = self._registrar({"valor": "v", "interno": None})
         with patch("dataframeit.agent.call_agent", side_effect=falso):
-            field_extractor(Modelo, "Analise {texto}", _make_config())("t")
+            field_extractor(Modelo, "Analise {texto}", config_de_busca())("t")
 
         assert [(m, d) for nome, m, d in chamadas if nome.startswith("NestedSearch")] == [
             (7, "advanced")
@@ -218,11 +200,12 @@ class TestRepasseDosOverrides:
                 None, json_schema_extra={"max_results": 11, "search_depth": "advanced"}
             )
 
-        cfg = _make_config()
-        cfg.search_config.per_field = True
-        cfg.search_config.groups = {
-            "g": SearchGroupConfig(fields=["a", "b"], max_results=9, search_depth="advanced"),
-        }
+        cfg = config_de_busca(
+            per_field=True,
+            groups={
+                "g": SearchGroupConfig(fields=["a", "b"], max_results=9, search_depth="advanced"),
+            },
+        )
         falso, chamadas = self._registrar({"a": "1", "b": "2", "c": "3"})
         with patch("dataframeit.agent.call_agent", side_effect=falso):
             field_extractor(Modelo, "Analise {texto}", cfg)("t")

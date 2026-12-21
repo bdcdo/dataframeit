@@ -26,6 +26,20 @@ def pytest_configure() -> None:
         signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
+@pytest.fixture(autouse=True)
+def _sem_validacao_de_dependencias(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Desliga o preflight de dependências em `core.dataframeit`.
+
+    Os testes que exercitam a validação chamam `dataframeit.errors.validate_*`
+    direto; os que conferem a chamada pelo core (`test_codex_core`,
+    `test_default_provider`) instalam o próprio mock sobre este.
+    """
+    monkeypatch.setattr("dataframeit.core.validate_provider_dependencies", lambda _provider: None)
+    monkeypatch.setattr(
+        "dataframeit.core.validate_search_dependencies", lambda _search_provider="tavily": None
+    )
+
+
 @pytest.fixture
 def sem_ambiente_do_azure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nada do ambiente decide o endpoint, a versão ou a credencial do Azure."""

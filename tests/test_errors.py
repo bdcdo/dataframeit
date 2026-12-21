@@ -165,7 +165,6 @@ def test_aviso_do_retry_aponta_a_chamada_do_usuario(erro, aviso):
     modelo = MagicMock()
     modelo.invoke.side_effect = erro
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core.build_structured_llm", return_value=modelo),
         patch("dataframeit.llm.chat_model"),
         pytest.warns(UserWarning, match="Falha ao processar linha 0"),
@@ -184,7 +183,6 @@ def test_defaults_publicos_de_backoff_controlam_esperas():
     modelo.invoke.side_effect = TimeoutError("provider indisponível")
     esperas = []
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
         patch("dataframeit.core.build_structured_llm", return_value=modelo),
         patch("dataframeit.llm.chat_model"),
         patch("dataframeit.errors.time.sleep", side_effect=esperas.append),

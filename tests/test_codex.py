@@ -1167,7 +1167,6 @@ class TestBackendLifecycle:
         with (
             _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client),
-            patch("dataframeit.core.validate_provider_dependencies"),
             pytest.warns(UserWarning, match="sem texto não vão ao LLM"),
             pytest.warns(UserWarning, match="Anotações sem efeito"),
             pytest.warns(UserWarning, match="sem model") as registro,

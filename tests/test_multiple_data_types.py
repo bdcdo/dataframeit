@@ -391,7 +391,6 @@ def test_dataframeit_processa_dict_com_chaves_tupla():
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
         pytest.warns(UserWarning, match=r"^1 linha\(s\) sem texto"),
     ):
         resultado = dataframeit(entrada, questions=_Resumo, prompt="{texto}")

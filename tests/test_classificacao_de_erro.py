@@ -3,7 +3,7 @@
 from unittest.mock import Mock
 
 import pytest
-from auxiliares_de_caixa import resposta_http
+from auxiliares_de_caixa import ErroComStatusCode, resposta_http
 
 from dataframeit import errors
 from dataframeit.errors import (
@@ -12,14 +12,6 @@ from dataframeit.errors import (
     is_rate_limit_error,
     is_recoverable_error,
 )
-
-
-class ErroComStatusCode(Exception):
-    """Imita openai.APIStatusError, anthropic.APIStatusError e httpx."""
-
-    def __init__(self, mensagem, status_code):
-        super().__init__(mensagem)
-        self.status_code = status_code
 
 
 class ErroComCode(Exception):

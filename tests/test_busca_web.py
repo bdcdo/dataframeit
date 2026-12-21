@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pandas as pd
 import pytest
+from auxiliares_de_busca import config_de_busca, executar_com_busca
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolCallLimitMiddleware
 from langchain.agents.structured_output import ToolStrategy
@@ -21,25 +22,12 @@ from typing_extensions import override
 
 from dataframeit import ProviderUsageLimitError, dataframeit
 from dataframeit.agent import _blocked_tool_call_ids, _extract_trace, _recursion_limit, call_agent
-from dataframeit.llm import LLMConfig, SearchConfig
+from dataframeit.llm import SearchConfig
 from dataframeit.search import SearchToolError, get_provider
 
 
 class Resposta(BaseModel):
     campo: str
-
-
-def _config(**busca):
-    return LLMConfig(
-        model="m",
-        provider="openai",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.0,
-        max_delay=0.0,
-        rate_limit_delay=0.0,
-        search_config=SearchConfig(enabled=True, provider="tavily", **busca),
-    )
 
 
 # =============================================================================
@@ -304,7 +292,9 @@ class RespostaQueSerializaPeloAlias(BaseModel):
 def test_agente_devolve_o_campo_pelo_nome_com_serialize_by_alias(monkeypatch):
     """A resposta do agente chega à coluna do campo, e não sob o alias do dump."""
     _, resultado = _chamar_agente(
-        monkeypatch, _config(), resposta=RespostaQueSerializaPeloAlias(Campo="ok")
+        monkeypatch,
+        config_de_busca(provider="openai"),
+        resposta=RespostaQueSerializaPeloAlias(Campo="ok"),
     )
 
     assert resultado["data"] == {"campo": "ok"}
@@ -312,7 +302,9 @@ def test_agente_devolve_o_campo_pelo_nome_com_serialize_by_alias(monkeypatch):
 
 def test_agente_recebe_o_teto_de_buscas(monkeypatch):
 
-    capturado, _ = _chamar_agente(monkeypatch, _config(max_search_calls=4))
+    capturado, _ = _chamar_agente(
+        monkeypatch, config_de_busca(provider="openai", max_search_calls=4)
+    )
     assert capturado["config"]["recursion_limit"] == 3 * 4 + 20
     assert len(capturado["config"]["callbacks"]) == 1
 
@@ -344,7 +336,7 @@ def test_busca_bloqueada_pelo_teto_nao_conta(monkeypatch):
             content="", tool_calls=[{"name": "Resposta", "args": {"campo": "ok"}, "id": "3"}]
         ),
     ]
-    _, resultado = _chamar_agente(monkeypatch, _config(), mensagens)
+    _, resultado = _chamar_agente(monkeypatch, config_de_busca(provider="openai"), mensagens)
 
     assert resultado["usage"]["search_count"] == 1
     assert resultado["trace"]["search_queries"] == ["a"]
@@ -356,34 +348,15 @@ def test_busca_bloqueada_pelo_teto_nao_conta(monkeypatch):
 # =============================================================================
 
 
-def _executar(questions, **opcoes):
-
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent") as call_agent,
-    ):
-        call_agent.return_value = {"data": {"campo": "x"}, "usage": {}}
-        dataframeit(
-            pd.DataFrame({"texto": ["a"]}),
-            questions=questions,
-            prompt="{texto}",
-            use_search=True,
-            track_tokens=False,
-            **opcoes,
-        )
-    return call_agent
-
-
 @pytest.mark.parametrize("valor", [0, True, 2.5])
 def test_max_search_calls_invalido(valor):
     with pytest.raises(ValueError, match="max_search_calls"):
-        _executar(Resposta, max_search_calls=valor)
+        executar_com_busca(Resposta, sem_chamadas=True, max_search_calls=valor)
 
 
 @pytest.mark.parametrize("valor", [3, np.int64(3)], ids=["int", "int_do_numpy"])
 def test_max_search_calls_chega_ao_agente(valor):
-    call_agent = _executar(Resposta, max_search_calls=valor)
+    call_agent = executar_com_busca(Resposta, max_search_calls=valor)
     config = call_agent.call_args.args[3]
     assert config.search_config.max_search_calls == 3
 
@@ -400,11 +373,7 @@ def test_max_search_calls_por_campo_e_por_grupo():
         limites[tuple(model.model_fields)] = config.search_config.max_search_calls
         return {"data": dict.fromkeys(model.model_fields, "x"), "usage": {}}
 
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", side_effect=falso),
-    ):
+    with patch("dataframeit.agent.call_agent", side_effect=falso):
         dataframeit(
             pd.DataFrame({"texto": ["t"]}),
             questions=Modelo,
@@ -423,7 +392,7 @@ def test_max_search_calls_invalido_por_campo():
         a: str = Field(json_schema_extra={"max_search_calls": 0})
 
     with pytest.raises(ValueError, match="Campo 'a': max_search_calls"):
-        _executar(Modelo, search_per_field=True)
+        executar_com_busca(Modelo, sem_chamadas=True, search_per_field=True)
 
 
 @pytest.mark.parametrize("chave", ["prompt", "prompt_replace", "prompt_append"])
@@ -436,20 +405,20 @@ def test_prompt_nao_texto_por_campo_e_recusado_antes_de_processar(chave):
         itens: list[Item] = []
 
     with pytest.raises(ValueError, match=f"Campo 'a': {chave} deve ser texto, não int"):
-        _executar(Modelo, search_per_field=True)
+        executar_com_busca(Modelo, sem_chamadas=True, search_per_field=True)
 
     class SoAninhado(BaseModel):
         itens: list[Item] = []
 
     with pytest.raises(ValueError, match=f"Campo 'itens.nome': {chave} deve ser texto, não list"):
-        _executar(SoAninhado, search_per_field=True)
+        executar_com_busca(SoAninhado, sem_chamadas=True, search_per_field=True)
 
 
 def test_prompt_none_por_campo_e_aceito():
     class Modelo(BaseModel):
         a: str = Field(json_schema_extra={"prompt": None, "prompt_append": "Seja breve."})
 
-    prompt = _executar(Modelo, search_per_field=True).call_args.args[2]
+    prompt = executar_com_busca(Modelo, search_per_field=True).call_args.args[2]
     assert prompt.endswith("Seja breve.")
 
 
@@ -459,8 +428,9 @@ def test_prompt_nao_texto_por_grupo_e_recusado_antes_de_processar():
         c: str = ""
 
     with pytest.raises(ValueError, match="Grupo 'g': prompt deve ser texto, não int"):
-        _executar(
+        executar_com_busca(
             Modelo,
+            sem_chamadas=True,
             search_per_field=True,
             search_groups={"g": {"fields": ["b", "c"], "prompt": 123}},
         )
@@ -488,8 +458,9 @@ def test_max_search_calls_invalido_por_grupo():
         c: str = ""
 
     with pytest.raises(ValueError, match="max_search_calls"):
-        _executar(
+        executar_com_busca(
             Modelo,
+            sem_chamadas=True,
             search_per_field=True,
             search_groups={"g": {"fields": ["b", "c"], "max_search_calls": 0}},
         )
@@ -497,7 +468,7 @@ def test_max_search_calls_invalido_por_grupo():
 
 def test_max_search_calls_padrao_e_10():
     assert SearchConfig().max_search_calls == 10
-    config = _executar(Resposta).call_args.args[3]
+    config = executar_com_busca(Resposta).call_args.args[3]
     assert config.search_config.max_search_calls == 10
 
 
@@ -597,7 +568,7 @@ def test_chamada_da_busca_sem_consulta_conta_mas_nao_entra_no_trace(monkeypatch)
         AIMessage(content="", tool_calls=[{"name": "busca_web", "args": {}, "id": "1"}]),
         ToolMessage(content="resultado", tool_call_id="1", name="busca_web"),
     ]
-    _, resultado = _chamar_agente(monkeypatch, _config(), mensagens)
+    _, resultado = _chamar_agente(monkeypatch, config_de_busca(provider="openai"), mensagens)
 
     assert resultado["trace"]["search_queries"] == []
     assert resultado["trace"]["total_tool_calls"] == 1
@@ -622,8 +593,6 @@ def test_agente_sem_resposta_estruturada_vira_erro_da_linha(monkeypatch, por_cam
     provider = MagicMock()
     provider.create_tool = lambda **kwargs: FerramentaFalsa()
     with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
         patch("dataframeit.agent.get_provider", return_value=provider),
         warnings.catch_warnings(),
     ):
@@ -675,23 +644,19 @@ def _rodar_agente_real(monkeypatch, ferramenta, **kwargs):
         "dataframeit.llm._create_langchain_llm",
         lambda *a, **k: ModeloQueSempreBusca(messages=_SempreBusca(ferramenta)),
     )
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-    ):
-        return dataframeit(
-            pd.DataFrame({"texto": ["a", "b", "c"]}),
-            questions=Resposta,
-            prompt="{texto}",
-            provider="openai",
-            use_search=True,
-            max_retries=3,
-            base_delay=0.0,
-            max_delay=0.0,
-            track_tokens=False,
-            rate_limit_delay=1.0,
-            **kwargs,
-        )
+    return dataframeit(
+        pd.DataFrame({"texto": ["a", "b", "c"]}),
+        questions=Resposta,
+        prompt="{texto}",
+        provider="openai",
+        use_search=True,
+        max_retries=3,
+        base_delay=0.0,
+        max_delay=0.0,
+        track_tokens=False,
+        rate_limit_delay=1.0,
+        **kwargs,
+    )
 
 
 @pytest.mark.parametrize("paralelo", [1, 2])

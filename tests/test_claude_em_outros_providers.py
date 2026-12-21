@@ -12,6 +12,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import falha_sempre
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel, Field
@@ -697,16 +698,6 @@ def _erro_do_sdk_da_anthropic(codigo, status, mensagem):
     return classe(f"Error code: {status}", response=resposta, body={"message": mensagem})
 
 
-def _falha_sempre(erro):
-    chamadas = []
-
-    def func():
-        chamadas.append(1)
-        raise erro
-
-    return chamadas, func
-
-
 @pytest.mark.parametrize("fabrica", [_client_error, _erro_do_sdk_da_anthropic])
 @pytest.mark.parametrize(
     ("codigo", "status", "mensagem", "detalhe"),
@@ -720,7 +711,7 @@ def test_cota_da_conta_na_aws_interrompe_sem_nova_tentativa(
 ):
     """O botocore (bedrock, bedrock_converse) e o SDK da Anthropic (anthropic_bedrock e Mantle)."""
     erro = fabrica(codigo, status, mensagem)
-    chamadas, func = _falha_sempre(erro)
+    chamadas, func = falha_sempre(erro)
 
     with pytest.raises(ProviderUsageLimitError, match=detalhe) as levantado:
         retry_with_backoff(func, max_retries=3, base_delay=0.0)
@@ -737,7 +728,7 @@ def test_cota_da_conta_na_aws_interrompe_sem_nova_tentativa(
 def test_limite_por_minuto_da_aws_segue_com_nova_tentativa(fabrica):
     """O ThrottlingException sem "per day" passa quando a janela de um minuto vira."""
     erro = fabrica("ThrottlingException", 429, POR_MINUTO)
-    chamadas, func = _falha_sempre(erro)
+    chamadas, func = falha_sempre(erro)
 
     with (
         pytest.warns(UserWarning, match=r"Tentativa 1/2 falhou"),
