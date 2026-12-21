@@ -381,8 +381,9 @@ def test_max_search_calls_invalido(valor):
         _executar(Resposta, max_search_calls=valor)
 
 
-def test_max_search_calls_chega_ao_agente():
-    call_agent = _executar(Resposta, max_search_calls=3)
+@pytest.mark.parametrize("valor", [3, np.int64(3)], ids=["int", "int_do_numpy"])
+def test_max_search_calls_chega_ao_agente(valor):
+    call_agent = _executar(Resposta, max_search_calls=valor)
     config = call_agent.call_args.args[3]
     assert config.search_config.max_search_calls == 3
 
@@ -498,12 +499,6 @@ def test_max_search_calls_padrao_e_10():
     assert SearchConfig().max_search_calls == 10
     config = _executar(Resposta).call_args.args[3]
     assert config.search_config.max_search_calls == 10
-
-
-def test_max_search_calls_aceita_inteiro_numpy():
-
-    config = _executar(Resposta, max_search_calls=np.int64(3)).call_args.args[3]
-    assert config.search_config.max_search_calls == 3
 
 
 def test_sem_resultados_nao_conta_como_busca_bloqueada():
