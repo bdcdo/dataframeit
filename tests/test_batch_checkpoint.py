@@ -37,17 +37,14 @@ def _mock_llm_factory():
     return counter, mock_llm
 
 
-def test_checkpoint_fires_on_multiples_sequential(tmp_path):
-    """Sequencial: saves em 2, 4 e final em 5 (save final cobre a cauda)."""
-    df = pd.DataFrame({"texto": ["a", "b", "c", "d", "e"]})
+def _gravacoes(tmp_path, linhas, **opcoes):
+    """Roda `linhas` linhas e devolve, por gravação, as processadas e o caminho."""
+    df = pd.DataFrame({"texto": [f"linha{i}" for i in range(linhas)]})
     ckpt = tmp_path / "ckpt.csv"
-
-    observed_counts = []
+    observed = []
 
     def spy(df_arg, path_arg, *_):
-        observed_counts.append(
-            (int((df_arg["_dataframeit_status"] == "processed").sum()), str(path_arg))
-        )
+        observed.append((int((df_arg["_dataframeit_status"] == "processed").sum()), path_arg))
 
     _, mock_llm = _mock_llm_factory()
 
@@ -60,110 +57,45 @@ def test_checkpoint_fires_on_multiples_sequential(tmp_path):
             df,
             questions=SimpleModel,
             prompt="Teste {texto}",
-            batch_size=2,
             checkpoint_path=ckpt,
+            **opcoes,
         )
 
-    processed_counts = [c for c, _ in observed_counts]
-    assert processed_counts == [2, 4, 5]
-    assert all(p == str(ckpt) for _, p in observed_counts)
+    assert all(str(p) == str(ckpt) for _, p in observed)
+    return [c for c, _ in observed]
 
 
-def test_checkpoint_no_duplicate_final_save_sequential(tmp_path):
-    """Sequencial: quando total é múltiplo de batch_size, nenhum save extra."""
-    df = pd.DataFrame({"texto": ["a", "b", "c", "d"]})
-    ckpt = tmp_path / "ckpt.csv"
-
-    observed_counts = []
-
-    def spy(df_arg, path_arg, *_):
-        observed_counts.append(int((df_arg["_dataframeit_status"] == "processed").sum()))
-
-    _, mock_llm = _mock_llm_factory()
-
-    with (
-        patch("dataframeit.core._save_checkpoint", side_effect=spy),
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            batch_size=2,
-            checkpoint_path=ckpt,
-        )
-
-    assert observed_counts == [2, 4]
+@pytest.mark.parametrize(
+    ("linhas", "esperado"),
+    [(5, [2, 4, 5]), (4, [2, 4])],
+    ids=["cauda_na_gravacao_final", "multiplo_sem_gravacao_extra"],
+)
+def test_checkpoint_grava_a_cada_lote_no_sequencial(tmp_path, linhas, esperado):
+    """Sequencial com batch_size=2: grava em 2, 4 e, se sobrar cauda, no fim."""
+    assert _gravacoes(tmp_path, linhas, batch_size=2) == esperado
 
 
-def test_checkpoint_fires_on_multiples_parallel(tmp_path):
-    """Paralelo: contador monotônico, 3 saves incrementais + save final com 10."""
-    df = pd.DataFrame({"texto": [f"linha{i}" for i in range(10)]})
-    ckpt = tmp_path / "ckpt.csv"
+@pytest.mark.parametrize(
+    ("linhas", "paralelo", "gravacoes"),
+    [(10, 4, 4), (9, 3, 3)],
+    ids=["cauda_na_gravacao_final", "multiplo_sem_gravacao_extra"],
+)
+def test_checkpoint_grava_a_cada_lote_no_paralelo(tmp_path, linhas, paralelo, gravacoes):
+    """Paralelo com batch_size=3: contador monotônico e, se sobrar cauda, uma gravação final."""
+    contagens = _gravacoes(tmp_path, linhas, parallel_requests=paralelo, batch_size=3)
 
-    observed_counts = []
-
-    def spy(df_arg, path_arg, *_):
-        observed_counts.append(int((df_arg["_dataframeit_status"] == "processed").sum()))
-
-    _, mock_llm = _mock_llm_factory()
-
-    with (
-        patch("dataframeit.core._save_checkpoint", side_effect=spy),
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            parallel_requests=4,
-            batch_size=3,
-            checkpoint_path=ckpt,
-        )
-
-    assert len(observed_counts) == 4
-    assert observed_counts == sorted(observed_counts)
-    assert observed_counts[-1] == 10
+    assert len(contagens) == gravacoes
+    assert contagens == sorted(contagens)
+    assert contagens[-1] == linhas
 
 
-def test_checkpoint_no_duplicate_final_save_parallel(tmp_path):
-    """Paralelo: quando total é múltiplo de batch_size, nenhum save extra."""
-    df = pd.DataFrame({"texto": [f"linha{i}" for i in range(9)]})
-    ckpt = tmp_path / "ckpt.csv"
-
-    observed_counts = []
-
-    def spy(df_arg, path_arg, *_):
-        observed_counts.append(int((df_arg["_dataframeit_status"] == "processed").sum()))
-
-    _, mock_llm = _mock_llm_factory()
-
-    with (
-        patch("dataframeit.core._save_checkpoint", side_effect=spy),
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            parallel_requests=3,
-            batch_size=3,
-            checkpoint_path=ckpt,
-        )
-
-    assert len(observed_counts) == 3
-    assert observed_counts[-1] == 9
-
-
-def test_missing_openpyxl_rejected_early(tmp_path):
-    """Falta de openpyxl para .xlsx falha na validação, não após N linhas."""
+@pytest.mark.parametrize(("ext", "pacote"), [(".xlsx", "openpyxl"), (".parquet", "pyarrow")])
+def test_falta_do_pacote_do_formato_falha_na_validacao(tmp_path, ext, pacote):
+    """Falta do pacote do formato do checkpoint falha na validação, não após N linhas."""
     df = pd.DataFrame({"texto": ["a", "b"]})
 
     def fake_find_spec(name):
-        if name == "openpyxl":
+        if name == pacote:
             return None
         return _FIND_SPEC(name)
 
@@ -172,38 +104,13 @@ def test_missing_openpyxl_rejected_early(tmp_path):
         patch("dataframeit.core.validate_provider_dependencies"),
         patch("importlib.util.find_spec", side_effect=fake_find_spec),
     ):
-        with pytest.raises(ImportError, match="openpyxl"):
+        with pytest.raises(ImportError, match=pacote):
             dataframeit(
                 df,
                 questions=SimpleModel,
                 prompt="Teste {texto}",
                 batch_size=1,
-                checkpoint_path=tmp_path / "x.xlsx",
-            )
-        mock_llm.assert_not_called()
-
-
-def test_missing_pyarrow_rejected_early(tmp_path):
-    """Falta de pyarrow para .parquet falha na validação, não após N linhas."""
-    df = pd.DataFrame({"texto": ["a", "b"]})
-
-    def fake_find_spec(name):
-        if name == "pyarrow":
-            return None
-        return _FIND_SPEC(name)
-
-    with (
-        patch("dataframeit.core.call_langchain") as mock_llm,
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("importlib.util.find_spec", side_effect=fake_find_spec),
-    ):
-        with pytest.raises(ImportError, match="pyarrow"):
-            dataframeit(
-                df,
-                questions=SimpleModel,
-                prompt="Teste {texto}",
-                batch_size=1,
-                checkpoint_path=tmp_path / "x.parquet",
+                checkpoint_path=tmp_path / f"x{ext}",
             )
         mock_llm.assert_not_called()
 
@@ -223,16 +130,12 @@ def test_no_checkpoint_when_params_none(tmp_path):
     mock_save.assert_not_called()
 
 
-def test_validation_batch_size_without_path():
-    df = pd.DataFrame({"texto": ["a"]})
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="devem ser usados juntos"),
-    ):
-        dataframeit(df, questions=SimpleModel, prompt="Teste {texto}", batch_size=10)
-
-
-def test_validation_path_without_batch_size(tmp_path):
+@pytest.mark.parametrize(
+    ("batch_size", "arquivo"),
+    [(10, None), (None, "x.csv")],
+    ids=["batch_size_sem_caminho", "caminho_sem_batch_size"],
+)
+def test_validation_batch_size_e_checkpoint_path_vem_juntos(batch_size, arquivo, tmp_path):
     df = pd.DataFrame({"texto": ["a"]})
     with (
         patch("dataframeit.core.validate_provider_dependencies"),
@@ -242,11 +145,12 @@ def test_validation_path_without_batch_size(tmp_path):
             df,
             questions=SimpleModel,
             prompt="Teste {texto}",
-            checkpoint_path=tmp_path / "x.csv",
+            batch_size=batch_size,
+            checkpoint_path=tmp_path / arquivo if arquivo else None,
         )
 
 
-@pytest.mark.parametrize("bad_value", [0, -1, 1.5, "10"])
+@pytest.mark.parametrize("bad_value", [0, -1, 1.5, "10", True, 2.0])
 def test_validation_invalid_batch_size(bad_value, tmp_path):
     df = pd.DataFrame({"texto": ["a"]})
     with (

@@ -21,39 +21,22 @@ def _mock_call_langchain(*args, **kwargs):
     }
 
 
-def test_infers_texto_by_default():
-    """DataFrame com coluna 'texto' continua funcionando sem text_column."""
-
-    df = pd.DataFrame({"id": [1], "texto": ["foo"]})
+@pytest.mark.parametrize(
+    "dados",
+    [
+        {"id": [1], "texto": ["foo"]},
+        {"cd_processo": ["001"], "decisao": ["texto longo"]},
+        {"id": [1], "text": ["hello"]},
+    ],
+    ids=["texto", "decisao_do_juscraper", "text_em_ingles"],
+)
+def test_infere_a_coluna_de_texto_pelo_nome(dados):
+    """Sem text_column, a coluna com nome conhecido é a do texto."""
     with (
         patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain),
         patch("dataframeit.core.validate_provider_dependencies"),
     ):
-        result = dataframeit(df, _Model, "analise")
-    assert result["resumo"].tolist() == ["ok"]
-
-
-def test_infers_decisao_from_juscraper_like_df():
-    """DataFrame com coluna 'decisao' (cjpg/cjsg) é detectado automaticamente."""
-
-    df = pd.DataFrame({"cd_processo": ["001"], "decisao": ["texto longo"]})
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        result = dataframeit(df, _Model, "analise")
-    assert result["resumo"].tolist() == ["ok"]
-
-
-def test_infers_text_english():
-    """DataFrame com coluna 'text' (inglês) é aceito."""
-
-    df = pd.DataFrame({"id": [1], "text": ["hello"]})
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=_mock_call_langchain),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        result = dataframeit(df, _Model, "analise")
+        result = dataframeit(pd.DataFrame(dados), _Model, "analise")
     assert result["resumo"].tolist() == ["ok"]
 
 

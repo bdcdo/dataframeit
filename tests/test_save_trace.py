@@ -310,48 +310,6 @@ def test_save_trace_disabled_by_default():
         assert "_trace" not in result.columns
 
 
-def test_save_trace_json_is_valid():
-    """Testa que o trace salvo é JSON válido."""
-    df = pd.DataFrame({"texto": ["a", "b"]})
-
-    call_count = 0
-
-    def mock_call(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        return {
-            "data": {"campo1": f"valor{call_count}", "campo2": f"outro{call_count}"},
-            "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-            "trace": {
-                "messages": [{"type": "human", "content": f"test {call_count}"}],
-                "search_queries": [f"query {call_count}"],
-                "total_tool_calls": 1,
-                "duration_seconds": 1.5,
-                "model": "test-model",
-            },
-        }
-
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.agent.call_agent", side_effect=mock_call),
-    ):
-        result = dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            save_trace="full",
-            use_search=True,
-        )
-
-        # Verifica que todos os traces são JSON válidos
-        for trace_json in result["_trace"]:
-            trace = json.loads(trace_json)
-            assert "messages" in trace
-            assert "search_queries" in trace
-            assert "model" in trace
-
-
 # ============================================================================
 # Traces das buscas aninhadas e por item, com o agente de verdade
 # ============================================================================

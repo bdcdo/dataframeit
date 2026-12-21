@@ -205,10 +205,15 @@ def test_chave_de_dict_que_e_submodelo_interrompe_na_primeira_resposta():
     assert "declare como list ou tuple" not in aviso
 
 
-def test_conjunto_de_enum_chega_a_saida():
-    chat, saida = _executa(ConjuntoDeEnum, ["pf"])
+@pytest.mark.parametrize(
+    ("resposta", "esperado"),
+    [(["pf"], {Tag.PF}), ([], set())],
+    ids=["com_item", "vazio"],
+)
+def test_conjunto_de_enum_chega_a_saida_como_conjunto(resposta, esperado):
+    chat, saida = _executa(ConjuntoDeEnum, resposta)
 
-    assert saida["campo"].tolist() == [{Tag.PF}]
+    assert saida["campo"].tolist() == [esperado]
     assert chat.invocacoes == 1
 
 
@@ -225,12 +230,6 @@ def test_resposta_sem_item_no_conjunto_de_submodelos_sai_lista_vazia(modelo):
 
     assert saida["campo"].tolist() == [[]]
     assert chat.invocacoes == 1
-
-
-def test_conjunto_vazio_de_enum_segue_conjunto():
-    _, saida = _executa(ConjuntoDeEnum, [])
-
-    assert saida["campo"].tolist() == [set()]
 
 
 def test_chave_de_dict_que_e_submodelo_guarda_o_type_error_como_causa():

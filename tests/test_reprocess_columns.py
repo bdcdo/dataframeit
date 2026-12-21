@@ -63,46 +63,9 @@ def test_reprocess_columns_accepts_single_string():
         assert "campo1" in result.columns
 
 
-def test_reprocess_columns_processes_all_rows():
-    """Testa que reprocess_columns processa todas as linhas, mesmo as já processadas."""
-    df = pd.DataFrame(
-        {
-            "texto": ["a", "b", "c"],
-            "campo1": ["old1", "old2", "old3"],
-            "campo2": ["old_a", "old_b", "old_c"],
-            "_dataframeit_status": ["processed", "processed", "processed"],
-            "_error_details": [None, None, None],
-        }
-    )
-
-    # Mock da chamada LLM
-    call_count = 0
-
-    def mock_llm(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        return {
-            "data": {"campo1": f"new{call_count}", "campo2": f"new_{call_count}"},
-            "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
-        }
-
-    with (
-        patch("dataframeit.core.call_langchain", side_effect=mock_llm),
-        patch("dataframeit.core.validate_provider_dependencies"),
-    ):
-        dataframeit(
-            df,
-            questions=SimpleModel,
-            prompt="Teste {texto}",
-            reprocess_columns=["campo1", "campo2"],
-        )
-
-        # Todas as 3 linhas devem ter sido processadas
-        assert call_count == 3
-
-
-def test_reprocess_columns_updates_all_columns_for_new_rows():
-    """Testa que linhas não processadas recebem todas as colunas, não só as de reprocess."""
+@pytest.mark.parametrize("paralelo", [1, 2])
+def test_reprocess_columns_updates_all_columns_for_new_rows(paralelo):
+    """Linhas já processadas recebem só as colunas de reprocess; as novas, todas."""
     df = pd.DataFrame(
         {
             "texto": ["a", "b", "c"],
@@ -113,15 +76,8 @@ def test_reprocess_columns_updates_all_columns_for_new_rows():
         }
     )
 
-    call_count = 0
-
-    def mock_llm(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        return {
-            "data": {"campo1": f"novo{call_count}", "campo2": f"novo_{call_count}"},
-            "usage": {},
-        }
+    def mock_llm(text, *args, **kwargs):
+        return {"data": {"campo1": f"novo-{text}", "campo2": f"novo_{text}"}, "usage": {}}
 
     with (
         patch("dataframeit.core.call_langchain", side_effect=mock_llm),
@@ -131,18 +87,13 @@ def test_reprocess_columns_updates_all_columns_for_new_rows():
             df,
             questions=SimpleModel,
             prompt="Teste {texto}",
+            parallel_requests=paralelo,
             reprocess_columns=["campo1"],  # Só reprocessar campo1
         )
 
-        # Linhas 1-2 (já processadas): só campo1 atualizado, campo2 mantém original
-        assert result["campo1"].iloc[0] == "novo1"
-        assert result["campo1"].iloc[1] == "novo2"
-        assert result["campo2"].iloc[0] == "original_a"
-        assert result["campo2"].iloc[1] == "original_b"
-
-        # Linha 3 (nova): ambas as colunas atualizadas
-        assert result["campo1"].iloc[2] == "novo3"
-        assert result["campo2"].iloc[2] == "novo_3"
+    assert result["campo1"].tolist() == ["novo-a", "novo-b", "novo-c"]
+    # Linhas 1-2 (já processadas) mantêm o campo2; a linha 3 (nova) recebe as duas colunas.
+    assert result["campo2"].tolist() == ["original_a", "original_b", "novo_c"]
 
 
 def test_resume_true_skips_processed_without_reprocess():

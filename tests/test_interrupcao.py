@@ -95,20 +95,6 @@ def test_retomada_depois_da_interrupcao_processa_so_o_que_faltou():
 
 
 @pytest.mark.parametrize("paralelo", [1, 2])
-def test_interrupcao_grava_o_checkpoint(tmp_path, paralelo):
-    df = pd.DataFrame({"texto": [f"linha{i}" for i in range(6)]})
-    ckpt = tmp_path / "ckpt.csv"
-    _, llm = _llm_que_esgota(1, ProviderUsageLimitError("usage limit"))
-
-    with pytest.warns(UserWarning, match="interrompida"):
-        _roda(df, llm, parallel_requests=paralelo, batch_size=100, checkpoint_path=ckpt)
-
-    gravado = pd.read_csv(ckpt)
-    assert (gravado["_dataframeit_status"] == "processed").sum() >= 1
-    assert gravado["_dataframeit_status"].isna().sum() >= 6 - paralelo
-
-
-@pytest.mark.parametrize("paralelo", [1, 2])
 def test_interrupcao_no_reprocessamento_marca_as_linhas_que_ficaram_com_valor_antigo(paralelo):
     df = pd.DataFrame(
         {

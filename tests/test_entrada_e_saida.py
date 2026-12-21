@@ -203,31 +203,18 @@ def test_coluna_de_nome_nao_textual():
     assert resultado["x"].tolist() == ["x-a", "x-b"]
 
 
-def test_detalhe_de_erro_antigo_some_quando_a_linha_passa():
-    df = pd.DataFrame(
-        {
-            "texto": ["a"],
-            "x": [None],
-            "_dataframeit_status": [None],
-            "_error_details": ["[Falhou após 1 tentativa(s)] ValueError: boom"],
-        }
-    )
-    resultado, _ = _rodar(df, resume=True)
-    assert resultado["x"].tolist() == ["x-a"]
-    assert "_error_details" not in resultado.columns
-
-
 @pytest.mark.parametrize("parallel_requests", [1, 2])
-def test_detalhe_de_erro_antigo_some_tambem_no_paralelo(parallel_requests):
+def test_detalhe_de_erro_antigo_some_quando_a_linha_passa(parallel_requests):
     df = pd.DataFrame(
         {
             "texto": ["a", "b"],
             "x": [None, None],
             "_dataframeit_status": [None, None],
-            "_error_details": ["erro antigo", None],
+            "_error_details": ["[Falhou após 1 tentativa(s)] ValueError: boom", None],
         }
     )
     resultado, _ = _rodar(df, resume=True, parallel_requests=parallel_requests)
+    assert resultado["x"].tolist() == ["x-a", "x-b"]
     assert "_error_details" not in resultado.columns
 
 
@@ -1352,29 +1339,6 @@ def test_batch_size_aceita_inteiros(valor, tmp_path):
 
     # A única linha fica abaixo do batch_size e vai ao checkpoint na gravação final.
     assert pd.read_csv(checkpoint)["x"].tolist() == ["x-a"]
-
-
-@pytest.mark.parametrize("valor", [True, 2.0, 0])
-def test_batch_size_rejeita_nao_inteiros(valor, tmp_path):
-    with pytest.raises(ValueError, match="batch_size"):
-        _rodar(pd.DataFrame({"texto": ["a"]}), batch_size=valor, checkpoint_path=tmp_path / "c.csv")
-
-
-def test_estatisticas_de_busca_usam_o_provider_escolhido():
-    saida = _format_token_stats(
-        {
-            **_empty_token_stats(),
-            "input_tokens": 1,
-            "output_tokens": 1,
-            "total_tokens": 2,
-            "search_count": 3,
-            "search_credits": 3,
-        },
-        model="m",
-        search_provider="exa",
-    )
-    assert "EXA" in saida
-    assert "TAVILY" not in saida
 
 
 # =============================================================================

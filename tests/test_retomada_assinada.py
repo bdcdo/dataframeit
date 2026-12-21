@@ -405,27 +405,6 @@ def test_campo_lista_em_array_do_numpy_nao_derruba_a_execucao(tmp_path):
     assert list(final.loc[0, "tags"]) == ["t1", "u"]
 
 
-def test_saida_polars_com_campo_lista_retoma_pelo_mesmo_checkpoint(tmp_path):
-    pl = pytest.importorskip("polars")
-    ckpt = tmp_path / "ckpt.parquet"
-    pytest.importorskip("pyarrow")
-    df = pl.DataFrame({"texto": ["a", "b", "c"]})
-    with pytest.warns(UserWarning, match="interrompida"):
-        saida = _roda(
-            df,
-            _llm_lista(1, ProviderUsageLimitError("limite"))[1],
-            modelo=ComLista,
-            batch_size=1,
-            checkpoint_path=ckpt,
-        )
-
-    chamadas, llm = _llm_lista(100, SystemExit())
-    final = _roda(saida, llm, modelo=ComLista, batch_size=1, checkpoint_path=ckpt)
-
-    assert len(chamadas) == 2
-    assert final["tags"].to_list() == [["t1", "u"], ["t1", "u"], ["t2", "u"]]
-
-
 def _retomada_manual_e_depois_a_entrada_original(tmp_path, modelo):
     """Execução interrompida, retomada à mão pela saída e morta, e a entrada original de novo."""
     ckpt = tmp_path / "ckpt.csv"
@@ -605,17 +584,15 @@ def test_campo_lista_da_saida_polars_volta_igual_do_checkpoint(tmp_path, formato
             checkpoint_path=ckpt,
         )
 
+    chamadas, llm = _llm_lista(100, SystemExit())
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="Falha ao gravar o checkpoint")
-        _roda(
-            saida,
-            _llm_lista(100, SystemExit())[1],
-            modelo=ComLista,
-            batch_size=1,
-            checkpoint_path=ckpt,
-        )
+        final = _roda(saida, llm, modelo=ComLista, batch_size=1, checkpoint_path=ckpt)
 
-    assert list(read_df(str(ckpt), ComLista)["tags"]) == [["t1", "u"], ["t1", "u"], ["t2", "u"]]
+    assert len(chamadas) == 2
+    esperado = [["t1", "u"], ["t1", "u"], ["t2", "u"]]
+    assert final["tags"].to_list() == esperado
+    assert list(read_df(str(ckpt), ComLista)["tags"]) == esperado
 
 
 class Itens(BaseModel):

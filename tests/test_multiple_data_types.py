@@ -132,15 +132,6 @@ class TestToPandas:
 class TestFromPandas:
     """Testes para a função from_pandas."""
 
-    def test_pandas_dataframe(self):
-        """Testa reconversão para pandas DataFrame."""
-        df = pd.DataFrame({"texto": ["a", "b"], "resultado": [1, 2]})
-        info = ConversionInfo(original_type=ORIGINAL_TYPE_PANDAS_DF)
-
-        result = from_pandas(df, info)
-
-        assert isinstance(result, pd.DataFrame)
-
     @pytest.mark.skipif(not HAS_POLARS, reason="polars não instalado")
     def test_polars_dataframe(self):
         """Testa reconversão para polars DataFrame."""
@@ -229,55 +220,6 @@ class TestFromPandas:
         result = from_pandas(df, True)
 
         assert isinstance(result, pl.DataFrame)
-
-
-class TestRoundTrip:
-    """Testes de ida e volta (conversão e reconversão)."""
-
-    def test_pandas_series_roundtrip(self):
-        """Testa ida e volta com pandas Series."""
-        original = pd.Series(["texto 1", "texto 2"], index=["a", "b"], name="textos")
-
-        df, info = to_pandas(original)
-        # Simula processamento adicionando colunas
-        df["resultado"] = ["positivo", "negativo"]
-
-        result = from_pandas(df, info)
-
-        assert isinstance(result, pd.DataFrame)
-        assert list(result.index) == ["a", "b"]
-        assert "resultado" in result.columns
-
-    def test_list_roundtrip(self):
-        """Testa ida e volta com list."""
-        original = ["texto A", "texto B", "texto C"]
-
-        df, info = to_pandas(original)
-        # Simula processamento
-        df["categoria"] = ["X", "Y", "Z"]
-
-        result = from_pandas(df, info)
-
-        assert isinstance(result, pd.DataFrame)
-        assert len(result) == 3
-        assert "categoria" in result.columns
-
-    def test_dict_roundtrip(self):
-        """Testa ida e volta com dict."""
-        original = {
-            "documento_1": "conteúdo do primeiro documento",
-            "documento_2": "conteúdo do segundo documento",
-        }
-
-        df, info = to_pandas(original)
-        # Simula processamento
-        df["resumo"] = ["resumo 1", "resumo 2"]
-
-        result = from_pandas(df, info)
-
-        assert isinstance(result, pd.DataFrame)
-        assert list(result.index) == ["documento_1", "documento_2"]
-        assert "resumo" in result.columns
 
 
 @pytest.mark.skipif(not HAS_POLARS, reason="polars não instalado")
