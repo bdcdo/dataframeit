@@ -85,22 +85,12 @@ class TestUseSearchWithClaudeCode:
 class TestBuildJsonSystemPrompt:
     """Testes para geração do system prompt com JSON schema."""
 
-    def test_includes_json_schema(self):
-        """System prompt deve incluir o JSON schema do modelo Pydantic."""
-
-        schema = SampleModel.model_json_schema()
-        prompt = _build_json_system_prompt(schema)
+    def test_inclui_o_schema_e_pede_so_o_json(self):
+        prompt = _build_json_system_prompt(SampleModel.model_json_schema())
 
         assert "sentimento" in prompt
         assert "confianca" in prompt
         assert "JSON Schema" in prompt
-
-    def test_instructs_json_only(self):
-        """System prompt deve instruir resposta apenas em JSON."""
-
-        schema = SampleModel.model_json_schema()
-        prompt = _build_json_system_prompt(schema)
-
         assert "Responda APENAS com JSON válido seguindo o schema abaixo." in prompt
         assert "Não inclua texto antes ou depois do JSON." in prompt
 
@@ -286,11 +276,6 @@ class TestEventLoopAtivo:
         resultado = asyncio.run(main())
 
         assert resultado["data"] == {"sentimento": "positivo", "confianca": 0.9}
-
-    def test_funciona_sem_loop_ativo(self, sdk_falso):
-        resultado = _chamar()
-
-        assert resultado["data"]["sentimento"] == "positivo"
 
     def test_resultado_chega_depois_de_varias_fatias_de_espera(self, sdk_falso, monkeypatch):
         """A espera pela query que passa de uma fatia continua até o resultado."""

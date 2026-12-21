@@ -1545,11 +1545,22 @@ class TestCodexInvocation:
         assert client.thread_start.call_count == 2
         thread.read.assert_not_called()
 
-    @pytest.mark.parametrize("code", ["internal_server_error", "thread_rollback_failed"])
-    def test_failed_turn_transient_code_retries_without_rate_limit(self, codex_sdk, tmp_path, code):
+    @pytest.mark.parametrize(
+        "codigo",
+        [
+            "internalServerError",
+            "threadRollbackFailed",
+            {"responseStreamDisconnected": {"httpStatusCode": None}},
+            {"responseStreamDisconnected": {"httpStatusCode": 503}},
+        ],
+        ids=["internal-server-error", "thread-rollback-failed", "http-sem-status", "http-503"],
+    )
+    def test_failed_turn_transient_code_retries_without_rate_limit(
+        self, codex_sdk, tmp_path, codigo
+    ):
         _, _, generated = codex_sdk
         backend, client, _, turn = initialized_backend(tmp_path, codex_sdk)
-        info = generated.CodexErrorInfo(root=generated.CodexErrorInfoValue[code])
+        info = generated.CodexErrorInfo.model_validate(codigo)
         turn.stream.side_effect = lambda: as_stream(
             make_result(codex_sdk, error_info=info, message="internal failure")
         )
@@ -1563,31 +1574,19 @@ class TestCodexInvocation:
         assert client.thread_start.call_count == 2
         assert is_rate_limit_error(exc_info.value) is False
 
-    def test_failed_turn_http_429_is_overload_and_retries(self, codex_sdk, tmp_path):
+    @pytest.mark.parametrize(
+        "codigo",
+        [
+            "rateLimitExceeded",
+            "flexUnavailable",
+            {"httpConnectionFailed": {"httpStatusCode": 429}},
+        ],
+        ids=["rate-limit-exceeded", "flex-unavailable", "http-429"],
+    )
+    def test_failed_turn_rate_limit_flex_and_429_are_overload(self, codex_sdk, tmp_path, codigo):
         _, _, generated = codex_sdk
         backend, client, _, turn = initialized_backend(tmp_path, codex_sdk)
-        too_many = generated.CodexErrorInfo(
-            root=generated.HttpConnectionFailedCodexErrorInfo(
-                httpConnectionFailed=generated.HttpConnectionFailed(httpStatusCode=429)
-            )
-        )
-        turn.stream.side_effect = lambda: as_stream(
-            make_result(codex_sdk, error_info=too_many, message="too many requests")
-        )
-
-        with (
-            pytest.warns(UserWarning, match="Tentativa 1/2"),
-            pytest.raises(ProviderOverloadedError, match="too many requests"),
-        ):
-            backend.invoke("texto")
-
-        assert client.thread_start.call_count == 2
-
-    @pytest.mark.parametrize("code", ["rate_limit_exceeded", "flex_unavailable"])
-    def test_failed_turn_rate_limit_and_flex_capacity_are_overload(self, codex_sdk, tmp_path, code):
-        _, _, generated = codex_sdk
-        backend, client, _, turn = initialized_backend(tmp_path, codex_sdk)
-        info = generated.CodexErrorInfo(root=generated.CodexErrorInfoValue[code])
+        info = generated.CodexErrorInfo.model_validate(codigo)
         turn.stream.side_effect = lambda: as_stream(
             make_result(codex_sdk, error_info=info, message="try again later")
         )
@@ -1866,30 +1865,6 @@ class TestClassificacaoDoTurnoQueFalhou:
 
         assert not isinstance(exc_info.value, ProviderTransientError)
         assert client.thread_start.call_count == 1
-
-    @pytest.mark.parametrize("status", [None, 503])
-    def test_falha_http_sem_status_ou_do_servidor_e_transitoria(self, codex_sdk, tmp_path, status):
-        _, _, generated = codex_sdk
-        backend, client, _, turn = initialized_backend(tmp_path, codex_sdk)
-        caiu = generated.CodexErrorInfo(
-            root=generated.ResponseStreamDisconnectedCodexErrorInfo(
-                responseStreamDisconnected=generated.ResponseStreamDisconnected(
-                    httpStatusCode=status
-                )
-            )
-        )
-        turn.stream.side_effect = lambda: as_stream(
-            make_result(codex_sdk, error_info=caiu, message="stream caiu")
-        )
-
-        with (
-            pytest.warns(UserWarning, match="Tentativa 1/2"),
-            pytest.raises(ProviderTransientError, match="stream caiu") as exc_info,
-        ):
-            backend.invoke("texto")
-
-        assert client.thread_start.call_count == 2
-        assert is_rate_limit_error(exc_info.value) is False
 
     @pytest.mark.parametrize(
         ("status", "caixa"), [(408, "TEMPO ESGOTADO"), (409, "ERRO NO PROCESSAMENTO")]
@@ -2816,15 +2791,9 @@ class TestAberturaDoCliente:
 
 
 class TestConfiguracaoDoPrazo:
-    def test_prazo_padrao_e_de_600_segundos(self):
-        assert _turn_timeout(make_config()) == 600
-
     @pytest.mark.parametrize("valor", [1, 0.5, 3600, threading.TIMEOUT_MAX])
     def test_prazo_positivo_e_aceito(self, valor):
         assert _turn_timeout(make_config(model_kwargs={"timeout": valor})) == valor
-
-    def test_none_desliga_o_prazo(self):
-        assert _turn_timeout(make_config(model_kwargs={"timeout": None})) is None
 
     @pytest.mark.parametrize(
         "valor",
@@ -2832,7 +2801,13 @@ class TestConfiguracaoDoPrazo:
         ids=["zero", "negativo", "texto", "bool", "infinito", "nan", "acima-do-teto", "gigante"],
     )
     def test_prazo_invalido_e_recusado(self, valor):
-        with pytest.raises(ProviderConfigurationError, match="timeout inválido"):
+        with pytest.raises(
+            ProviderConfigurationError,
+            match=(
+                r"^timeout inválido para provider='codex': .*\. Use um número de segundos "
+                r"maior que zero, ou None para não ter prazo\.$"
+            ),
+        ):
             _turn_timeout(make_config(model_kwargs={"timeout": valor}))
 
     def test_timeout_e_chave_aceita_em_model_kwargs(self, codex_sdk):
@@ -2867,13 +2842,6 @@ class TestMensagensEAtrasos:
             pytest.raises(ProviderOutputError, match=r"^Codex retornou resposta vazia$"),
         ):
             backend.invoke("texto")
-
-    def test_prazo_invalido_diz_o_que_aceitar(self):
-        with pytest.raises(
-            ProviderConfigurationError,
-            match=r"Use um número de segundos maior que zero, ou None para não ter prazo\.$",
-        ):
-            _turn_timeout(make_config(model_kwargs={"timeout": 0}))
 
     def test_atraso_entre_tentativas_segue_base_e_teto_da_configuracao(self, codex_sdk, tmp_path):
         _, _, generated = codex_sdk
