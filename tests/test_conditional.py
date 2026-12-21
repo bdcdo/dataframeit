@@ -78,11 +78,6 @@ class TestGetNestedValue:
         data = {"nome": "João"}
         assert get_nested_value(data, "") is None
 
-    def test_none_value(self):
-        """Testa campo com valor None."""
-        data = {"nome": None}
-        assert get_nested_value(data, "nome") is None
-
     def test_caminho_nao_entra_em_lista_nem_em_escalar(self):
         """Só o dict é seguido: nem o campo do item nem o índice da lista têm valor."""
         data = {"itens": [{"preco": 1}], "nome": "João"}
@@ -409,24 +404,6 @@ class TestGetFieldExecutionOrder:
         order, deps = get_field_execution_order(M, configs)
         assert deps["taxa"] == ["endereco"]
         assert order.index("endereco") < order.index("taxa")
-
-    def test_depends_on_without_condition_emits_warning(self, caplog):
-        """Testa que depends_on sem condition emite warning e é ignorado."""
-
-        class M(BaseModel):
-            a: str
-            b: str = Field(json_schema_extra={"depends_on": ["a"]})
-
-        configs: dict[str, FieldConfig] = {
-            "a": {},
-            "b": {"depends_on": ["a"]},
-        }
-        with caplog.at_level(logging.WARNING, logger="dataframeit.conditional"):
-            _order, deps = get_field_execution_order(M, configs)
-        assert deps["b"] == []
-        assert any(
-            "depends_on" in rec.message and "condition" in rec.message for rec in caplog.records
-        )
 
     def test_callable_condition_without_depends_on_has_no_deps(self):
         """Testa que callable sem depends_on não impõe ordem (não levanta erro)."""

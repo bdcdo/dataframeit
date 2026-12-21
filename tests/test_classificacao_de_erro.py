@@ -64,18 +64,16 @@ class ErroGenerico(Exception):
     pass
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 404, 413, 422])
-def test_status_4xx_estruturado_nao_e_recuperavel(status):
-    erro = ErroComStatusCode("requisição rejeitada", status)
+@pytest.mark.parametrize(
+    ("status", "esperado"),
+    [(status, False) for status in (400, 401, 403, 404, 413, 422)]
+    + [(status, True) for status in (408, 409, 429, 500, 502, 503, 504, 529)],
+)
+def test_status_estruturado_decide_se_e_recuperavel(status, esperado):
+    """O 4xx é definitivo; o 408, o 409, o 429 e o 5xx são transitórios."""
+    erro = ErroComStatusCode("falha", status)
 
-    assert is_recoverable_error(erro) is False
-
-
-@pytest.mark.parametrize("status", [408, 409, 429, 500, 502, 503, 504, 529])
-def test_status_transitorio_estruturado_e_recuperavel(status):
-    erro = ErroComStatusCode("falha temporária", status)
-
-    assert is_recoverable_error(erro) is True
+    assert is_recoverable_error(erro) is esperado
 
 
 @pytest.mark.parametrize(
@@ -112,20 +110,23 @@ def test_status_estruturado_prevalece_sobre_substring_do_nome():
     assert is_recoverable_error(erro) is False
 
 
-def test_wrapper_sem_status_usa_o_status_da_causa():
-    causa = ErroComCode("400 INVALID_ARGUMENT. Request contains an invalid argument.", 400)
-    erro = ChatGoogleGenerativeAIError("400 INVALID_ARGUMENT: invalid argument")
+@pytest.mark.parametrize(
+    ("causa", "mensagem", "esperado"),
+    [
+        (
+            ErroComCode("400 INVALID_ARGUMENT. Request contains an invalid argument.", 400),
+            "400 INVALID_ARGUMENT: invalid argument",
+            False,
+        ),
+        (ErroComCode("503 UNAVAILABLE", 503), "model overloaded", True),
+    ],
+    ids=["causa-400", "causa-503"],
+)
+def test_wrapper_sem_status_usa_o_status_da_causa(causa, mensagem, esperado):
+    erro = ChatGoogleGenerativeAIError(mensagem)
     erro.__cause__ = causa
 
-    assert is_recoverable_error(erro) is False
-
-
-def test_wrapper_sem_status_com_causa_transitoria_e_recuperavel():
-    causa = ErroComCode("503 UNAVAILABLE", 503)
-    erro = ChatGoogleGenerativeAIError("model overloaded")
-    erro.__cause__ = causa
-
-    assert is_recoverable_error(erro) is True
+    assert is_recoverable_error(erro) is esperado
 
 
 def test_code_nao_numerico_nao_conta_como_status():
@@ -142,18 +143,17 @@ def test_valor_fora_da_faixa_de_erro_http_e_ignorado(valor):
     assert is_recoverable_error(erro) is True
 
 
-def test_numero_de_tokens_contendo_401_nao_marca_como_nao_recuperavel():
-    erro = ErroGenerico("context has 4015 tokens, retry later")
-
-    assert is_recoverable_error(erro) is True
-
-
 @pytest.mark.parametrize(
-    "mensagem",
-    ["Error code: 401 - invalid key", "HTTP 403 Forbidden", "status 404"],
+    ("mensagem", "esperado"),
+    [
+        ("context has 4015 tokens, retry later", True),
+        ("Error code: 401 - invalid key", False),
+        ("HTTP 403 Forbidden", False),
+        ("status 404", False),
+    ],
 )
-def test_status_numerico_isolado_na_mensagem_continua_nao_recuperavel(mensagem):
-    assert is_recoverable_error(ErroGenerico(mensagem)) is False
+def test_status_na_mensagem_so_conta_como_numero_isolado(mensagem, esperado):
+    assert is_recoverable_error(ErroGenerico(mensagem)) is esperado
 
 
 def test_rate_limit_sem_status_continua_recuperavel():
@@ -166,16 +166,12 @@ def test_rate_limit_sem_status_continua_recuperavel():
     assert is_rate_limit_error(erro) is True
 
 
-def test_numero_contendo_429_nao_e_rate_limit():
-    erro = ErroGenerico("prompt has 4290 tokens")
-
-    assert is_rate_limit_error(erro) is False
-
-
-def test_429_isolado_na_mensagem_continua_rate_limit():
-    erro = ErroGenerico("HTTP 429 from upstream")
-
-    assert is_rate_limit_error(erro) is True
+@pytest.mark.parametrize(
+    ("mensagem", "esperado"),
+    [("prompt has 4290 tokens", False), ("HTTP 429 from upstream", True)],
+)
+def test_429_na_mensagem_so_e_rate_limit_como_numero_isolado(mensagem, esperado):
+    assert is_rate_limit_error(ErroGenerico(mensagem)) is esperado
 
 
 def test_classes_do_provider_mantem_precedencia_sobre_status():

@@ -106,6 +106,18 @@ def install_recording_codex(monkeypatch) -> Mock:
     return dependencies
 
 
+@pytest.fixture
+def sem_provider(monkeypatch):
+    """Falha o teste se o preflight de dependências ou o backend do provider rodarem."""
+    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
+    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
+    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
+    monkeypatch.setattr(core, "_provider_backend", backend_factory)
+    yield
+    dependencies.assert_not_called()
+    backend_factory.assert_not_called()
+
+
 @pytest.mark.parametrize("parallel_requests", [1, 3])
 def test_codex_backend_is_created_once_for_all_rows(monkeypatch, parallel_requests):
     dependencies = install_recording_codex(monkeypatch)
@@ -154,11 +166,8 @@ def test_resume_only_invokes_backend_for_pending_rows(monkeypatch):
     assert result["value"].tolist() == ["previous", "pending"]
 
 
-def test_empty_dataframe_adds_result_columns_without_provider(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
+@pytest.mark.usefixtures("sem_provider")
+def test_empty_dataframe_adds_result_columns_without_provider():
     data = pd.DataFrame({"text": pd.Series(dtype=str)})
 
     result = core.dataframeit(
@@ -169,8 +178,6 @@ def test_empty_dataframe_adds_result_columns_without_provider(monkeypatch):
         model="gpt-6-luna",
     )
 
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
     assert result.empty
     assert result.columns.tolist() == [
         "text",
@@ -182,261 +189,27 @@ def test_empty_dataframe_adds_result_columns_without_provider(monkeypatch):
     ]
 
 
-def test_completed_checkpoint_rejects_new_model_field_without_reprocessing(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["ready"],
-            "value": ['["previous"]'],
-            "_dataframeit_status": ["processed"],
-        }
-    )
-
-    original = data.copy(deep=True)
-
-    with pytest.raises(ValueError, match=r"reprocess_columns=\['new_value'\]"):
-        core.dataframeit(
-            data,
-            questions=ExpandedResultModel,
-            prompt="{texto}",
-            provider="codex",
-            model="gpt-6-luna",
-            resume=True,
-            track_tokens=False,
-        )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    pd.testing.assert_frame_equal(data, original)
-
-
-def test_completed_checkpoint_rejects_required_null_field_without_mutation(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
+@pytest.mark.usefixtures("sem_provider")
+@pytest.mark.parametrize(
+    "colunas",
+    [
+        {"text": ["ready"], "value": ['["previous"]'], "_dataframeit_status": ["processed"]},
         {
             "text": ["ready"],
             "value": ['["previous"]'],
             "new_value": [None],
             "_dataframeit_status": ["processed"],
-        }
-    )
-    original = data.copy(deep=True)
-
-    with pytest.raises(ValueError, match=r"reprocess_columns=\['new_value'\]"):
-        core.dataframeit(
-            data,
-            questions=ExpandedResultModel,
-            prompt="{texto}",
-            provider="codex",
-            model="gpt-6-luna",
-            resume=True,
-            track_tokens=False,
-        )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    pd.testing.assert_frame_equal(data, original)
-
-
-def test_completed_checkpoint_accepts_optional_null_field_without_provider(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["ready"],
-            "value": ['["previous"]'],
-            "new_value": [None],
-            "_dataframeit_status": ["processed"],
-        }
-    )
-
-    result = core.dataframeit(
-        data,
-        questions=OptionalExpandedResultModel,
-        prompt="{texto}",
-        provider="codex",
-        model="gpt-6-luna",
-        resume=True,
-        track_tokens=False,
-    )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    assert result["value"].tolist() == [["previous"]]
-    assert result["new_value"].isna().all()
-
-
-def test_completed_checkpoint_fills_absent_model_default_without_provider(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["ready"],
-            "value": ['["previous"]'],
-            "_dataframeit_status": ["processed"],
-        }
-    )
-
-    with pytest.warns(UserWarning, match=r"não têm as colunas \['new_value'\]"):
-        result = core.dataframeit(
-            data,
-            questions=DefaultExpandedResultModel,
-            prompt="{texto}",
-            provider="codex",
-            model="gpt-6-luna",
-            resume=True,
-            track_tokens=False,
-        )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    assert result["value"].tolist() == [["previous"]]
-    assert result["new_value"].tolist() == ["default"]
-
-
-def test_completed_checkpoint_fills_default_factory_using_validated_data(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["ready"],
-            "value": ['["previous"]'],
-            "_dataframeit_status": ["processed"],
-        }
-    )
-
-    with pytest.warns(UserWarning, match=r"não têm as colunas \['new_value'\]"):
-        result = core.dataframeit(
-            data,
-            questions=DerivedDefaultExpandedResultModel,
-            prompt="{texto}",
-            provider="codex",
-            model="gpt-6-luna",
-            resume=True,
-            track_tokens=False,
-        )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    assert result["value"].tolist() == [["previous"]]
-    assert result["new_value"].tolist() == ["previous"]
-
-
-def test_completed_checkpoint_accepts_canonical_name_with_validation_alias(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["ready"],
-            "value": ['["previous"]'],
-            "new_value": ["kept"],
-            "_dataframeit_status": ["processed"],
-        }
-    )
-
-    result = core.dataframeit(
-        data,
-        questions=AliasedExpandedResultModel,
-        prompt="{texto}",
-        provider="codex",
-        model="gpt-6-luna",
-        resume=True,
-        track_tokens=False,
-    )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    assert result["value"].tolist() == [["previous"]]
-    assert result["new_value"].tolist() == ["kept"]
-
-
-def test_completed_checkpoint_fills_defaults_by_position_with_duplicate_index(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["first", "second"],
-            "value": ['["a"]', '["b"]'],
-            "_dataframeit_status": ["processed", "processed"],
         },
-        index=[0, 0],
-    )
-
-    with pytest.warns(UserWarning, match=r"não têm as colunas \['new_value'\]"):
-        result = core.dataframeit(
-            data,
-            questions=DerivedDefaultExpandedResultModel,
-            prompt="{texto}",
-            provider="codex",
-            model="gpt-6-luna",
-            resume=True,
-            track_tokens=False,
-        )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    assert result["value"].tolist() == [["a"], ["b"]]
-    assert result["new_value"].tolist() == ["a", "b"]
-
-
-def test_completed_compatible_checkpoint_normalizes_without_provider(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
-        {
-            "text": ["ready"],
-            "value": ['["previous"]'],
-            "new_value": ["kept"],
-            "_dataframeit_status": ["processed"],
-        }
-    )
-
-    result = core.dataframeit(
-        data,
-        questions=ExpandedResultModel,
-        prompt="{texto}",
-        provider="codex",
-        model="gpt-6-luna",
-        resume=True,
-        track_tokens=False,
-    )
-
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
-    assert result["value"].tolist() == [["previous"]]
-    assert result["new_value"].tolist() == ["kept"]
-
-
-def test_partial_checkpoint_rejects_new_model_field_without_reprocessing(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
-    data = pd.DataFrame(
         {
             "text": ["ready", "pending"],
             "value": ['["previous"]', None],
             "_dataframeit_status": ["processed", None],
-        }
-    )
+        },
+    ],
+    ids=["concluido-campo-novo", "concluido-obrigatorio-nulo", "parcial-campo-novo"],
+)
+def test_checkpoint_rejects_new_or_null_field_without_reprocessing(colunas):
+    data = pd.DataFrame(colunas)
     original = data.copy(deep=True)
 
     with pytest.raises(ValueError, match=r"reprocess_columns=\['new_value'\]"):
@@ -450,9 +223,84 @@ def test_partial_checkpoint_rejects_new_model_field_without_reprocessing(monkeyp
             track_tokens=False,
         )
 
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
     pd.testing.assert_frame_equal(data, original)
+
+
+@pytest.mark.usefixtures("sem_provider")
+@pytest.mark.parametrize(
+    ("questions", "new_value", "esperado"),
+    [
+        (OptionalExpandedResultModel, None, None),
+        (AliasedExpandedResultModel, "kept", "kept"),
+        (ExpandedResultModel, "kept", "kept"),
+    ],
+    ids=["opcional-nulo", "nome-canonico-com-validation-alias", "compativel-normalizado"],
+)
+def test_completed_checkpoint_with_every_column_loads_without_provider(
+    questions, new_value, esperado
+):
+    data = pd.DataFrame(
+        {
+            "text": ["ready"],
+            "value": ['["previous"]'],
+            "new_value": [new_value],
+            "_dataframeit_status": ["processed"],
+        }
+    )
+
+    result = core.dataframeit(
+        data,
+        questions=questions,
+        prompt="{texto}",
+        provider="codex",
+        model="gpt-6-luna",
+        resume=True,
+        track_tokens=False,
+    )
+
+    assert result["value"].tolist() == [["previous"]]
+    assert result["new_value"].tolist() == [esperado]
+
+
+@pytest.mark.usefixtures("sem_provider")
+@pytest.mark.parametrize(
+    ("questions", "valores", "index", "esperado"),
+    [
+        (DefaultExpandedResultModel, ["previous"], None, ["default"]),
+        (DerivedDefaultExpandedResultModel, ["previous"], None, ["previous"]),
+        (DerivedDefaultExpandedResultModel, ["a", "b"], [0, 0], ["a", "b"]),
+    ],
+    ids=[
+        "default",
+        "default-factory-com-dados-validados",
+        "default-por-posicao-com-indice-duplicado",
+    ],
+)
+def test_completed_checkpoint_fills_absent_default_without_provider(
+    questions, valores, index, esperado
+):
+    data = pd.DataFrame(
+        {
+            "text": [f"texto {valor}" for valor in valores],
+            "value": [f'["{valor}"]' for valor in valores],
+            "_dataframeit_status": "processed",
+        },
+        index=index,
+    )
+
+    with pytest.warns(UserWarning, match=r"não têm as colunas \['new_value'\]"):
+        result = core.dataframeit(
+            data,
+            questions=questions,
+            prompt="{texto}",
+            provider="codex",
+            model="gpt-6-luna",
+            resume=True,
+            track_tokens=False,
+        )
+
+    assert result["value"].tolist() == [[valor] for valor in valores]
+    assert result["new_value"].tolist() == esperado
 
 
 def test_reprocessing_new_field_updates_processed_and_pending_rows(monkeypatch):
@@ -571,11 +419,8 @@ def test_reprocessing_null_field_also_fills_absent_default(monkeypatch):
     assert result["default_value"].tolist() == ["default"]
 
 
-def test_reprocessing_must_cover_every_new_model_field(monkeypatch):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
+@pytest.mark.usefixtures("sem_provider")
+def test_reprocessing_must_cover_every_new_model_field():
     data = pd.DataFrame(
         {
             "text": ["ready"],
@@ -596,18 +441,11 @@ def test_reprocessing_must_cover_every_new_model_field(monkeypatch):
             track_tokens=False,
         )
 
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
     pd.testing.assert_frame_equal(data, original)
 
 
-def test_completed_checkpoint_adds_missing_cached_token_column_without_provider(
-    monkeypatch,
-):
-    dependencies = Mock(side_effect=AssertionError("dependency preflight must not run"))
-    backend_factory = Mock(side_effect=AssertionError("backend must not open"))
-    monkeypatch.setattr(core, "validate_provider_dependencies", dependencies)
-    monkeypatch.setattr(core, "_provider_backend", backend_factory)
+@pytest.mark.usefixtures("sem_provider")
+def test_completed_checkpoint_adds_missing_cached_token_column_without_provider():
     data = pd.DataFrame(
         {
             "text": ["ready"],
@@ -627,8 +465,6 @@ def test_completed_checkpoint_adds_missing_cached_token_column_without_provider(
         resume=True,
     )
 
-    dependencies.assert_not_called()
-    backend_factory.assert_not_called()
     assert result["value"].tolist() == ["previous"]
     assert result["_cached_input_tokens"].isna().all()
 

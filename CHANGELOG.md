@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
+- Os testes dos providers, dos erros e das condições perdem 6 testes cobertos por outro de asserções iguais ou mais fortes, e os de corpo igual viram um `parametrize`. (#457)
 - Os testes da busca perdem 16 testes cobertos por outro com asserções iguais ou mais fortes, e os casos que só variavam a entrada viram `parametrize`. (#456)
 - O extra `dev` fixa `ty==1.4.0`. Os `# ty: ignore` e o `type_check_command` do mutmut usam os nomes novos das regras (`missing-attribute`, `invalid-explicit-return`, `import-not-found`), e os testes montam a resposta HTTP dos erros da OpenAI e da Anthropic com a biblioteca que o SDK usa. (#454)
 - O extra `codex` fixa `openai-codex==0.175.0`. As flags que o runtime 0.175.0 liga por padrão foram revisadas e não oferecem ferramenta ao modelo. (#453)
