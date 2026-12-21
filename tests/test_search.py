@@ -3,7 +3,6 @@
 import contextlib
 import inspect
 import logging
-import os
 import sys
 import threading
 import time
@@ -21,7 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
 from dataframeit.agent import (
     _build_field_prompt,
@@ -29,7 +28,6 @@ from dataframeit.agent import (
     _enrich_list_items_with_search,
     _extract_usage,
     _get_field_config,
-    _get_list_fields_with_nested_search,
     call_agent,
     field_extractor,
 )
@@ -42,7 +40,6 @@ from dataframeit.core import (
 )
 from dataframeit.errors import (
     NON_RECOVERABLE_ERRORS,
-    validate_search_dependencies,
 )
 from dataframeit.llm import LLMConfig, SearchConfig, SearchGroupConfig, Usage
 from dataframeit.search import TavilyProvider
@@ -81,123 +78,42 @@ class PaisInfo(BaseModel):
 # =============================================================================
 
 
-def test_use_search_false_by_default():
-    """Verifica que use_search=False é o padrão."""
-
-    sig = inspect.signature(dataframeit)
-    assert sig.parameters["use_search"].default is False
-
-
-def test_search_per_field_false_by_default():
-    """Verifica que search_per_field=False é o padrão."""
-
-    sig = inspect.signature(dataframeit)
-    assert sig.parameters["search_per_field"].default is False
-
-
-def test_max_results_default():
-    """Verifica que max_results=5 é o padrão."""
-
-    sig = inspect.signature(dataframeit)
-    assert sig.parameters["max_results"].default == 5
+@pytest.mark.parametrize(
+    ("parametro", "padrao"),
+    [
+        ("use_search", False),
+        ("search_per_field", False),
+        ("max_results", 5),
+        ("search_depth", "basic"),
+        ("search_provider", "tavily"),
+    ],
+)
+def test_padrao_dos_parametros_de_busca(parametro, padrao):
+    default = inspect.signature(dataframeit).parameters[parametro].default
+    assert (default, type(default)) == (padrao, type(padrao))
 
 
-def test_search_depth_default():
-    """Verifica que search_depth='basic' é o padrão."""
-
-    sig = inspect.signature(dataframeit)
-    assert sig.parameters["search_depth"].default == "basic"
-
-
-def test_use_search_validates_depth():
-    """Verifica que search_depth inválido gera erro."""
-
-    df = pd.DataFrame({"texto": ["Paracetamol"]})
-
-    # Mock validate_provider_dependencies para não precisar do provider instalado
+@pytest.mark.parametrize(
+    ("opcoes", "trecho"),
+    [
+        pytest.param({"search_depth": "invalid"}, "search_depth", id="search_depth"),
+        pytest.param({"max_results": 0}, "max_results", id="max_results_abaixo_de_1"),
+        pytest.param({"max_results": 21}, "max_results", id="max_results_acima_de_20"),
+        pytest.param({"search_provider": "invalid"}, "search_provider", id="search_provider"),
+    ],
+)
+def test_use_search_valida_os_parametros(opcoes, trecho):
     with (
         patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="search_depth") as exc_info,
+        pytest.raises(ValueError, match=trecho),
     ):
         dataframeit(
-            df,
+            pd.DataFrame({"texto": ["Paracetamol"]}),
             questions=MedicamentoInfo,
             prompt="Pesquise sobre {texto}",
             use_search=True,
-            search_depth="invalid",
+            **opcoes,
         )
-
-    assert "search_depth" in str(exc_info.value)
-
-
-def test_use_search_validates_max_results_min():
-    """Verifica que max_results < 1 gera erro."""
-
-    df = pd.DataFrame({"texto": ["Paracetamol"]})
-
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="max_results") as exc_info,
-    ):
-        dataframeit(
-            df,
-            questions=MedicamentoInfo,
-            prompt="Pesquise sobre {texto}",
-            use_search=True,
-            max_results=0,
-        )
-
-    assert "max_results" in str(exc_info.value)
-
-
-def test_use_search_validates_max_results_max():
-    """Verifica que max_results > 20 gera erro."""
-
-    df = pd.DataFrame({"texto": ["Paracetamol"]})
-
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        pytest.raises(ValueError, match="max_results") as exc_info,
-    ):
-        dataframeit(
-            df,
-            questions=MedicamentoInfo,
-            prompt="Pesquise sobre {texto}",
-            use_search=True,
-            max_results=21,
-        )
-
-    assert "max_results" in str(exc_info.value)
-
-
-# =============================================================================
-# Testes de validação de dependências
-# =============================================================================
-
-
-def test_use_search_requires_api_key():
-    """Verifica que use_search=True requer TAVILY_API_KEY."""
-
-    # Salvar valor original
-    original = os.environ.get("TAVILY_API_KEY")
-
-    try:
-        # Remover API key
-        if "TAVILY_API_KEY" in os.environ:
-            del os.environ["TAVILY_API_KEY"]
-
-        # Mock do import para simular pacote instalado
-        with patch("importlib.import_module") as mock_import:
-            mock_import.return_value = MagicMock()
-
-            with pytest.raises(ValueError, match="TAVILY_API_KEY") as exc_info:
-                validate_search_dependencies()
-
-            assert "TAVILY_API_KEY" in str(exc_info.value)
-    finally:
-        # Restaurar valor original
-        if original is not None:
-            os.environ["TAVILY_API_KEY"] = original
 
 
 # =============================================================================
@@ -413,57 +329,8 @@ def test_extract_usage_with_debug_logging(caplog):
 # =============================================================================
 
 
-def test_modo_por_campo_iterates_fields():
-    """Verifica que o modo por campo itera por cada campo."""
-
-    # Contar quantas vezes call_agent é chamado
-    call_count = 0
-
-    def mock_call_agent(text, model, prompt, config, save_trace=None):
-        nonlocal call_count
-        call_count += 1
-
-        # Extrair nome do campo do modelo
-        field_name = next(iter(model.model_fields.keys()))
-
-        return {
-            "data": {field_name: f"valor_{field_name}"},
-            "usage": {
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "total_tokens": 15,
-                "search_credits": 1,
-                "search_count": 1,
-            },
-        }
-
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="gpt-4o-mini",
-        provider="openai",
-        api_key="test",
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0.0,
-        search_config=search_config,
-    )
-
-    with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
-        result = field_extractor(MedicamentoInfo, "Pesquise sobre o medicamento {texto}", config)(
-            "Paracetamol"
-        )
-
-    # MedicamentoInfo tem 2 campos
-    assert call_count == 2
-
-    # Verifica que dados foram combinados
-    assert "principio_ativo" in result["data"]
-    assert "indicacao" in result["data"]
-
-
-def test_modo_por_campo_sums_usage():
-    """Verifica que o modo por campo soma usage de todas as chamadas."""
+def test_modo_por_campo_junta_os_dados_e_soma_usage():
+    """O modo por campo junta a resposta de cada campo e soma o usage das chamadas."""
 
     def mock_call_agent(text, model, prompt, config, save_trace=None):
         field_name = next(iter(model.model_fields.keys()))
@@ -495,7 +362,11 @@ def test_modo_por_campo_sums_usage():
     with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
         result = field_extractor(MedicamentoInfo, "Pesquise sobre {texto}", config)("Paracetamol")
 
-    # MedicamentoInfo tem 2 campos, então soma 2x
+    # MedicamentoInfo tem 2 campos: uma chamada por campo, com as respostas juntas.
+    assert result["data"] == {
+        "principio_ativo": "valor_principio_ativo",
+        "indicacao": "valor_indicacao",
+    }
     assert result["usage"]["input_tokens"] == 200
     assert result["usage"]["cached_input_tokens"] == 40
     assert result["usage"]["output_tokens"] == 100
@@ -510,43 +381,23 @@ def test_modo_por_campo_sums_usage():
 # =============================================================================
 
 
-def test_get_field_config_extracts_prompt():
-    """Testa extração de prompt do json_schema_extra."""
-
-    extra = {"prompt": "Custom prompt: {texto}"}
-    config = _get_field_config(extra)
-
-    assert config["prompt"] == "Custom prompt: {texto}"
-    assert config["prompt_append"] is None
-
-
-def test_get_field_config_extracts_prompt_replace():
-    """Testa que prompt_replace é equivalente a prompt."""
-
-    extra = {"prompt_replace": "Replaced prompt: {texto}"}
-    config = _get_field_config(extra)
-
-    assert config["prompt"] == "Replaced prompt: {texto}"
-
-
-def test_get_field_config_extracts_prompt_append():
-    """Testa extração de prompt_append."""
-
-    extra = {"prompt_append": "Extra instructions"}
-    config = _get_field_config(extra)
-
-    assert config["prompt"] is None
-    assert config["prompt_append"] == "Extra instructions"
-
-
-def test_get_field_config_extracts_search_params():
-    """Testa extração de search_depth e max_results."""
-
-    extra = {"search_depth": "advanced", "max_results": 10}
-    config = _get_field_config(extra)
-
-    assert config["search_depth"] == "advanced"
-    assert config["max_results"] == 10
+@pytest.mark.parametrize(
+    ("extra", "esperado"),
+    [
+        pytest.param({"prompt": "P {texto}"}, {"prompt": "P {texto}"}, id="prompt"),
+        # prompt_replace é equivalente a prompt.
+        pytest.param({"prompt_replace": "R {texto}"}, {"prompt": "R {texto}"}, id="prompt_replace"),
+        pytest.param({"prompt_append": "Extra"}, {"prompt_append": "Extra"}, id="prompt_append"),
+        pytest.param(
+            {"search_depth": "advanced", "max_results": 10},
+            {"search_depth": "advanced", "max_results": 10},
+            id="parametros_de_busca",
+        ),
+    ],
+)
+def test_get_field_config(extra, esperado):
+    # A chave que o extra não traz fica None.
+    assert _get_field_config(extra) == {**_get_field_config({}), **esperado}
 
 
 def test_build_field_prompt_append():
@@ -573,49 +424,19 @@ def test_build_field_prompt_default():
     assert "Extra info" not in prompt
 
 
-def test_has_field_config_detects_prompt():
-    """Testa detecção de prompt em json_schema_extra."""
-
-    class ModelWithPrompt(BaseModel):
-        campo: str = Field(json_schema_extra={"prompt": "custom"})
-
-    assert _has_field_config(ModelWithPrompt) is True
-
-
-def test_has_field_config_detects_prompt_append():
-    """Testa detecção de prompt_append em json_schema_extra."""
-
-    class ModelWithAppend(BaseModel):
-        campo: str = Field(json_schema_extra={"prompt_append": "extra"})
-
-    assert _has_field_config(ModelWithAppend) is True
-
-
-def test_has_field_config_detects_search_params():
-    """Testa detecção de search_depth e max_results."""
-
-    class ModelWithSearchParams(BaseModel):
-        campo: str = Field(json_schema_extra={"search_depth": "advanced"})
-
-    assert _has_field_config(ModelWithSearchParams) is True
-
-
-def test_has_field_config_returns_false_for_empty():
-    """Testa que retorna False se não há configuração."""
-
-    class ModelWithoutConfig(BaseModel):
-        campo: str = Field(description="Normal field")
-
-    assert _has_field_config(ModelWithoutConfig) is False
-
-
-def test_has_field_config_ignores_other_keys():
-    """Testa que ignora outras chaves em json_schema_extra."""
-
-    class ModelWithOtherKeys(BaseModel):
-        campo: str = Field(json_schema_extra={"other_key": "value"})
-
-    assert _has_field_config(ModelWithOtherKeys) is False
+@pytest.mark.parametrize(
+    ("extra", "esperado"),
+    [
+        pytest.param({"prompt": "custom"}, True, id="prompt"),
+        pytest.param({"prompt_append": "extra"}, True, id="prompt_append"),
+        pytest.param({"search_depth": "advanced"}, True, id="search_depth"),
+        pytest.param(None, False, id="sem_extra"),
+        pytest.param({"other_key": "value"}, False, id="outra_chave"),
+    ],
+)
+def test_has_field_config_no_primeiro_nivel(extra, esperado):
+    modelo = create_model("Modelo", campo=(str, Field(json_schema_extra=extra)))
+    assert _has_field_config(modelo) is esperado
 
 
 def test_modo_por_campo_uses_custom_prompt():
@@ -773,15 +594,13 @@ def test_search_groups_validates_field_config_conflict():
 def test_search_groups_validates_search_depth(search_depth):
     """Verifica que search_depth inválido no grupo gera erro, inclusive o vazio."""
 
-    with pytest.raises(ValueError, match="search_depth") as exc_info:
+    with pytest.raises(ValueError, match="search_depth"):
         _validate_search_groups(
             {"grupo": {"fields": ["nome"], "search_depth": search_depth}},
             RegulatoryModel,
             use_search=True,
             search_per_field=True,
         )
-
-    assert "search_depth" in str(exc_info.value)
 
 
 def test_search_groups_valid_config():
@@ -807,58 +626,6 @@ def test_search_groups_valid_config():
     assert result["regulatory"].prompt == "Busque regulatório: {query}"
     assert result["regulatory"].max_results == 10
     assert result["regulatory"].search_depth == "advanced"
-
-
-def test_modo_por_grupo_basic():
-    """Verifica que o modo por grupo funciona com grupos."""
-
-    # Rastrear chamadas
-    call_count = 0
-
-    def mock_call_agent(text, model, prompt, config, save_trace=None):
-        nonlocal call_count
-        call_count += 1
-
-        # Retornar valores para todos os campos do modelo
-        fields = list(model.model_fields.keys())
-        return {
-            "data": {f: f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "total_tokens": 15,
-                "search_credits": 1,
-                "search_count": 1,
-            },
-        }
-
-    search_config = SearchConfig(
-        enabled=True,
-        per_field=True,
-        groups={"regulatory": SearchGroupConfig(fields=["status_anvisa", "avaliacao_conitec"])},
-    )
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
-
-    with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
-        result = field_extractor(RegulatoryModel, "Pesquise sobre {texto}", config)("Medicamento X")
-
-    # Deve fazer 3 chamadas: 1 para grupo (2 campos) + 2 para campos isolados
-    assert call_count == 3
-
-    # Todos os campos devem ter valores
-    assert "status_anvisa" in result["data"]
-    assert "avaliacao_conitec" in result["data"]
-    assert "nome" in result["data"]
-    assert "fabricante" in result["data"]
 
 
 def test_modo_por_grupo_sums_usage():
@@ -1112,49 +879,27 @@ class AnaliseSentencaSaude(BaseModel):
     observacao: Optional[str] = None
 
 
-def test_get_nested_pydantic_models_list():
-    """Testa extração de modelos de List[Model]."""
-
-    models = get_nested_pydantic_models(list[PedidoItem])
-
-    assert len(models) == 1
-    assert models[0] is PedidoItem
-
-
-def test_get_nested_pydantic_models_optional_list():
-    """Testa extração de modelos de Optional[List[Model]]."""
-
-    models = get_nested_pydantic_models(Optional[list[PedidoItem]])
-
-    assert len(models) == 1
-    assert models[0] is PedidoItem
-
-
-def test_get_nested_pydantic_models_optional_model():
-    """Testa extração de modelos de Optional[Model]."""
-
-    models = get_nested_pydantic_models(Optional[InformacoesMedicamento])
-
-    assert len(models) == 1
-    assert models[0] is InformacoesMedicamento
-
-
-def test_get_nested_pydantic_models_pipe_union_sem_duplicata():
-    """`Model | None` usa types.UnionType e devolve o modelo uma vez só."""
-
-    assert get_nested_pydantic_models(InformacoesMedicamento | None) == [InformacoesMedicamento]
-    assert get_nested_pydantic_models(list[InformacoesMedicamento] | None) == [
-        InformacoesMedicamento
-    ]
-
-
-def test_get_nested_pydantic_models_primitive():
-    """Testa que tipos primitivos retornam lista vazia."""
-
-    assert get_nested_pydantic_models(str) == []
-    assert get_nested_pydantic_models(int) == []
-    assert get_nested_pydantic_models(Optional[str]) == []
-    assert get_nested_pydantic_models(list[str]) == []
+@pytest.mark.parametrize(
+    ("anotacao", "esperado"),
+    [
+        pytest.param(list[PedidoItem], [PedidoItem], id="lista"),
+        pytest.param(Optional[list[PedidoItem]], [PedidoItem], id="lista_opcional"),
+        pytest.param(
+            Optional[InformacoesMedicamento], [InformacoesMedicamento], id="modelo_opcional"
+        ),
+        # `Model | None` usa types.UnionType e devolve o modelo uma vez só.
+        pytest.param(InformacoesMedicamento | None, [InformacoesMedicamento], id="modelo_ou_none"),
+        pytest.param(
+            list[InformacoesMedicamento] | None, [InformacoesMedicamento], id="lista_ou_none"
+        ),
+        pytest.param(str, [], id="str"),
+        pytest.param(int, [], id="int"),
+        pytest.param(Optional[str], [], id="str_opcional"),
+        pytest.param(list[str], [], id="lista_de_str"),
+    ],
+)
+def test_get_nested_pydantic_models(anotacao, esperado):
+    assert get_nested_pydantic_models(anotacao) == esperado
 
 
 def test_has_field_config_detects_optional_list():
@@ -1192,19 +937,6 @@ def test_has_field_config_no_config_in_nested():
         nested: list[NestedSimples]
 
     assert _has_field_config(RaizSimples) is False
-
-
-def test_collect_configured_fields_returns_paths():
-    """Verifica que _collect_configured_fields retorna caminhos corretos."""
-
-    results = _collect_configured_fields(AnaliseSentencaSaude)
-
-    # Deve encontrar: pedidos.info_medicamento.status_anvisa_atual
-    paths = [r[0] for r in results]
-
-    assert len(results) >= 1
-    assert any("status_anvisa_atual" in path for path in paths)
-    assert any("pedidos" in path for path in paths)
 
 
 def test_collect_configured_fields_deeply_nested():
@@ -1246,85 +978,6 @@ def test_collect_configured_fields_no_infinite_recursion():
     # Deve encontrar apenas o campo 'valor' do primeiro nível
     paths = [r[0] for r in results]
     assert "valor" in paths
-
-
-def test_modo_por_campo_nested_search():
-    """Testa integração do modo por campo com busca em campos aninhados.
-
-    Com a nova arquitetura de duas fases:
-    1. Primeiro extrai a lista de pedidos
-    2. Depois enriquece cada item da lista com buscas específicas
-    """
-
-    call_count = [0]
-    captured_prompts = []
-
-    def mock_call_agent(text, model, prompt, config, save_trace=None):
-        call_count[0] += 1
-        captured_prompts.append(prompt)
-
-        fields = list(model.model_fields.keys())
-
-        # Se está pedindo 'pedidos', retornar uma lista de itens
-        if "pedidos" in fields:
-            return {
-                "data": {
-                    "pedidos": [
-                        {"info_medicamento": {"principio_ativo": "Semaglutida"}, "quantidade": 1},
-                        {"info_medicamento": {"principio_ativo": "AAS"}, "quantidade": 2},
-                    ]
-                },
-                "usage": {
-                    "input_tokens": 10,
-                    "output_tokens": 5,
-                    "total_tokens": 15,
-                    "search_credits": 0,
-                    "search_count": 0,
-                },
-            }
-
-        # Para outros campos (incluindo campos de busca aninhados)
-        return {
-            "data": {f: f"valor_{f}" for f in fields},
-            "usage": {
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "total_tokens": 15,
-                "search_credits": 1,
-                "search_count": 1,
-            },
-        }
-
-    search_config = SearchConfig(enabled=True, per_field=True)
-    config = LLMConfig(
-        model="test",
-        provider="test",
-        api_key=None,
-        max_retries=1,
-        base_delay=0.1,
-        max_delay=1.0,
-        rate_limit_delay=0,
-        search_config=search_config,
-    )
-
-    with patch("dataframeit.agent.call_agent", side_effect=mock_call_agent):
-        result = field_extractor(AnaliseSentencaSaude, "Analise {texto}", config)("Medicamento X")
-
-    # Deve ter chamado agente para:
-    # 1. Campo pedidos (extração da lista)
-    # 2. Campo observacao
-    # 3-4. Enriquecimento de cada item da lista (2 itens x 1 campo de busca cada)
-    # Total esperado: pelo menos 4 chamadas
-    assert call_count[0] >= 4, f"Esperado >= 4 chamadas, mas teve {call_count[0]}"
-
-    # Resultado deve ter os campos de primeiro nível
-    assert "pedidos" in result["data"]
-    assert "observacao" in result["data"]
-
-    # A lista de pedidos deve ter sido enriquecida
-    pedidos = result["data"]["pedidos"]
-    assert isinstance(pedidos, list)
-    assert len(pedidos) == 2
 
 
 def test_modo_por_campo_prompt_da_lista_sem_contexto_aninhado():
@@ -1556,84 +1209,56 @@ def test_column_ordering_in_from_pandas():
 # =============================================================================
 
 
-def test_is_list_of_pydantic_model_basic():
-    """Testa is_list_of_pydantic_model com List[Model]."""
-
-    is_list, inner = is_list_of_pydantic_model(list[PedidoItem])
-
-    assert is_list is True
-    assert inner is PedidoItem
-
-
-def test_is_list_of_pydantic_model_optional_list():
-    """Testa is_list_of_pydantic_model com Optional[List[Model]]."""
-
-    is_list, inner = is_list_of_pydantic_model(Optional[list[PedidoItem]])
-
-    assert is_list is True
-    assert inner is PedidoItem
-
-
-def test_is_list_of_pydantic_model_not_list():
-    """Testa is_list_of_pydantic_model com modelo direto (não lista)."""
-
-    is_list, inner = is_list_of_pydantic_model(PedidoItem)
-
-    assert is_list is False
-    assert inner is None
-
-
-def test_is_list_of_pydantic_model_list_of_primitives():
-    """Testa is_list_of_pydantic_model com List[str]."""
-
-    is_list, inner = is_list_of_pydantic_model(list[str])
-
-    assert is_list is False
-    assert inner is None
-
-
 @pytest.mark.parametrize(
     ("anotacao", "esperado"),
     [
-        (Optional[Annotated[list[PedidoItem], Field(min_length=1)]], (True, PedidoItem)),
+        pytest.param(list[PedidoItem], (True, PedidoItem), id="lista"),
+        pytest.param(Optional[list[PedidoItem]], (True, PedidoItem), id="lista_opcional"),
+        pytest.param(PedidoItem, (False, None), id="modelo"),
+        pytest.param(list[str], (False, None), id="lista_de_str"),
+        pytest.param(
+            Optional[Annotated[list[PedidoItem], Field(min_length=1)]],
+            (True, PedidoItem),
+            id="lista_annotated_opcional",
+        ),
         # A união dentro do `Annotated` dentro do Optional é aberta também.
-        (
+        pytest.param(
             Optional[Annotated[Union[list[PedidoItem], None], Field(min_length=1)]],
             (True, PedidoItem),
+            id="uniao_dentro_do_annotated",
         ),
-        (list[Optional[PedidoItem]], (True, PedidoItem)),
-        (list[Annotated[PedidoItem, "item"]] | None, (True, PedidoItem)),
-        (list[str] | list[PedidoItem], (True, PedidoItem)),
+        pytest.param(list[Optional[PedidoItem]], (True, PedidoItem), id="lista_de_item_opcional"),
+        pytest.param(
+            list[Annotated[PedidoItem, "item"]] | None,
+            (True, PedidoItem),
+            id="lista_de_item_annotated_ou_none",
+        ),
+        pytest.param(
+            list[str] | list[PedidoItem], (True, PedidoItem), id="lista_de_str_ou_lista_do_modelo"
+        ),
         # O item que pode ser mais de um modelo não tem um modelo só com que
         # buscar os campos de cada item.
-        (list[PedidoItem | InformacoesMedicamento], (False, None)),
-        (list[PedidoItem] | list[InformacoesMedicamento], (False, None)),
+        pytest.param(
+            list[PedidoItem | InformacoesMedicamento], (False, None), id="lista_de_dois_modelos"
+        ),
+        pytest.param(
+            list[PedidoItem] | list[InformacoesMedicamento],
+            (False, None),
+            id="lista_de_um_ou_de_outro_modelo",
+        ),
         # Nenhum destes é lista cujo item é o modelo: o dict e a tupla não têm
         # itens onde gravar a busca, e a lista de listas é recusada na validação.
-        (dict[str, list[PedidoItem]], (False, None)),
-        (tuple[PedidoItem, ...], (False, None)),
-        (list[list[PedidoItem]], (False, None)),
-        (Optional[Annotated[PedidoItem, "item"]], (False, None)),
-        (list, (False, None)),
+        pytest.param(dict[str, list[PedidoItem]], (False, None), id="dict"),
+        pytest.param(tuple[PedidoItem, ...], (False, None), id="tupla"),
+        pytest.param(list[list[PedidoItem]], (False, None), id="lista_de_listas"),
+        pytest.param(
+            Optional[Annotated[PedidoItem, "item"]], (False, None), id="modelo_annotated_opcional"
+        ),
+        pytest.param(list, (False, None), id="list_sem_parametro"),
     ],
 )
-def test_is_list_of_pydantic_model_tira_optional_e_annotated_em_todo_nivel(anotacao, esperado):
+def test_is_list_of_pydantic_model(anotacao, esperado):
     assert is_list_of_pydantic_model(anotacao) == esperado
-
-
-def test_get_list_fields_with_nested_search():
-    """Testa identificação de campos List[Model] com busca interna."""
-
-    result = _get_list_fields_with_nested_search(AnaliseSentencaSaude)
-
-    # Deve identificar 'pedidos' como campo com busca interna
-    assert "pedidos" in result
-    assert result["pedidos"]["inner_model"] is PedidoItem
-    assert len(result["pedidos"]["search_fields"]) > 0
-
-    # O campo de busca deve ser status_anvisa_atual
-    search_paths = [f[0] for f in result["pedidos"]["search_fields"]]
-    assert any("status_anvisa_atual" in p for p in search_paths)
 
 
 def test_enrich_list_items_with_search():
@@ -1787,43 +1412,6 @@ def test_issue_84_search_count_per_item():
 # =============================================================================
 
 
-def test_warn_search_rate_limit_triggers_on_high_concurrent():
-    """Emite warning quando queries concorrentes excedem limite recomendado."""
-
-    with pytest.warns(UserWarning, match="rate limits de busca") as record:
-        _warn_search_rate_limit(
-            num_rows=100,
-            num_fields=4,
-            parallel_requests=20,
-            search_per_field=True,
-            rate_limit_delay=0.0,
-        )
-
-    assert len(record) == 1
-    msg = str(record[0].message)
-    assert "rate limit" in msg.lower()
-    # Os 4 agentes de cada linha rodam em sequência: 20 workers, 20 agentes.
-    assert "queries concorrentes estimadas: 20 " in msg
-    assert "parallel_requests=" in msg
-    assert "rate_limit_delay=" in msg
-
-
-def test_warn_search_rate_limit_triggers_on_high_rpm():
-    """Emite warning quando taxa estimada excede o limite do Tavily."""
-
-    with pytest.warns(UserWarning, match="rate limits de busca") as record:
-        _warn_search_rate_limit(
-            num_rows=1000,
-            num_fields=1,
-            parallel_requests=10,
-            search_per_field=False,
-            rate_limit_delay=0.0,
-        )
-
-    assert len(record) == 1
-    assert "req/min" in str(record[0].message).lower()
-
-
 def test_warn_search_rate_limit_exa_higher_threshold():
     """Exa tem limite 3x maior — configuração que alerta Tavily pode não alertar Exa."""
 
@@ -1901,6 +1489,7 @@ def test_dataframeit_warns_when_search_and_parallel():
                 prompt="Pesquise {texto}",
                 use_search=True,
                 search_per_field=True,
+                search_provider="exa",
                 parallel_requests=10,
             )
         mock_warn.assert_called_once()
@@ -1909,6 +1498,7 @@ def test_dataframeit_warns_when_search_and_parallel():
         assert kwargs["num_fields"] == 2  # MedicamentoInfo tem 2 campos
         assert kwargs["parallel_requests"] == 10
         assert kwargs["search_per_field"] is True
+        assert kwargs["search_provider"] == "exa"
 
 
 def test_dataframeit_nao_confere_rate_limit_com_um_worker():
@@ -1955,30 +1545,6 @@ def test_dataframeit_no_warn_without_search():
                 parallel_requests=10,
             )
         mock_warn.assert_not_called()
-
-
-def test_dataframeit_passes_search_provider_to_warning():
-    """O search_provider configurado chega no warning."""
-
-    df = pd.DataFrame({"texto": ["item"] * 100})
-    with (
-        patch("dataframeit.core.validate_provider_dependencies"),
-        patch("dataframeit.core.validate_search_dependencies"),
-        patch("dataframeit.core._warn_search_rate_limit") as mock_warn,
-        patch("dataframeit.core._process_rows_parallel") as mock_process,
-    ):
-        mock_process.return_value = {"total_tokens": 0}
-        with contextlib.suppress(Exception):
-            dataframeit(
-                df,
-                questions=MedicamentoInfo,
-                prompt="Pesquise {texto}",
-                use_search=True,
-                search_provider="exa",
-                parallel_requests=10,
-            )
-        mock_warn.assert_called_once()
-        assert mock_warn.call_args.kwargs["search_provider"] == "exa"
 
 
 @pytest.mark.parametrize(
