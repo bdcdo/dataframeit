@@ -26,7 +26,7 @@ from auxiliares_de_busca import (
     executar_com_busca,
     resposta_do_agente,
 )
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field
 
 from dataframeit.agent import (
     _build_field_prompt,
@@ -38,7 +38,6 @@ from dataframeit.agent import (
     field_extractor,
 )
 from dataframeit.core import (
-    _has_field_config,
     _setup_columns,
     _validate_search_groups,
     _warn_search_rate_limit,
@@ -396,21 +395,6 @@ def test_build_field_prompt_default():
     assert "Responda APENAS o campo: campo" in prompt
     assert "(Descrição)" in prompt
     assert "Extra info" not in prompt
-
-
-@pytest.mark.parametrize(
-    ("extra", "esperado"),
-    [
-        pytest.param({"prompt": "custom"}, True, id="prompt"),
-        pytest.param({"prompt_append": "extra"}, True, id="prompt_append"),
-        pytest.param({"search_depth": "advanced"}, True, id="search_depth"),
-        pytest.param(None, False, id="sem_extra"),
-        pytest.param({"other_key": "value"}, False, id="outra_chave"),
-    ],
-)
-def test_has_field_config_no_primeiro_nivel(extra, esperado):
-    modelo = create_model("Modelo", campo=(str, Field(json_schema_extra=extra)))
-    assert _has_field_config(modelo) is esperado
 
 
 def test_modo_por_campo_uses_custom_prompt():
@@ -793,43 +777,6 @@ class AnaliseSentencaSaude(BaseModel):
 )
 def test_get_nested_pydantic_models(anotacao, esperado):
     assert get_nested_pydantic_models(anotacao) == esperado
-
-
-def test_has_field_config_detects_optional_list():
-    """Verifica que _has_field_config detecta config em Optional[List[Model]]."""
-
-    class ModeloComOptionalList(BaseModel):
-        itens: Optional[list[InformacoesMedicamento]] = None
-
-    assert _has_field_config(ModeloComOptionalList) is True
-
-
-def test_has_field_config_no_infinite_recursion():
-    """Verifica que modelos auto-referenciais não causam loop infinito."""
-
-    class NodoArvore(BaseModel):
-        valor: str
-        # typing.List resolve a string como ForwardRef; list['X'] deixaria a
-        # string crua na anotação, e a recursão que o teste exercita não aconteceria.
-        filhos: Optional[List["NodoArvore"]] = None  # noqa: UP006
-
-    # Atualizar referências forward para Python resolver o tipo
-    NodoArvore.model_rebuild()
-
-    # Não deve entrar em loop infinito, deve retornar False (sem config)
-    assert _has_field_config(NodoArvore) is False
-
-
-def test_has_field_config_no_config_in_nested():
-    """Verifica que retorna False se modelo aninhado não tem config."""
-
-    class NestedSimples(BaseModel):
-        campo: str
-
-    class RaizSimples(BaseModel):
-        nested: list[NestedSimples]
-
-    assert _has_field_config(RaizSimples) is False
 
 
 def test_collect_configured_fields_deeply_nested():

@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 from auxiliares_de_busca import config_de_teste
 from auxiliares_de_execucao import ErroIlegivel, roda_com_llm
+from auxiliares_de_interrupcao import define_a_fatia_de_espera
 from pydantic import BaseModel
 
 from dataframeit import ProviderOverloadedError, ProviderUsageLimitError, core
@@ -366,7 +367,7 @@ def test_linha_nova_entra_assim_que_uma_termina_sem_esperar_a_fatia(monkeypatch)
     'a' só termina quando 'c' começa; se o laço esperasse todas as linhas em
     voo, ou a fatia inteira, 'a' desistiria de esperar.
     """
-    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 30)
+    define_a_fatia_de_espera(monkeypatch, 30)
     c_comecou = threading.Event()
     a_viu_c = []
 

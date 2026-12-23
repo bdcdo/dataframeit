@@ -9,7 +9,8 @@ pode ser do modelo. Os testes rodam a execução de ponta a ponta, com
 o aviso de redução e com `_error_details`.
 
 A parametrização percorre toda classe de exceção definida em
-`dataframeit.errors`, para que uma classe nova entre no teste sem ser listada.
+`dataframeit._exceptions` e em `dataframeit.errors`, para que uma classe nova
+entre no teste sem ser listada.
 """
 
 import inspect
@@ -23,7 +24,7 @@ import pytest
 from langchain_core.exceptions import ModelInvalidRequestError, ModelRateLimitError
 from pydantic import BaseModel
 
-from dataframeit import core, dataframeit, errors
+from dataframeit import _exceptions, core, dataframeit, errors
 from dataframeit.claude_code import _raise_for_result_error
 from dataframeit.codex import _raise_classified_sdk_error, _raise_turn_error
 from dataframeit.errors import (
@@ -147,10 +148,11 @@ def _conferir_coerencia(execucao, *, aborta=False):
 CLASSES_DO_PACOTE = sorted(
     (
         objeto
-        for objeto in vars(errors).values()
+        for modulo in (_exceptions, errors)
+        for objeto in vars(modulo).values()
         if inspect.isclass(objeto)
         and issubclass(objeto, Exception)
-        and objeto.__module__ == errors.__name__
+        and objeto.__module__ == modulo.__name__
     ),
     key=lambda classe: classe.__name__,
 )

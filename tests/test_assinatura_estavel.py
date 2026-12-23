@@ -21,8 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from pydantic_core import PydanticSerializationError
 from typing_extensions import override
 
-from dataframeit import core, dataframeit, field_condition
-from dataframeit.core import _run_signature
+from dataframeit import _checkpoint_signature, dataframeit, field_condition
+from dataframeit._checkpoint_signature import _run_signature
 
 
 def _assinatura(modelo):
@@ -308,7 +308,7 @@ def test_assinatura_igual_em_processos_com_sementes_diferentes(processos_por_sem
     codigo = _MODELOS + textwrap.dedent(
         """
         import json
-        from dataframeit.core import _run_signature
+        from dataframeit._checkpoint_signature import _run_signature
 
         print(json.dumps({
             modelo.__name__: _run_signature(
@@ -700,7 +700,7 @@ _ASSINA_CONDICOES = textwrap.dedent(
     from pydantic import BaseModel, Field
 
     from dataframeit import field_condition
-    from dataframeit.core import _run_signature
+    from dataframeit._checkpoint_signature import _run_signature
 
 
     def assinatura(condicao):
@@ -821,8 +821,10 @@ def test_objeto_alcancado_por_varios_ramos_e_lido_uma_vez(monkeypatch):
     """
     regra = _funcao(_REGRA_CHAMAVEL, "Regra")
     lidos = []
-    ler = core._slot_values
-    monkeypatch.setattr(core, "_slot_values", lambda valor: lidos.append(valor) or ler(valor))
+    ler = _checkpoint_signature._slot_values
+    monkeypatch.setattr(
+        _checkpoint_signature, "_slot_values", lambda valor: lidos.append(valor) or ler(valor)
+    )
     nivel = regra("vip")
     for _ in range(12):
         acima = regra("z")
@@ -1227,7 +1229,7 @@ MODELOS = {nome: pedido(condicao) for nome, condicao in CONDICOES.items()}
     ],
 )
 def test_forma_canonica_sem_os_casos_novos_mantem_a_assinatura(monkeypatch, nome, esperada):
-    monkeypatch.setattr(core, "_code_form", lambda _codigo: "codigo")
+    monkeypatch.setattr(_checkpoint_signature, "_code_form", lambda _codigo: "codigo")
 
     assert _assinatura(_funcao(_FORMAS_FIXADAS, "MODELOS")[nome]) == esperada
 
@@ -1667,7 +1669,7 @@ class _Regiao(BaseModel):
 
 def test_conjunto_no_model_config_de_modelo_recursivo_sai_do_json_schema():
     """O modelo que aponta para si é lido uma vez, e a busca termina."""
-    assert core._has_unstable_extra(_Regiao)
+    assert _checkpoint_signature._has_unstable_extra(_Regiao)
 
 
 @pytest.mark.parametrize("construtor", ["raiz", "aninhado", "lista"])
@@ -1688,7 +1690,7 @@ from collections import UserDict, UserList, deque
 
 from pydantic import BaseModel, Field
 
-from dataframeit.core import _run_signature
+from dataframeit._checkpoint_signature import _run_signature
 
 TIPOS = {"vip", "ouro", "prata", "bronze"}
 
@@ -1761,7 +1763,7 @@ def test_deque_que_contem_a_si_no_json_schema_extra_assina_sem_recursao():
 
         return Pedido
 
-    assert core._has_unstable_extra(modelo("vip"))
+    assert _checkpoint_signature._has_unstable_extra(modelo("vip"))
     assert _assinatura(modelo("vip")) == _assinatura(modelo("vip")) != _assinatura(modelo("ouro"))
 
 
@@ -1769,7 +1771,7 @@ def test_deque_so_com_json_mantem_o_json_schema():
     class Pedido(BaseModel):
         tipo: str = Field(json_schema_extra={"fila": deque(["vip", 1, {"ouro": [2]}])})  # ty: ignore[invalid-argument-type]
 
-    assert not core._has_unstable_extra(Pedido)
+    assert not _checkpoint_signature._has_unstable_extra(Pedido)
 
 
 # Array e tabela que o repr mostra só pelas pontas, subclasse chamável de
@@ -2059,7 +2061,7 @@ def test_chave_que_o_json_nao_aceita_leva_o_model_config_a_forma_canonica(chave)
     derrubariam o json.dumps; a chave que o JSON aceita fica no JSON Schema."""
     modelo = _funcao(_ARRAYS_E_VALORES, "com_config")(chave)
 
-    forma = core._schema_signature(modelo)
+    forma = _checkpoint_signature._schema_signature(modelo)
 
     assert isinstance(forma, dict)
     assert ("properties" not in forma) == isinstance(chave, (tuple, frozenset))
@@ -2070,7 +2072,7 @@ def test_chave_tupla_no_campo_fica_no_json_schema():
     """No campo, o Pydantic converte a chave em texto, e o JSON Schema serve de assinatura."""
     modelo = _funcao(_ARRAYS_E_VALORES, "com_chave_no_campo")((1, 2))
 
-    forma = core._schema_signature(modelo)
+    forma = _checkpoint_signature._schema_signature(modelo)
 
     assert isinstance(forma, dict)
     assert "properties" in forma
@@ -2084,13 +2086,17 @@ def test_chave_entra_pelo_str_sem_endereco_e_conjunto_em_ordem():
     """A chave tupla entra pelo `str`, como no checkpoint já gravado com ela."""
     chave = _Chave()
 
-    assert core._stable({("a", 1): 1, 2: 2, chave: 3}) == {
+    assert _checkpoint_signature._stable({("a", 1): 1, 2: 2, chave: 3}) == {
         "('a', 1)": 1,
         "2": 2,
         str(chave).split(" at 0x")[0] + ">": 3,
     }
-    assert core._stable({frozenset({"b", "a"}): 1}, core._Descent()) == {"['a', 'b']": 1}
-    assert core._stable({(("c", frozenset({"b", "a"})), 1): 1}) == {"[['c', ['a', 'b']], 1]": 1}
+    assert _checkpoint_signature._stable(
+        {frozenset({"b", "a"}): 1}, _checkpoint_signature._Descent()
+    ) == {"['a', 'b']": 1}
+    assert _checkpoint_signature._stable({(("c", frozenset({"b", "a"})), 1): 1}) == {
+        "[['c', ['a', 'b']], 1]": 1
+    }
 
 
 @dataclasses.dataclass(eq=False)
@@ -2119,14 +2125,14 @@ class _Faixa(BaseModel):
 def test_registro_que_guarda_conjunto_de_texto_entra_pelos_atributos(registro, forma):
     """Em qualquer nível dos campos, como chave e como valor, com e sem descida."""
     nome = type(registro).__name__
-    estado: Any = core._stable({"x": registro}, core._Descent())
+    estado: Any = _checkpoint_signature._stable({"x": registro}, _checkpoint_signature._Descent())
     estado = estado["x"]["state"]
 
     assert {k: v for k, v in estado.items() if not k.startswith("__pydantic")} == forma
-    chave: Any = core._stable({registro: 1}, core._Descent())
+    chave: Any = _checkpoint_signature._stable({registro: 1}, _checkpoint_signature._Descent())
     assert list(chave) == [str({"record": nome, "state": estado})]
     # Sem descida, como nos model_kwargs.
-    assert core._stable({registro: 1}) == chave
+    assert _checkpoint_signature._stable({registro: 1}) == chave
 
 
 @pytest.mark.parametrize(
@@ -2136,18 +2142,28 @@ def test_registro_que_guarda_conjunto_de_texto_entra_pelos_atributos(registro, f
 )
 def test_registro_que_o_repr_escreve_igual_em_todo_processo_fica_pelo_repr(registro):
     """Como no checkpoint já gravado com ele; o conjunto de inteiros itera na mesma ordem."""
-    assert core._stable({"x": registro}, core._Descent()) == {"x": registro}
-    assert core._stable({registro: 1}, core._Descent()) == {str(registro): 1}
+    assert _checkpoint_signature._stable({"x": registro}, _checkpoint_signature._Descent()) == {
+        "x": registro
+    }
+    assert _checkpoint_signature._stable({registro: 1}, _checkpoint_signature._Descent()) == {
+        str(registro): 1
+    }
     # Também dentro da chave tupla, que entra pelo `str` dela.
-    assert core._stable({(registro, 2): 1}, core._Descent()) == {str((registro, 2)): 1}
-    assert core._stable({"x": _Grupo}, core._Descent()) == {"x": "_Grupo"}
+    assert _checkpoint_signature._stable({(registro, 2): 1}, _checkpoint_signature._Descent()) == {
+        str((registro, 2)): 1
+    }
+    assert _checkpoint_signature._stable({"x": _Grupo}, _checkpoint_signature._Descent()) == {
+        "x": "_Grupo"
+    }
 
 
 def test_chave_com_conjunto_de_inteiros_mantem_o_json_schema():
     """O conjunto só de inteiros, que itera na mesma ordem em todo processo, não leva à forma canônica."""
-    assert not core._outside_json({frozenset({2, 1}): "x", _Grupo(frozenset({1})): "y"})
-    assert core._outside_json({_Grupo(frozenset({"a"})): "y"})
-    assert core._outside_json({(frozenset({"a"}), 1): "y"})
+    assert not _checkpoint_signature._outside_json(
+        {frozenset({2, 1}): "x", _Grupo(frozenset({1})): "y"}
+    )
+    assert _checkpoint_signature._outside_json({_Grupo(frozenset({"a"})): "y"})
+    assert _checkpoint_signature._outside_json({(frozenset({"a"}), 1): "y"})
 
 
 def test_registro_que_volta_a_si_mesmo_nao_recursa_sem_fim():
@@ -2156,9 +2172,9 @@ def test_registro_que_volta_a_si_mesmo_nao_recursa_sem_fim():
     ciclo = _Grupo(frozenset({"b", "a"}))
     ciclo.outro = ciclo
 
-    assert not core._holds_unordered_set(sem_conjunto)
-    assert core._outside_json(ciclo)
-    assert core._stable({"x": ciclo}, core._Descent()) == {
+    assert not _checkpoint_signature._holds_unordered_set(sem_conjunto)
+    assert _checkpoint_signature._outside_json(ciclo)
+    assert _checkpoint_signature._stable({"x": ciclo}, _checkpoint_signature._Descent()) == {
         "x": {
             "record": "_Grupo",
             "state": {
@@ -2188,10 +2204,14 @@ def test_default_de_dataclass_somente_na_classe_muda_assinatura_e_recusa_retomad
         )
 
     assinatura = _assinatura(Pedido)
-    assert core._stable(regra, core._Descent()) == core._stable(Regra(), core._Descent())
+    assert _checkpoint_signature._stable(
+        regra, _checkpoint_signature._Descent()
+    ) == _checkpoint_signature._stable(Regra(), _checkpoint_signature._Descent())
     equivalente = Regra()
     equivalente.tipos = frozenset({"ouro", "vip"})
-    assert core._stable(regra, core._Descent()) == core._stable(equivalente, core._Descent())
+    assert _checkpoint_signature._stable(
+        regra, _checkpoint_signature._Descent()
+    ) == _checkpoint_signature._stable(equivalente, _checkpoint_signature._Descent())
 
     chamadas = []
 
@@ -2267,7 +2287,7 @@ def test_modelo_sem_json_schema_assina_o_modelo_aninhado(extra):
 
     with pytest.raises(PydanticSerializationError):
         cidade.model_json_schema()
-    assert not core._has_unstable_extra(cidade)
+    assert not _checkpoint_signature._has_unstable_extra(cidade)
     assert _assinatura(cidade) == _assinatura(cliente(valor)) != _assinatura(municipio)
 
 
@@ -2351,8 +2371,8 @@ def test_atributo_do_usuario_com_nome_de_interno_do_index_conta_no_dataframe():
 
 def test_internos_do_pandas_saem_tambem_das_classes_do_modulo_raiz():
     """No pandas 3, o Index e o RangeIndex se declaram no módulo `pandas`, sem submódulo."""
-    assert "_range" in core._pandas_internals(pd.RangeIndex)
-    assert "_cache" in core._pandas_internals(pd.Index)
+    assert "_range" in _checkpoint_signature._pandas_internals(pd.RangeIndex)
+    assert "_cache" in _checkpoint_signature._pandas_internals(pd.Index)
 
 
 class _Indice(pd.Index):
@@ -2423,7 +2443,7 @@ _TOKEN_DO_ENTRA = textwrap.dedent(
 
     from pydantic import BaseModel
 
-    from dataframeit.core import _run_signature
+    from dataframeit._checkpoint_signature import _run_signature
 
 
     class Credencial:

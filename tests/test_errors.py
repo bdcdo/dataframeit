@@ -12,9 +12,9 @@ from pydantic import BaseModel, ValidationError, create_model
 from typing_extensions import override
 
 from dataframeit import dataframeit
+from dataframeit._exceptions import MAX_REJECTED_RULES, validation_error_summary
 from dataframeit.claude_code import _raise_for_result_error
 from dataframeit.errors import (
-    MAX_REJECTED_RULES,
     ProviderError,
     ProviderOutputError,
     ProviderTransientError,
@@ -22,7 +22,6 @@ from dataframeit.errors import (
     get_friendly_error_message,
     is_rate_limit_error,
     retry_with_backoff,
-    validation_error_summary,
 )
 
 

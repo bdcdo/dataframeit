@@ -21,13 +21,20 @@ from auxiliares_de_interrupcao import (
     ctrl_c_depois,
     ctrl_c_em_cada_passo_da_espera,
     ctrl_c_em_cada_passo_do_despacho,
+    define_a_fatia_de_espera,
     espera_os_threads_novos,
     requer_pthread_kill,
 )
 from pydantic import BaseModel
 from typing_extensions import override
 
-from dataframeit import ProviderAbortError, ProviderUsageLimitError, core, dataframeit
+from dataframeit import (
+    ProviderAbortError,
+    ProviderUsageLimitError,
+    _worker_pool,
+    core,
+    dataframeit,
+)
 from dataframeit.errors import retry_with_backoff
 
 
@@ -296,7 +303,7 @@ def test_ctrl_c_grava_as_linhas_pagas_e_a_retomada_nao_as_chama_de_novo(
     trava = threading.Lock()
     comecadas: list[str] = []
     encerrando = threading.Event()
-    encerra = core._WorkerPool.close
+    encerra = _worker_pool._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -315,7 +322,7 @@ def test_ctrl_c_grava_as_linhas_pagas_e_a_retomada_nao_as_chama_de_novo(
         return llm_base(texto, *args, **kwargs)
 
     with (
-        patch.object(core._WorkerPool, "close", encerra_observado),
+        patch.object(_worker_pool._WorkerPool, "close", encerra_observado),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -548,7 +555,7 @@ def test_segundo_ctrl_c_corta_a_espera_e_a_chamada_lenta_fica_pendente(tmp_path)
     encerrando = threading.Event()
     liberada = threading.Event()
     terminou = threading.Event()
-    encerra = core._WorkerPool.close
+    encerra = _worker_pool._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -566,7 +573,7 @@ def test_segundo_ctrl_c_corta_a_espera_e_a_chamada_lenta_fica_pendente(tmp_path)
         # O primeiro Ctrl-C encerra o pool antes de esperar a chamada
         # lenta; a folga deixa a espera começar antes do segundo.
         with (
-            patch.object(core._WorkerPool, "close", encerra_observado),
+            patch.object(_worker_pool._WorkerPool, "close", encerra_observado),
             ctrl_c_depois(encerrando, 0.2),
             pytest.raises(KeyboardInterrupt),
         ):
@@ -661,7 +668,7 @@ def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_pool(tmp_path)
     comecadas: list[str] = []
     todas_comecaram = threading.Event()
     encerrando = threading.Event()
-    encerra = core._WorkerPool.close
+    encerra = _worker_pool._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -681,7 +688,7 @@ def test_ctrl_c_espera_a_linha_em_andamento_e_nao_deixa_thread_do_pool(tmp_path)
         return {"data": {"campo1": f"r-{texto}"}, "usage": {}}
 
     with (
-        patch.object(core._WorkerPool, "close", encerra_observado),
+        patch.object(_worker_pool._WorkerPool, "close", encerra_observado),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -733,7 +740,7 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
             time.sleep(0.5)
         return llm_rapido(texto, *args, **kwargs)
 
-    despacha = core._WorkerPool.submit
+    despacha = _worker_pool._WorkerPool.submit
     despachos: list[int] = []
 
     def despacha_e_interrompe(self, *args):
@@ -749,7 +756,7 @@ def test_ctrl_c_dentro_do_submit_espera_a_linha_que_a_thread_ja_comecou(tmp_path
         return futuro
 
     with (
-        patch.object(core._WorkerPool, "submit", despacha_e_interrompe),
+        patch.object(_worker_pool._WorkerPool, "submit", despacha_e_interrompe),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -951,7 +958,7 @@ def test_ctrl_c_espera_o_on_row_done_em_andamento_e_grava_a_linha(tmp_path):
     encerrando = threading.Event()
     trava = threading.Lock()
     entregues: list[str] = []
-    encerra = core._WorkerPool.close
+    encerra = _worker_pool._WorkerPool.close
 
     def encerra_observado(self, *args, **kwargs):
         encerrando.set()
@@ -976,7 +983,7 @@ def test_ctrl_c_espera_o_on_row_done_em_andamento_e_grava_a_linha(tmp_path):
             entregues.append(textos[resultado.index])
 
     with (
-        patch.object(core._WorkerPool, "close", encerra_observado),
+        patch.object(_worker_pool._WorkerPool, "close", encerra_observado),
         pytest.raises(KeyboardInterrupt),
     ):
         _roda(
@@ -1250,7 +1257,7 @@ def test_ctrl_c_em_qualquer_passo_da_espera_das_linhas_nao_prende_o_worker(monke
     Um passo que tomasse o lock do futuro e não o soltasse travaria o worker ao
     gravar o resultado, e a saída esperaria por ele para sempre.
     """
-    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.001)
+    define_a_fatia_de_espera(monkeypatch, 0.001)
 
     def executa(liberar):
         def llm(texto, *args, **kwargs):
@@ -1289,7 +1296,7 @@ def test_tarefa_ainda_na_fila_no_fechamento_do_pool_nao_roda():
         comecou.set()
         return liberar.wait(timeout=10)
 
-    pool = core._WorkerPool(1, "teste-do-pool")
+    pool = _worker_pool._WorkerPool(1, "teste-do-pool")
     pool.start()
     primeira = pool.submit(lenta)
     segunda = pool.submit(chamadas.append, "segunda")
@@ -1321,10 +1328,10 @@ def test_pool_que_nao_fechou_sai_quando_o_thread_principal_termina(monkeypatch):
         releu.set()
         return principal if vivo else terminado
 
-    monkeypatch.setattr(core.threading, "main_thread", thread_principal)
+    monkeypatch.setattr(_worker_pool.threading, "main_thread", thread_principal)
     liberar = threading.Event()
     chamadas: list[str] = []
-    pool = core._WorkerPool(2, "teste-do-pool")
+    pool = _worker_pool._WorkerPool(2, "teste-do-pool")
     pool.start()
     primeira = pool.submit(liberar.wait, 10)
     # Uma thread ociosa releu o thread principal, vivo, e segue esperando.
@@ -1350,7 +1357,7 @@ def test_ctrl_c_na_espera_do_wait_in_slices_fecha_o_pool(monkeypatch):
     depois de começar, em momentos que variam para cair em passos diferentes
     da espera.
     """
-    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.005)
+    define_a_fatia_de_espera(monkeypatch, 0.005)
     presos = 0
     for rodada in range(30):
         liberar = threading.Event()
@@ -1363,7 +1370,7 @@ def test_ctrl_c_na_espera_do_wait_in_slices_fecha_o_pool(monkeypatch):
         antes = set(threading.enumerate())
         try:
             with pytest.raises(KeyboardInterrupt):
-                core._wait_in_slices("teste-da-espera", tarefa, (rodada % 9) * 0.002)
+                _worker_pool._wait_in_slices("teste-da-espera", tarefa, (rodada % 9) * 0.002)
         finally:
             liberar.set()
         presos += bool(espera_os_threads_novos(antes, 1))
@@ -1381,7 +1388,7 @@ def test_ctrl_c_na_espera_do_laco_paralelo_fecha_o_pool_e_grava_o_checkpoint(tmp
     início de uma função chamada pelo laço, e não no salto de volta: o defeito
     do salto quem pega é `test_salto_de_volta_dos_lacos_do_thread_principal_fica_no_try`.
     """
-    monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.005)
+    define_a_fatia_de_espera(monkeypatch, 0.005)
     falhas = []
     for rodada in range(9):
         ckpt = tmp_path / f"ckpt{rodada}.csv"
@@ -1449,8 +1456,8 @@ def _saltos_de_volta_fora_do_try(codigo: CodeType) -> list[int | None]:
     [
         core._process_rows,
         core._process_rows_parallel,
-        core._wait_in_slices,
-        core._wait_for,
+        _worker_pool._wait_in_slices,
+        _worker_pool._wait_for,
         retry_with_backoff,
     ],
 )

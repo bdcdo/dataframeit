@@ -18,6 +18,8 @@ from typing import Any, Literal, TypeVar
 from langchain_core.tools import BaseTool, ToolException
 from typing_extensions import override
 
+from dataframeit._exceptions import shown_error_text
+
 from .base import SearchProvider, register_provider, search_failure
 
 T = TypeVar("T")
@@ -35,9 +37,6 @@ def _levantar_erro(resultado: T) -> T:
     """Levanta o erro que o TavilySearch devolveu como {"error": e}."""
     if not (isinstance(resultado, dict) and isinstance(resultado.get("error"), Exception)):
         return resultado
-    # Import local: errors importa search no topo do módulo.
-    from dataframeit.errors import shown_error_text  # noqa: PLC0415
-
     erro = resultado["error"]
     texto = shown_error_text(erro)
     encontrado = _STATUS_NO_TEXTO.match(texto)

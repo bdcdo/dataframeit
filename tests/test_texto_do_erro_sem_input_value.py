@@ -100,8 +100,8 @@ _NOMES_DE_EXCECAO = {"e", "err", "error", "erro", "exc", "exception", "cause", "
 # Onde o texto da exceção sai sem shown_error_text: os montadores dele, e os
 # lugares em que a exceção nunca é ValidationError.
 _PERMITIDOS = {
-    ("errors.py", "shown_error_text"),  # o montador
-    ("errors.py", "error_text"),  # o repr, quando o __str__ levanta
+    ("_exceptions.py", "shown_error_text"),  # o montador
+    ("_exceptions.py", "error_text"),  # o repr, quando o __str__ levanta
     ("errors.py", "_is_unhashable"),  # procura um trecho no texto, que não é mostrado
     ("utils.py", "parse_json"),  # só JSONDecodeError
     ("utils.py", "_alias_value"),  # só NameError

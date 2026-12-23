@@ -17,18 +17,20 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from pydantic import ValidationError
 
-from .errors import (
-    _OVERLOADED_STATUSES,
+from ._exceptions import (
     ProviderConfigurationError,
     ProviderError,
     ProviderOverloadedError,
     ProviderTransientError,
     ProviderUsageLimitError,
+    validation_error_summary,
+)
+from .errors import (
+    _OVERLOADED_STATUSES,
     _http_error_status_or_none,
     _is_recoverable_http_status,
     dump_response,
     retry_with_backoff,
-    validation_error_summary,
 )
 from .llm import (
     LLMConfig,

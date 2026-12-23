@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.tools import BaseTool, StructuredTool
 from typing_extensions import override
 
+from dataframeit._exceptions import shown_error_text
+
 from .base import SearchProvider, register_provider, search_failure
 
 if TYPE_CHECKING:
@@ -130,9 +132,6 @@ class ExaProvider(SearchProvider):
                     contents={"highlights": True},
                 )
             except Exception as erro:
-                # Import local: errors importa search no topo do módulo.
-                from dataframeit.errors import shown_error_text  # noqa: PLC0415
-
                 encontrado = _STATUS_NO_TEXTO.match(shown_error_text(erro))
                 raise search_failure(
                     erro,

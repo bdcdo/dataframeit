@@ -19,9 +19,10 @@ import pytest
 from auxiliares_de_interrupcao import ctrl_c_em_cada_passo_da_espera
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from dataframeit import core, dataframeit
+from dataframeit import _worker_pool, dataframeit
+from dataframeit._worker_pool import _WorkerPool
 from dataframeit.claude_code import _build_json_system_prompt, call_claude_code
-from dataframeit.core import _empty_token_stats, _format_token_stats, _WorkerPool
+from dataframeit.core import _empty_token_stats, _format_token_stats
 from dataframeit.errors import (
     ProviderAbortError,
     ProviderError,
@@ -298,7 +299,7 @@ class TestEventLoopAtivo:
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
         monkeypatch.setattr(_WorkerPool, "wait", espera_observada)
-        monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.01)
+        monkeypatch.setattr(_worker_pool, "_WAIT_SLICE_SECONDS", 0.01)
 
         resultado = asyncio.run(main())
 
@@ -329,7 +330,7 @@ class TestEventLoopAtivo:
             return _chamar()
 
         monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
-        monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.01)
+        monkeypatch.setattr(_worker_pool, "_WAIT_SLICE_SECONDS", 0.01)
         anterior = signal.signal(signal.SIGINT, ctrl_c)
         try:
             with pytest.raises(KeyboardInterrupt):
@@ -348,7 +349,7 @@ class TestEventLoopAtivo:
         Um passo que tomasse um lock que o thread da query usa ao gravar o
         resultado e não o soltasse deixaria esse thread preso para sempre.
         """
-        monkeypatch.setattr(core, "_WAIT_SLICE_SECONDS", 0.001)
+        monkeypatch.setattr(_worker_pool, "_WAIT_SLICE_SECONDS", 0.001)
 
         def executa(liberar):
             async def query_lenta(prompt, options):
@@ -362,7 +363,7 @@ class TestEventLoopAtivo:
             monkeypatch.setattr(sys.modules["claude_agent_sdk"], "query", query_lenta)
             asyncio.run(main())
 
-        ctrl_c_em_cada_passo_da_espera(executa, core._wait_for.__code__)
+        ctrl_c_em_cada_passo_da_espera(executa, _worker_pool._wait_for.__code__)
 
 
 class TestUsageReal:

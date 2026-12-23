@@ -23,9 +23,10 @@ import pytest
 from pydantic import BaseModel, Field, create_model
 from typing_extensions import TypeAliasType
 
+from dataframeit._checkpoint_signature import _has_unstable_extra
 from dataframeit.agent import _get_list_fields_with_nested_search
 from dataframeit.conditional import _collect_configured_fields, _walk_fields
-from dataframeit.core import _has_unstable_extra, _validate_field_configs
+from dataframeit.core import _validate_field_configs
 from dataframeit.llm import SearchConfig
 from dataframeit.utils import (
     _resolved,

@@ -100,6 +100,36 @@ A documentação tem duas árvores com o mesmo conteúdo: `docs/` em português,
 
 ## Áreas
 
+### Camadas dos módulos
+
+Todo import entre módulos de `src/dataframeit` aponta para uma camada abaixo. De baixo para cima:
+
+1. Base: exceções e texto de erro (`_exceptions.py`), pool de threads e espera em fatias (`_worker_pool.py`) e conversões, tipos e leitura de arquivo (`utils.py`).
+2. Provedores de busca (`search/`).
+3. Mensagens, dependências e tentativas (`errors.py`).
+4. Chamada ao LLM (`llm.py`) e condições dos campos (`conditional.py`).
+5. Agente de busca e backends (`agent.py`, `codex.py`, `claude_code.py`, `antigravity.py`) e assinatura do checkpoint (`_checkpoint_signature.py`).
+6. Execução das linhas, checkpoint e retomada (`core.py`).
+7. API pública (`__init__.py`).
+
+A lista exata fica em `_CAMADAS`, no `tests/test_camadas.py`.
+
+Estado-alvo:
+
+- Um módulo importa só das camadas abaixo da sua e, na própria camada, sem ciclo. O import dentro de função conta como o do topo; o que fica sob `TYPE_CHECKING` não roda e não conta.
+- Módulo novo declara a camada em `_CAMADAS` antes de ser escrito. O nome de que duas camadas precisam desce para a mais baixa delas, em vez de um import dentro de função que esconda o ciclo.
+- O import dentro de função serve só a extra opcional ou a custo de import, como os backends em `_provider_backend` (`core.py`), com o motivo no comentário do `noqa`.
+- Dentro do pacote, cada nome vem do módulo que o define, e os da busca, do `search/__init__.py`, que registra os provedores. O `errors.py` reexporta só as exceções, que são públicas também em `dataframeit.errors`.
+
+Definição de pronto:
+
+- [x] O grafo de imports do pacote não tem ciclo nem import para camada de cima, e todo módulo tem camada declarada (`test_imports_do_pacote_seguem_as_camadas`).
+- [x] A guarda reprova a inversão no topo e dentro de função, o ciclo na mesma camada, o módulo sem camada e a camada de um módulo que não existe (`test_a_guarda_acha_cada_problema`).
+
+Limites conhecidos:
+
+- A guarda lê os comandos `import` pelo `ast`. O módulo do pacote carregado por `importlib.import_module` ou `__import__` não aparece nela, e o pacote não tem nenhum.
+
 ### Saída estruturada da Anthropic
 
 Com o Claude, a resposta estruturada sai da integração LangChain do provider por dois caminhos de `src/dataframeit`: a chamada direta (`build_structured_llm` e `call_langchain`, em `llm.py`), da extração sem busca, e o agente de busca (`build_search_agent` e `call_agent`, em `agent.py`), da extração com busca em todos os modos (por linha, por campo, por grupo, aninhado e por item). Os providers `claude_code` e `antigravity` não passam por aqui: o schema vai no prompt ou na linha de comando do CLI. O Claude no Microsoft Foundry (Azure) passa: é `provider="anthropic"` com o cliente `AnthropicFoundry` em `model_kwargs["client"]` (campo do `ChatAnthropic` desde o langchain-anthropic 1.7.13), e o `model` é o nome do deployment.
@@ -204,7 +234,7 @@ Limites conhecidos:
 
 ### Mensagens de erro
 
-As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado (`_own_http_status`, que diz onde cada SDK o guarda); o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete, e a linha "Detalhes" da caixa mostra o mesmo (`shown_error_text`), com o nome do modelo no erro do validador do modelo inteiro. Todo texto de exceção gravado (o `_error_details`, que vai à saída e ao checkpoint) ou exibido (aviso, log, `on_row_done`, mensagem de outra exceção) passa por `shown_error_text`, ou por `error_text`, que junta o tipo e não levanta quando o `__str__` da exceção levanta.
+As caixas que o usuário vê no erro de uma linha (`get_friendly_error_message`), no pacote ausente (`_get_missing_package_message`) e na chave de busca ausente (`_get_missing_search_api_key_message`) ficam em `src/dataframeit/errors.py`. A caixa é escolhida pela classe da exceção e pelo status HTTP estruturado (`_own_http_status`, que diz onde cada SDK o guarda); o texto só decide quando não há status, e nunca no `ProviderError`, cuja mensagem pode trazer texto do modelo. No `ValidationError` do Pydantic, o texto lido é o caminho e a regra de cada erro, sem os parâmetros recebidos que ele repete, e a linha "Detalhes" da caixa mostra o mesmo (`shown_error_text`), com o nome do modelo no erro do validador do modelo inteiro. Todo texto de exceção gravado (o `_error_details`, que vai à saída e ao checkpoint) ou exibido (aviso, log, `on_row_done`, mensagem de outra exceção) passa por `shown_error_text`, ou por `error_text`, os dois em `_exceptions.py`; o segundo junta o tipo e não levanta quando o `__str__` da exceção levanta.
 
 Estado-alvo:
 
@@ -257,7 +287,7 @@ Estado-alvo:
 - O `max_retries` do dataframeit é a única camada de nova tentativa entre o dataframeit e a API. `_create_langchain_llm` (`llm.py`) monta cada provider da tabela, menos o `cohere`, com o `max_retries` de `_SDK_SINGLE_ATTEMPT`, que deixa o SDK em uma chamada por tentativa. O valor muda de sentido entre as classes: 0 no SDK da OpenAI, da Anthropic, do Groq, no botocore e no tenacity do `ChatAnthropicVertex`, 1 no google-genai e no Mistral.
 - O `google_vertexai` é o `ChatGoogleGenerativeAI` com `vertexai=True` (`_vertex_ai_backend`, em `llm.py`), e não o `ChatVertexAI` do langchain-google-vertexai, depreciado. Sem `location` nem chave de API em `model_kwargs` e sem `GOOGLE_CLOUD_LOCATION` no ambiente, vai `location="global"`: com a região explícita, o google-genai autentica pelo ADC, e não pela `GOOGLE_API_KEY` do ambiente, que ele usaria no modo express do Vertex AI.
 - O parâmetro que o usuário passa em `model_kwargs` prevalece (`_sdk_single_attempt`): `max_retries`, o alias `retries` do `google_genai` e do `google_vertexai` e, no `bedrock` e no `bedrock_converse`, o `config` do botocore que já traz `retries`. No Bedrock com `config` sem `retries` e sem `timeout`, as tentativas entram nesse `config` (`config.merge`), e não pelo `max_retries`: o langchain-aws mescla o `max_retries` num `Config` com `connect_timeout` e `read_timeout` None, que apagam os prazos do `config` do usuário. Com `timeout`, vai o `max_retries`, porque o langchain-aws mescla os prazos num `Config` com `retries` None, que apagaria as tentativas do `config`.
-- O `max_retries` e o `retries` de `model_kwargs` ficam fora da assinatura do checkpoint (`_UNSIGNED_MODEL_KWARGS`, em `core.py`), como o `timeout`: quem devolve as tentativas ao SDK numa execução em throttling retoma o checkpoint.
+- O `max_retries` e o `retries` de `model_kwargs` ficam fora da assinatura do checkpoint (`_UNSIGNED_MODEL_KWARGS`, em `_checkpoint_signature.py`), como o `timeout`: quem devolve as tentativas ao SDK numa execução em throttling retoma o checkpoint.
 - A espera entre as tentativas do dataframeit usa o `retry-after-ms` ou o `retry-after` (em segundos ou data HTTP) da resposta, na exceção ou numa causa explícita, quando ele é maior que o backoff, limitado por `max_delay` (`_retry_after_seconds`, em `errors.py`), como os SDKs da OpenAI, da Anthropic e do Groq faziam. Sem os cabeçalhos, usa o `retryDelay` do `google.rpc.RetryInfo` do corpo JSON do erro (`_retry_info_delay`), com que o Gemini e o Vertex AI pedem a espera no 429: nos `details` do erro do google-genai e no `body` do SDK da Anthropic (o Claude no Vertex AI).
 - `is_rate_limit_error` e `is_recoverable_error` respondem `False` para a cota esgotada crua que `_usage_limit_error` reconhece (o `insufficient_quota` da OpenAI e, nos providers do Bedrock, o `ServiceQuotaExceededException` e a cota diária de tokens), antes de olhar o status e a classe do langchain-core (`_chain_usage_limit_reason`, que `_usage_limit_error` também usa). Os classificadores respondem certo sozinhos, para qualquer chamador; `retry_with_backoff` continua a converter a cota em `ProviderUsageLimitError` antes de classificar, porque é a conversão que interrompe a execução.
 - No `claude_code`, o CLI roda com `CLAUDE_CODE_MAX_RETRIES=0` no `env` do `ClaudeAgentOptions`, salvo se a variável tem valor no ambiente.
@@ -296,7 +326,7 @@ Limites conhecidos:
 
 O `KeyboardInterrupt` só chega ao thread principal e sai do passo em Python em que o interpretador o levanta. Se esse passo já tomou um lock que outro thread ainda vai pedir (o `Condition` de um `Future` ou de um `threading.Event`, o `_started` do `Thread.start`), o lock fica preso e o outro thread trava; se esse thread não é daemon, a saída do interpretador o espera para sempre. Os pontos em que o thread principal dispara ou espera trabalho de outro thread:
 
-- O laço paralelo (`_process_rows_parallel`, `core.py`) e o `claude_code` chamado de dentro de um event loop ativo (`_run_coroutine`, `claude_code.py`) passam pelo `_WorkerPool` (`core.py`): as threads abrem de uma vez em `start`, as tarefas entram por uma `queue.SimpleQueue` e saem, terminadas, por outra, e a espera é o `get` com prazo dessa fila. O laço paralelo abre um pool por execução, com uma thread por linha em voo; o `_run_coroutine` abre um pool de uma thread por query.
+- O laço paralelo (`_process_rows_parallel`, `core.py`) e o `claude_code` chamado de dentro de um event loop ativo (`_run_coroutine`, `claude_code.py`) passam pelo `_WorkerPool` (`_worker_pool.py`): as threads abrem de uma vez em `start`, as tarefas entram por uma `queue.SimpleQueue` e saem, terminadas, por outra, e a espera é o `get` com prazo dessa fila. O laço paralelo abre um pool por execução, com uma thread por linha em voo; o `_run_coroutine` abre um pool de uma thread por query.
 - O Codex abre, do thread que roda a linha, threads daemon para cancelar a inscrição e interromper o turno, e um `threading.Timer` daemon para o prazo da tentativa (`codex.py`). Com o backend aberto no thread principal, como no modo sequencial, as chamadas ao app-server rodam na thread de um `_WorkerPool` de um worker, e o thread principal as espera por `_interruptible` e `_wait_for`.
 
 Estado-alvo:
