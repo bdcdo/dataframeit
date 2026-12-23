@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from typing_extensions import override
 
+from dataframeit._exceptions import ProviderUsageLimitError, error_text
+
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
 
@@ -33,9 +35,6 @@ class SearchToolError(RuntimeError):
     @override
     def __str__(self) -> str:
         """Tipo e mensagem do erro do cliente de busca."""
-        # Import local: errors importa search no topo do módulo.
-        from dataframeit.errors import error_text  # noqa: PLC0415
-
         return error_text(self.error)
 
 
@@ -53,9 +52,6 @@ def search_failure(
     ProviderUsageLimitError, que interrompe a execução; os demais, SearchToolError.
     """
     if status in usage_limit_statuses:
-        # Import local: errors importa search no topo do módulo.
-        from dataframeit.errors import ProviderUsageLimitError, error_text  # noqa: PLC0415
-
         return ProviderUsageLimitError(
             f"{usage_limit_message} ({error_text(error)}); para seguir sem esta "
             "busca, use use_search=False ou outro search_provider"
@@ -135,7 +131,8 @@ class SearchProvider(ABC):
         """
 
 
-# Registry de provedores disponíveis
+# Registry de provedores disponíveis. O __init__ do pacote, que roda antes de qualquer
+# import deste módulo, importa cada provedor, e o decorator abaixo o registra aqui.
 _PROVIDERS: dict[str, type[SearchProvider]] = {}
 
 
@@ -159,12 +156,6 @@ def get_provider(name: str) -> SearchProvider:
     Raises:
         ValueError: Se o provedor não for suportado.
     """
-    # Importar providers para garantir que estão registrados
-    from . import (  # noqa: F401, PLC0415 (registra os provedores; no topo seria import circular)
-        exa_provider,
-        tavily_provider,
-    )
-
     if name not in _PROVIDERS:
         available = list(_PROVIDERS.keys())
         msg = f"Provedor de busca '{name}' não suportado. Provedores disponíveis: {available}"
@@ -174,10 +165,4 @@ def get_provider(name: str) -> SearchProvider:
 
 def get_available_providers() -> list[str]:
     """Retorna lista de provedores de busca disponíveis."""
-    # Importar providers para garantir que estão registrados
-    from . import (  # noqa: F401, PLC0415 (registra os provedores; no topo seria import circular)
-        exa_provider,
-        tavily_provider,
-    )
-
     return list(_PROVIDERS.keys())

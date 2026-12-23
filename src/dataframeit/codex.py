@@ -22,9 +22,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic.errors import PydanticUserError
 from typing_extensions import override
 
-from ._worker_pool import _wait_for, _WorkerPool
-from .errors import (
-    CODEX_FILE_AUTH_LOGIN_COMMAND,
+from ._exceptions import (
     ProviderAbortError,
     ProviderConfigurationError,
     ProviderError,
@@ -32,13 +30,17 @@ from .errors import (
     ProviderOverloadedError,
     ProviderTransientError,
     ProviderUsageLimitError,
+    error_text,
+    shown_error_text,
+    validation_error_summary,
+)
+from ._worker_pool import _wait_for, _WorkerPool
+from .errors import (
+    CODEX_FILE_AUTH_LOGIN_COMMAND,
     _http_error_status_or_none,
     _is_recoverable_http_status,
     dump_response,
-    error_text,
     retry_with_backoff,
-    shown_error_text,
-    validation_error_summary,
 )
 from .llm import LLMConfig, Usage, _set_failed_usage, build_prompt
 from .utils import _user_stacklevel

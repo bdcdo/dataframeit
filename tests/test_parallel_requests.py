@@ -11,9 +11,9 @@ from pydantic import BaseModel
 from typing_extensions import override
 
 from dataframeit import ProviderOverloadedError, core
+from dataframeit._exceptions import error_text
 from dataframeit._worker_pool import _WorkerPool
 from dataframeit.core import dataframeit
-from dataframeit.errors import error_text
 
 
 class SimpleModel(BaseModel):

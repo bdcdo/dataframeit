@@ -51,6 +51,13 @@ from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 from typing_extensions import override
 
+from ._exceptions import (
+    ProviderAbortError,
+    ProviderBuildError,
+    ProviderUsageLimitError,
+    error_text,
+    shown_error_text,
+)
 from ._worker_pool import _WAIT_SLICE_SECONDS, _WorkerPool
 from .conditional import (
     _CONDITIONAL_KEYS,
@@ -63,15 +70,10 @@ from .conditional import (
     get_group_execution_units,
 )
 from .errors import (
-    ProviderAbortError,
-    ProviderBuildError,
-    ProviderUsageLimitError,
     dump_response,
-    error_text,
     get_friendly_error_message,
     is_rate_limit_error,
     is_recoverable_error,
-    shown_error_text,
     validate_provider_dependencies,
     validate_search_dependencies,
 )
