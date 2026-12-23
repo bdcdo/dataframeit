@@ -3,12 +3,13 @@
 import json
 import subprocess
 import warnings
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from dataframeit import antigravity as agy
 from dataframeit import dataframeit
@@ -342,6 +343,37 @@ def test_tentativa_depois_da_recusa_leva_o_pedido_de_correcao(cli, recusada, tre
         assert trecho in segundo
     # A correção é só texto do pedido: as travas das ferramentas são as mesmas.
     assert falso.chamadas[0]["command"] == falso.chamadas[1]["command"]
+
+
+class _Cor(Enum):
+    AZUL = "azul"
+
+
+class _Item(BaseModel):
+    valor: int
+
+
+class _ComChaveQueNaoETexto(BaseModel):
+    item: _Item
+
+    @field_validator("item", mode="before")
+    @classmethod
+    def _chave_em_enum(cls, valor):
+        return {_Cor(chave): numero for chave, numero in valor.items()}
+
+
+def test_valor_recusado_que_nao_cabe_em_json_vai_ao_pedido_como_texto(cli):
+    """O validador `before` pode trocar o valor por um dict que o json.dumps recusa."""
+    falso = cli(*[(_sucesso(structured={"item": {"azul": 1}}), "", 0)] * 2)
+    backend = agy.antigravity_backend(_config(max_retries=2), _ComChaveQueNaoETexto, "{texto}")
+
+    with (
+        pytest.warns(UserWarning, match="Tentativa 1/2 falhou"),
+        pytest.raises(ProviderRejectedOutputError, match=r"item\.valor: Field required"),
+    ):
+        backend("a")
+
+    assert "- item.valor: Field required Valor recusado: {<_Cor.AZUL" in _prompt(falso.chamadas[1])
 
 
 def test_tentativa_depois_de_erro_transitorio_repete_o_pedido(cli):

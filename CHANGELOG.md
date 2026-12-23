@@ -31,6 +31,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
+- O pedido de correção não cai mais com `TypeError` quando um validador `mode="before"` monta um valor que o JSON não escreve, como o dict com chave que não é texto; a linha volta a dizer o campo e a regra que falharam. (#193)
 - O agente de busca que atinge o limite de passos encerra a linha com `ProviderOutputError` e a orientação do que mudar, sem nova execução. Antes, o `GraphRecursionError` repetia o agente até `max_retries` vezes e pagava as buscas de novo. (#193)
 - No CPython 3.13 e 3.14, o Ctrl-C que o interpretador levanta no salto de volta do laço das linhas, no modo sequencial e no paralelo, passa pela gravação do checkpoint e, no paralelo, pelo fechamento do pool. O compilador dessas versões às vezes põe o salto fora do `try` que cobre o resto do laço, e o laço passa a ficar numa função sem `try`. (#455)
 - No `codex` sequencial (`parallel_requests=1`), o Ctrl-C chega ao chamador em até 0,1 s também com o SA_RESTART que o polars põe no SIGINT: as tentativas e os pedidos da abertura do backend (`account/read` e sonda do modelo) rodam num thread do backend, aberto uma vez por execução, e o thread principal os espera em fatias. O turno em curso recebe o `interrupt`, e o turno ainda não aberto não abre. No Python 3.13 e 3.14, o Ctrl-C na espera em fatias do `claude_code` dentro de um event loop ativo não deixa mais o thread da query vivo depois da chamada. (#450)

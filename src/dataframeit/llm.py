@@ -1010,7 +1010,13 @@ def _format_validation_error(error: ValidationError) -> str:
     lines = []
     for detail in error.errors()[:MAX_REJECTED_RULES]:
         location = ".".join(str(part) for part in detail.get("loc", ())) or "(resposta inteira)"
-        value = json.dumps(detail.get("input"), ensure_ascii=False, default=str)
+        rejected = detail.get("input")
+        try:
+            value = json.dumps(rejected, ensure_ascii=False, default=str)
+        except (TypeError, ValueError):
+            # Um validador `before` pode montar o que o JSON não escreve, como
+            # dict com chave que não é texto, que o `default` não cobre.
+            value = str(rejected)
         if len(value) > _MAX_INPUT_CHARS:
             value = value[:_MAX_INPUT_CHARS] + "..."
         lines.append(f"- {location}: {detail.get('msg', '')} Valor recusado: {value}")

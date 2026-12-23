@@ -510,7 +510,7 @@ def _unhashable_dump_message(response: BaseModel, error: Exception) -> str:
 
 
 # Teto de erros de validação listados por resposta recusada, na mensagem da
-# exceção e no pedido de correção do LangChain.
+# exceção e no pedido de correção.
 MAX_REJECTED_RULES = 20
 
 
