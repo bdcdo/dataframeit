@@ -785,6 +785,9 @@ def _open_client(codex_config: CodexConfig) -> Codex:
     do SDK, e a que falha volta a deixar stdout e stderr abertos e, no Ctrl+C
     com o cliente em outro nome, o app-server vivo; os testes de falha na
     abertura reprovam.
+
+    No mesmo ponto, a fila de notificações sem turno do roteador, ainda sem o
+    leitor do stdout, dá lugar a `_DiscardedNotifications`.
     """
     from openai_codex import Codex  # noqa: PLC0415 (extra codex opcional)
 
@@ -804,9 +807,27 @@ def _open_client(codex_config: CodexConfig) -> Codex:
         def __setattr__(self, name: str, value: Any) -> None:
             if name == "_client":
                 value.close = functools.partial(_close_sdk_client, value, value.close)
+                value._router._global_notifications = _DiscardedNotifications()  # noqa: SLF001 (ver _DiscardedNotifications)
             super().__setattr__(name, value)
 
     return _Codex(codex_config)
+
+
+class _DiscardedNotifications(queue.Queue[Any]):
+    """Fila de notificações sem turno que não guarda nada.
+
+    O roteador do SDK põe nela toda notificação que não traz `turnId`, como
+    `thread/started`, `thread/status/changed` e `thread/closed`, cerca de seis
+    por tentativa, e só `next_notification` a consome. O backend não usa
+    nenhuma delas, e a fila do SDK, sem limite, cresceria com o total de linhas
+    até o fechamento do cliente. O erro que o `fail_all` põe nela acordaria só
+    quem espera em `next_notification`. A fila é atributo privado do roteador,
+    fixado em versão exata no extra `codex`.
+    """
+
+    @override
+    def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+        pass
 
 
 def _close_sdk_client(sdk_client: CodexClient, close: Callable[[], None]) -> None:
@@ -1024,27 +1045,6 @@ def _unsubscribe_quietly(client: Codex, thread_id: str) -> None:
             {"threadId": thread_id},
             response_model=ThreadUnsubscribeResponse,
         )
-    _discard_global_notifications(client)
-
-
-def _discard_global_notifications(client: Codex) -> None:
-    """Descarta as notificações sem turno que o roteador do SDK guardou.
-
-    O roteador põe numa fila sem limite toda notificação que não traz `turnId`,
-    como `thread/started`, `thread/status/changed` e `thread/closed`, cerca de
-    seis por tentativa, e só `next_notification` a consome. O backend não usa
-    nenhuma delas, e a fila cresceria com o total de linhas até o fechamento do
-    cliente. Esvaziada ao fim de cada descarga de thread, ela guarda só as das
-    threads em voo. A fila é atributo privado do SDK, fixado em versão exata no
-    extra `codex`. O laço tira só o que já estava na fila, e não espera o leitor
-    do stdout, que continua pondo notificações enquanto o laço roda. As
-    descargas de linhas paralelas esvaziam a mesma fila, e a que a acha vazia
-    antes da conta para.
-    """
-    notifications = client._client._router._global_notifications  # noqa: SLF001 (ver a docstring)
-    with contextlib.suppress(queue.Empty):
-        for _ in range(notifications.qsize()):
-            notifications.get_nowait()
 
 
 class _AttemptDeadline:

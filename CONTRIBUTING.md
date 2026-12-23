@@ -363,7 +363,7 @@ Estado-alvo:
 
 - O que uma tentativa abre (conexão, processo e os filhos dele, thread, item em fila ou cache) é liberado ao fim dela, por qualquer caminho: sucesso, resposta recusada, erro, nova tentativa, prazo estourado e Ctrl-C.
 - O uso de recursos de uma execução depende de `parallel_requests`, e não do total de linhas.
-- Fila ou cache de um SDK que guarda algo por tentativa sem que o backend o leia é esvaziado pelo backend, como a fila de notificações sem turno do roteador do `openai-codex`, esvaziada a cada descarga de thread (`_discard_global_notifications`, `codex.py`).
+- Fila ou cache de um SDK que guarda algo por tentativa sem que o backend o leia não acumula, como a fila de notificações sem turno do roteador do `openai-codex`, trocada na abertura do cliente por uma que não guarda nada (`_DiscardedNotifications`, `codex.py`).
 - Backend novo, ou caminho novo de um backend, entra na guarda de `tests/auxiliares_de_recursos.py`: `confere_recursos_por_lote` roda 3 lotes iguais e, depois de cada um, mede as threads vivas, os descritores abertos, os processos descendentes ou que citam a pasta do teste, a memória alocada (`tracemalloc`, depois do `gc.collect()`) e as estruturas internas que o teste passar; o último lote não passa do primeiro além de uma folga constante.
 
 Definição de pronto:

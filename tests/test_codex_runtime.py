@@ -904,33 +904,6 @@ def test_app_server_libera_os_websockets_entre_lotes(tmp_path, monkeypatch):
     assert len(geracoes) == len(set(geracoes)) == 12
 
 
-@contextlib.contextmanager
-def _modelo_local(responder):
-    """Servidor WebSocket no papel do modelo, com loop próprio numa thread à parte.
-
-    O teste chama o backend de forma síncrona, e o servidor precisa de um loop
-    que siga rodando enquanto isso.
-    """
-    loop = asyncio.new_event_loop()
-    pronto = concurrent.futures.Future()
-
-    async def servir():
-        parar = asyncio.Event()
-        async with serve(responder, "127.0.0.1", 0) as servidor:
-            pronto.set_result((servidor, parar))
-            await parar.wait()
-
-    thread = threading.Thread(target=loop.run_until_complete, args=(servir(),), daemon=True)
-    thread.start()
-    servidor, parar = pronto.result(10)
-    try:
-        yield servidor
-    finally:
-        loop.call_soon_threadsafe(parar.set)
-        thread.join(10)
-        loop.close()
-
-
 def _eventos_pelo_texto(pedido):
     """Eventos da resposta do modelo, pelo caminho que o texto da linha pede.
 
@@ -954,8 +927,7 @@ def test_app_server_nao_acumula_recursos_entre_lotes(tmp_path, monkeypatch):
     Além das medidas de `confere_recursos_por_lote`, o roteador do SDK não
     guarda notificação, turno nem pedido das tentativas que terminaram, e o
     app-server não segura a conexão com o modelo de uma tentativa encerrada.
-    As notificações das threads que ainda descarregam ao fim do lote, até uma
-    por linha, entram na folga.
+    O backend roda fora do loop do servidor, que segue respondendo.
     """
 
     async def responder(conexao):
@@ -964,7 +936,7 @@ def test_app_server_nao_acumula_recursos_entre_lotes(tmp_path, monkeypatch):
                 for evento in _eventos_pelo_texto(pedido):
                     await conexao.send(json.dumps(evento))
 
-    with _modelo_local(responder) as servidor:
+    def executar_lotes(servidor):
         porta = servidor.sockets[0].getsockname()[1]
         config = _use_local_model_provider(
             monkeypatch, tmp_path, f"http://127.0.0.1:{porta}/v1", openai=True
@@ -981,10 +953,12 @@ def test_app_server_nao_acumula_recursos_entre_lotes(tmp_path, monkeypatch):
                 ]
                 # O aviso do turno que falha sai na thread de cada linha, e o filtro
                 # do lote, global, vale para todas.
-                with warnings.catch_warnings():
+                with (
+                    warnings.catch_warnings(),
+                    concurrent.futures.ThreadPoolExecutor(len(linhas)) as pool,
+                ):
                     warnings.filterwarnings("ignore", "Erro não-recuperável", UserWarning)
-                    with concurrent.futures.ThreadPoolExecutor(len(linhas)) as pool:
-                        futuros = {texto: pool.submit(backend.invoke, texto) for texto in linhas}
+                    futuros = {texto: pool.submit(backend.invoke, texto) for texto in linhas}
                 for texto, futuro in futuros.items():
                     if texto.startswith("ok"):
                         assert futuro.result()["data"] == {"resposta": "ok"}
@@ -1000,11 +974,14 @@ def test_app_server_nao_acumula_recursos_entre_lotes(tmp_path, monkeypatch):
                 }
 
             confere_recursos_por_lote(
-                lote,
-                marcador=os.fspath(tmp_path),
-                extras=extras,
-                folgas={"notificacoes_globais": 12},
+                lote, marcador=os.fspath(tmp_path), extras=extras, acomodacao=10
             )
+
+    async def executar():
+        async with serve(responder, "127.0.0.1", 0) as servidor:
+            await asyncio.to_thread(executar_lotes, servidor)
+
+    asyncio.run(executar())
 
 
 def _evento_sse(evento):

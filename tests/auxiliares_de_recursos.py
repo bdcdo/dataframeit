@@ -21,11 +21,8 @@ from pathlib import Path
 # Folga de cada medida entre o primeiro e o último lote. As threads e os
 # descritores admitem os de uma ou duas tentativas ainda no fechamento; a
 # memória, os caches que só enchem aos poucos, como o de regex e o do Pydantic.
-FOLGAS_PADRAO = {"threads": 2, "descritores": 4, "processos": 0, "memoria": 96 * 1024}
+_FOLGAS = {"threads": 2, "descritores": 4, "processos": 0, "memoria": 96 * 1024}
 _PASTAS_DE_DESCRITORES = ("/proc/self/fd", "/dev/fd")
-# Tempo que o último lote tem para devolver o que ainda está fechando em
-# segundo plano, como a descarga de uma thread do Codex.
-_PRAZO_DE_ACOMODACAO = 10.0
 
 
 def _descritores() -> int | None:
@@ -78,14 +75,14 @@ def _mede(marcador: str, extras: Callable[[], Mapping[str, int]] | None) -> dict
 
 
 def _excessos(
-    primeiro: Mapping[str, int | None], ultimo: Mapping[str, int | None], folgas: Mapping[str, int]
+    primeiro: Mapping[str, int | None], ultimo: Mapping[str, int | None]
 ) -> dict[str, tuple[int, int]]:
     return {
         nome: (inicial, final)
         for nome, final in ultimo.items()
         if final is not None
         and (inicial := primeiro[nome]) is not None
-        and final > inicial + folgas.get(nome, 0)
+        and final > inicial + _FOLGAS.get(nome, 0)
     }
 
 
@@ -94,34 +91,33 @@ def confere_recursos_por_lote(
     *,
     marcador: str,
     extras: Callable[[], Mapping[str, int]] | None = None,
-    folgas: Mapping[str, int] | None = None,
-    lotes: int = 3,
-) -> list[dict[str, int | None]]:
-    """Roda `lotes` lotes e reprova a medida que cresce do primeiro ao último.
+    acomodacao: float = 0.0,
+) -> None:
+    """Roda 3 lotes e reprova a medida que cresce do primeiro ao último.
 
     `rodar_lote(i)` processa o lote `i`, todos do mesmo tamanho e com os mesmos
     caminhos (sucesso, erro, nova tentativa, prazo). `marcador` é um trecho do
     comando dos processos que o lote abre, como a pasta do CLI falso. `extras`
     devolve medidas do backend, como o tamanho de uma fila interna, com folga
-    zero salvo se `folgas` disser outra. Medidas que o sistema não tem, como os
-    descritores no Windows, ficam de fora. Devolve as medidas de cada lote.
+    zero. `acomodacao` é o tempo, em segundos, que o último lote tem para
+    devolver o que ainda fecha em segundo plano, como a descarga de uma thread
+    do Codex. Medidas que o sistema não tem, como os descritores no Windows,
+    ficam de fora.
     """
-    folgas = {**FOLGAS_PADRAO, **(folgas or {})}
     ja_rastreava = tracemalloc.is_tracing()
     if not ja_rastreava:
         tracemalloc.start()
     try:
         medidas = []
-        for lote in range(lotes):
+        for lote in range(3):
             rodar_lote(lote)
             medidas.append(_mede(marcador, extras))
-        fim = time.monotonic() + _PRAZO_DE_ACOMODACAO
-        while _excessos(medidas[0], medidas[-1], folgas) and time.monotonic() < fim:
+        fim = time.monotonic() + acomodacao
+        while _excessos(medidas[0], medidas[-1]) and time.monotonic() < fim:
             time.sleep(0.1)
             medidas[-1] = _mede(marcador, extras)
     finally:
         if not ja_rastreava:
             tracemalloc.stop()
-    excessos = _excessos(medidas[0], medidas[-1], folgas)
+    excessos = _excessos(medidas[0], medidas[-1])
     assert not excessos, f"recursos que crescem com as linhas: {excessos}; medidas: {medidas}"
-    return medidas

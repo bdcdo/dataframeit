@@ -61,14 +61,16 @@ repos:
         pass_filenames: false
 
       # Fora ficam os testes que somam cerca de 70% do tempo da suíte: os que
-      # sobem outros processos Python (test_assinatura_estavel.py e o teste do
-      # PYTHONHASHSEED de test_conditional.py) e os do backend Codex
+      # sobem outros processos Python (test_assinatura_estavel.py,
+      # test_recursos_por_tentativa.py e o teste do PYTHONHASHSEED de
+      # test_conditional.py) e os do backend Codex
       # (test_codex.py e test_codex_runtime.py). O CI roda todos.
       - id: pytest-rapido
         name: pytest (rápido)
         entry: >-
           uv run --extra dev pytest -q -x -p no:cacheprovider
           --ignore=tests/test_assinatura_estavel.py
+          --ignore=tests/test_recursos_por_tentativa.py
           --ignore=tests/test_codex.py
           --ignore=tests/test_codex_runtime.py
           --deselect=tests/test_conditional.py::test_ordem_de_execucao_nao_depende_do_hash_seed

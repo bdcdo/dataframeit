@@ -6,6 +6,7 @@ pode passar do primeiro (`confere_recursos_por_lote`). O Codex tem a mesma
 guarda em `test_codex_runtime.py`, com o runtime empacotado.
 """
 
+import concurrent.futures
 import contextlib
 import functools
 import os
@@ -15,12 +16,12 @@ import warnings
 from pathlib import Path
 
 import pytest
+from auxiliares_de_busca import config_de_teste
 from auxiliares_de_recursos import confere_recursos_por_lote
 from pydantic import BaseModel
 
 from dataframeit import antigravity as agy
 from dataframeit.errors import ProviderError
-from dataframeit.llm import LLMConfig
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="os CLIs falsos são scripts com shebang"
@@ -33,19 +34,6 @@ class _Resposta(BaseModel):
     resposta: str
 
 
-def _config(provider: str, **model_kwargs) -> LLMConfig:
-    return LLMConfig(
-        model=None,
-        provider=provider,
-        api_key=None,
-        max_retries=2,
-        base_delay=0,
-        max_delay=0,
-        rate_limit_delay=0,
-        model_kwargs=model_kwargs,
-    )
-
-
 def _instala_cli(pasta: Path, nome: str, corpo: str) -> Path:
     """Grava o script do CLI falso, que roda no interpretador da suíte."""
     caminho = pasta / nome
@@ -54,18 +42,27 @@ def _instala_cli(pasta: Path, nome: str, corpo: str) -> Path:
     return caminho
 
 
-def _processa(invocar, linhas: list[str]) -> None:
-    """Processa as linhas; as que falham, depois do aviso de cada nova tentativa, fazem parte do lote."""
-    for texto in linhas:
-        try:
-            with warnings.catch_warnings():
-                warnings.filterwarnings("ignore", "Tentativa 1/2 falhou", UserWarning)
-                resultado = invocar(texto)
-        except ProviderError:
-            assert not texto.startswith("ok"), texto
-        else:
-            assert texto.startswith("ok"), texto
-            assert resultado["data"] == {"resposta": "ok"}
+def _confere(invocar, pasta: Path, caminhos: tuple[str, ...]) -> None:
+    """Roda a guarda com lotes de uma linha por caminho, em paralelo.
+
+    Só a linha `ok` sai com resposta; as demais falham depois do aviso de cada
+    nova tentativa.
+    """
+
+    def lote(numero):
+        with (
+            warnings.catch_warnings(),
+            concurrent.futures.ThreadPoolExecutor(len(caminhos)) as pool,
+        ):
+            warnings.filterwarnings("ignore", "Tentativa 1/2 falhou", UserWarning)
+            futuros = {c: pool.submit(invocar, f"{c}-{numero}") for c in caminhos}
+        for caminho, futuro in futuros.items():
+            if caminho == "ok":
+                assert futuro.result()["data"] == {"resposta": "ok"}
+            else:
+                assert isinstance(futuro.exception(), ProviderError), caminho
+
+    confere_recursos_por_lote(lote, marcador=os.fspath(pasta))
 
 
 # --- Antigravity ---------------------------------------------------------------
@@ -109,11 +106,8 @@ def agy_falso(tmp_path, monkeypatch):
 
 
 def _lotes_do_agy(pasta: Path, caminhos: tuple[str, ...]):
-    invocar = agy.antigravity_backend(_config("antigravity", timeout=1), _Resposta, "{texto}")
-    confere_recursos_por_lote(
-        lambda lote: _processa(invocar, [f"{caminho}-{lote}" for caminho in caminhos]),
-        marcador=os.fspath(pasta),
-    )
+    config = config_de_teste(provider="antigravity", max_retries=2, model_kwargs={"timeout": 1})
+    _confere(agy.antigravity_backend(config, _Resposta, "{texto}"), pasta, caminhos)
 
 
 def test_antigravity_nao_acumula_recursos_entre_lotes(agy_falso):
@@ -174,12 +168,8 @@ def test_claude_code_nao_acumula_recursos_entre_lotes(tmp_path, monkeypatch):
         sdk, "ClaudeAgentOptions", functools.partial(sdk.ClaudeAgentOptions, cli_path=cli)
     )
     monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "1")
-    config = _config("claude_code")
-
-    def invocar(texto):
-        return call_claude_code(texto, _Resposta, "{texto}", config)
-
-    confere_recursos_por_lote(
-        lambda lote: _processa(invocar, [f"{caminho}-{lote}" for caminho in _CAMINHOS]),
-        marcador=os.fspath(tmp_path),
+    config = config_de_teste(provider="claude_code", max_retries=2)
+    invocar = functools.partial(
+        call_claude_code, pydantic_model=_Resposta, user_prompt="{texto}", config=config
     )
+    _confere(invocar, tmp_path, _CAMINHOS)
