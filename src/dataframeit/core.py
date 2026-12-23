@@ -1480,11 +1480,6 @@ def _validate_search_groups(  # noqa: C901 (uma checagem por regra de search_gro
     return validated_groups
 
 
-def _has_field_config(pydantic_model: type[BaseModel]) -> bool:
-    """Verifica se algum campo, inclusive aninhado, tem configuração per-field."""
-    return bool(_collect_configured_fields(pydantic_model))
-
-
 # O que a execução grava na coluna de status; a célula vazia marca a linha pendente.
 _STATUS_VALUES = ("processed", "error")
 
