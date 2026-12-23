@@ -31,6 +31,7 @@ from pydantic.errors import PydanticInvalidForJsonSchema
 from typing_extensions import override
 
 from dataframeit import codex as codex_module
+from dataframeit._worker_pool import _WorkerPool
 from dataframeit.codex import (
     _CATALOG_TOOL_FIELDS,
     _READER_THREAD_JOIN,
@@ -46,7 +47,7 @@ from dataframeit.codex import (
     _validate_config,
     open_codex_backend,
 )
-from dataframeit.core import _WorkerPool, dataframeit
+from dataframeit.core import dataframeit
 from dataframeit.errors import (
     CODEX_FILE_AUTH_LOGIN_COMMAND,
     ProviderAbortError,

@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from dataframeit import _worker_pool, core
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from types import CodeType, FrameType
@@ -31,6 +33,12 @@ if TYPE_CHECKING:
 requer_pthread_kill = pytest.mark.skipif(
     not hasattr(signal, "pthread_kill"), reason="Ctrl-C simulado com signal.pthread_kill"
 )
+
+
+def define_a_fatia_de_espera(monkeypatch: pytest.MonkeyPatch, segundos: float) -> None:
+    """Troca a fatia nos dois módulos que a leem: o laço paralelo (`core`) e o pool."""
+    for modulo in (core, _worker_pool):
+        monkeypatch.setattr(modulo, "_WAIT_SLICE_SECONDS", segundos)
 
 
 def ctrl_c() -> None:

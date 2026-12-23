@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
 
-from .core import _wait_in_slices
+from ._worker_pool import _wait_in_slices
 from .errors import (
     _OVERLOADED_STATUSES,
     ProviderError,

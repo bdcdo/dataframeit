@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic.errors import PydanticUserError
 from typing_extensions import override
 
-from .core import _wait_for, _WorkerPool
+from ._worker_pool import _wait_for, _WorkerPool
 from .errors import (
     CODEX_FILE_AUTH_LOGIN_COMMAND,
     ProviderAbortError,
