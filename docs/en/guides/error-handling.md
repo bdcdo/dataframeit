@@ -83,7 +83,9 @@ To give the retries back to the SDK, pass the integration's parameter in `model_
 
 With LangChain providers, the next attempt sends the model the rejected response and the list of errors, each with the field path and the rejected value, asking it to answer again fixing those points. Repeating the same prompt tends to repeat the same error. When the response is not JSON, the request carries the parser's error text.
 
-With `claude_code`, the next attempt repeats the request, without the list of errors. With `codex`, a response that fails validation raises `ProviderOutputError`, and the row fails without a new attempt. In both, a validation failure writes to `_error_details` the path and the rule of each error, without the rejected value; path and rule still carry response text when Pydantic puts it there, such as a custom validator's message and, with `claude_code`, a dict key. A `claude_code` parsing failure only records that the response holds no valid JSON.
+With `claude_code`, `codex` and `antigravity`, the next attempt sends the row's prompt followed by the rejected response, cut at 4,000 characters, and the same correction request. An empty response also counts as rejected. The attempt after a transient error repeats the last request. A rejected row spends the quota of up to `max_retries` calls.
+
+In all three, a validation failure writes to `_error_details` the path and the rule of each error, without the rejected value; path and rule still carry response text when Pydantic puts it there, such as a custom validator's message and, with `claude_code` and `antigravity`, a dict key. A `claude_code` parsing failure only records that the response holds no valid JSON.
 
 With OpenAI, the SDK validates the response inside the call and raises before returning the message; the rejected response and its tokens are read from the HTTP response attached to the error. When no raw response is available, the correction request goes with the prompt, carrying the rejected values. When a later attempt succeeds, tokens from the rejected ones are added to `_input_tokens` and `_output_tokens`, because they are billed too; if every attempt fails, the row gets status `error`, no token count, and `_error_details` names the field and the rule of each error. The tokens the rejected attempts reported still go into the `track_tokens` summary.
 
@@ -95,6 +97,7 @@ With OpenAI, the SDK validates the response inside the call and raises before re
 - **Prompt larger than the context window** (`ContextOverflowError`)
 - **Local configuration incompatible with the provider**
 - **Budget or turn limit of `claude_code` exhausted** (`max_budget_usd`, `max_turns`)
+- **Search agent step limit**: the model kept searching after `max_search_calls` or kept answering outside the Pydantic model. The row fails with `ProviderOutputError`, without repeating the searches; increase `max_search_calls`, ask in the prompt for the agent to answer with what it found, or switch models
 
 ### Quota exhausted (stops the run)
 

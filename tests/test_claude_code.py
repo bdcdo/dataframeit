@@ -131,6 +131,7 @@ def sdk_falso(monkeypatch):
 
     estado: dict[str, Any] = {
         "opcoes": [],
+        "prompts": [],
         "mensagens_do_sdk": [
             _AssistantMessageFalso(
                 [_TextBlockFalso('{"sentimento": "positivo", "confianca": 0.9}')]
@@ -141,6 +142,7 @@ def sdk_falso(monkeypatch):
 
     async def query_falsa(prompt, options):
         estado["opcoes"].append(options)
+        estado["prompts"].append(prompt)
         # 'por_chamada' dá uma lista de mensagens a cada tentativa, em ordem.
         por_chamada = estado.get("por_chamada")
         mensagens = por_chamada.pop(0) if por_chamada else estado["mensagens_do_sdk"]
@@ -734,14 +736,71 @@ def test_sem_modelo_o_runtime_escolhe(sdk_falso):
     assert "model" not in sdk_falso["opcoes"][0].kwargs
 
 
-def test_resposta_so_com_espacos_e_erro(sdk_falso):
-    sdk_falso["mensagens_do_sdk"] = [
-        _AssistantMessageFalso([_TextBlockFalso("  \n ")]),
-        _ResultMessageFalso(usage=None),
+def _resposta(texto):
+    return [
+        _AssistantMessageFalso([_TextBlockFalso(texto)]),
+        _ResultMessageFalso(usage={"input_tokens": 3, "output_tokens": 2}, total_cost_usd=0.1),
     ]
 
-    with pytest.raises(ValueError, match="Claude Code SDK retornou resposta vazia"):
+
+def test_resposta_so_com_espacos_e_recusada(sdk_falso):
+    sdk_falso["mensagens_do_sdk"] = _resposta("  \n ")
+
+    with pytest.raises(
+        ProviderRejectedOutputError, match=r"^Claude Code SDK retornou resposta vazia$"
+    ):
         _chamar()
+
+
+@pytest.mark.parametrize(
+    ("recusada", "trechos"),
+    [
+        (
+            '{"sentimento": "positivo", "confianca": "alta"}',
+            [
+                '{"sentimento": "positivo", "confianca": "alta"}',
+                "- confianca: Input should be a valid number",
+                'Valor recusado: "alta"',
+            ],
+        ),
+        ("não é json", ["não é json", "Falha ao decodificar JSON"]),
+        ("  ", ["A resposta não veio no formato estruturado pedido."]),
+    ],
+    ids=["validacao", "parsing", "vazia"],
+)
+def test_tentativa_depois_da_recusa_leva_o_pedido_de_correcao(sdk_falso, recusada, trechos):
+    sdk_falso["por_chamada"] = [_resposta(recusada), _resposta_valida(0.2)]
+
+    with pytest.warns(UserWarning, match=r"Tentativa 1/2 falhou \(ProviderRejectedOutputError\)"):
+        resultado = _chamar(replace(_config_claude_code(), max_retries=2))
+
+    primeiro, segundo = sdk_falso["prompts"]
+    assert primeiro == "Analise: texto da linha"
+    assert segundo.startswith(primeiro + "\n\n")
+    for trecho in [*trechos, "Responda de novo ao pedido original"]:
+        assert trecho in segundo
+    # A correção é só texto do pedido: as travas das ferramentas são as mesmas.
+    assert sdk_falso["opcoes"][0].kwargs == sdk_falso["opcoes"][1].kwargs
+    assert resultado["usage"]["input_tokens"] == 13
+    assert resultado["usage"]["cost_usd"] == pytest.approx(0.3)
+
+
+def test_tentativa_depois_de_erro_transitorio_repete_o_pedido(sdk_falso):
+    sdk_falso["por_chamada"] = [
+        _erro_da_api(503, "Service unavailable"),
+        _resposta("não é json"),
+        _erro_da_api(429, "Rate limited"),
+        _resposta_valida(0.2),
+    ]
+
+    with pytest.warns(UserWarning, match=r"Tentativa [123]/4 falhou"):
+        _chamar(replace(_config_claude_code(), max_retries=4))
+
+    primeiro, segundo, terceiro, quarto = sdk_falso["prompts"]
+    assert segundo == primeiro
+    assert terceiro != primeiro
+    # O 429 depois da recusa repete o pedido com a correção.
+    assert quarto == terceiro
 
 
 # Números como '401' ou '403' aparecem em texto jurídico ("art. 401 da CLT",

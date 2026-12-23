@@ -9,6 +9,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
+- No `codex`, a resposta vazia ou recusada pelo modelo Pydantic levanta `ProviderRejectedOutputError`, e não mais `ProviderOutputError`, e é tentada de novo até `max_retries` vezes. (#193)
+- No `codex`, no `claude_code` e no `antigravity`, a tentativa depois de uma resposta vazia ou recusada leva ao modelo a resposta anterior e os erros, com o pedido de correção que os providers do LangChain já usavam. No `claude_code`, a resposta vazia levanta `ProviderRejectedOutputError`, que continua `ValueError`. (#193)
 - Os auxiliares compartilhados dos testes de busca, execução e erros ficam em `tests/auxiliares_de_*.py`, a fixture `autouse` do `conftest.py` substitui cerca de 190 `patch` repetidos de `validate_*_dependencies`, os testes de `validate_search_dependencies` ficam juntos em `test_search_providers.py` com as mesmas asserções para Tavily e Exa, e o `CONTRIBUTING.md` documenta a definição de pronto e a guarda AST da suíte. (#459)
 - Os testes da execução (laço paralelo, interrupção, checkpoint e retomada, conversões de DataFrame) perdem 13 testes cobertos por outro com asserções iguais ou mais fortes, e outros 40 viram casos de `parametrize`, a maioria fundidos com os testes de corpo igual. (#458)
 - Os testes dos providers, dos erros e das condições perdem 6 testes cobertos por outro de asserções iguais ou mais fortes, e os de corpo igual viram um `parametrize`. (#457)
@@ -29,6 +31,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
+- O agente de busca que atinge o limite de passos encerra a linha com `ProviderOutputError` e a orientação do que mudar, sem nova execução. Antes, o `GraphRecursionError` repetia o agente até `max_retries` vezes e pagava as buscas de novo. (#193)
 - No CPython 3.13 e 3.14, o Ctrl-C que o interpretador levanta no salto de volta do laço das linhas, no modo sequencial e no paralelo, passa pela gravação do checkpoint e, no paralelo, pelo fechamento do pool. O compilador dessas versões às vezes põe o salto fora do `try` que cobre o resto do laço, e o laço passa a ficar numa função sem `try`. (#455)
 - No `codex` sequencial (`parallel_requests=1`), o Ctrl-C chega ao chamador em até 0,1 s também com o SA_RESTART que o polars põe no SIGINT: as tentativas e os pedidos da abertura do backend (`account/read` e sonda do modelo) rodam num thread do backend, aberto uma vez por execução, e o thread principal os espera em fatias. O turno em curso recebe o `interrupt`, e o turno ainda não aberto não abre. No Python 3.13 e 3.14, o Ctrl-C na espera em fatias do `claude_code` dentro de um event loop ativo não deixa mais o thread da query vivo depois da chamada. (#450)
 - A lista dos campos que o `@model_serializer` tira do dump sai como `frozenset`, como a assinatura declara; antes saía um `set`. (#454)

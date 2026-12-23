@@ -1,9 +1,11 @@
 """Ferramentas de busca (Exa, Tavily), teto de buscas por execução e contagem."""
 
 import asyncio
+import dataclasses
 import itertools
 import warnings
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -21,7 +23,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import override
 
 from dataframeit import ProviderUsageLimitError, dataframeit
-from dataframeit.agent import _blocked_tool_call_ids, _extract_trace, _recursion_limit, call_agent
+from dataframeit.agent import (
+    SearchAgent,
+    _blocked_tool_call_ids,
+    _extract_trace,
+    _recursion_limit,
+    call_agent,
+)
+from dataframeit.errors import ProviderOutputError
 from dataframeit.llm import SearchConfig
 from dataframeit.search import SearchToolError, get_provider
 
@@ -559,6 +568,117 @@ def test_recursion_limit_interrompe_modelo_que_insiste_em_buscar():
             {"messages": [("user", "q")]}, config={"recursion_limit": _recursion_limit(2)}
         )
     assert len(chamadas) < 20
+
+
+def _dataframeit_com_modelo_que_so_busca(monkeypatch, modelo, **opcoes):
+    """Agente do LangChain de verdade, com um modelo que nunca responde; devolve saída e buscas."""
+    buscas = []
+
+    def busca_web(query: str) -> str:
+        """Busca."""
+        buscas.append(query)
+        return "x"
+
+    provider = MagicMock()
+    provider.name = "tavily"
+    provider.create_tool = lambda **kwargs: StructuredTool.from_function(
+        busca_web, name="busca_web"
+    )
+    provider.calculate_credits.side_effect = lambda search_count, **kwargs: search_count
+    monkeypatch.setattr(
+        "dataframeit.llm._create_langchain_llm",
+        lambda *a, **k: ModeloQueSempreBusca(messages=_SempreBusca("busca_web")),
+    )
+    with patch("dataframeit.agent.get_provider", return_value=provider):
+        resultado = dataframeit(
+            pd.DataFrame({"texto": ["a"]}),
+            questions=modelo,
+            prompt="{texto}",
+            use_search=True,
+            max_retries=3,
+            base_delay=0.0,
+            max_delay=0.0,
+            max_search_calls=2,
+            **opcoes,
+        )
+    return resultado, buscas
+
+
+class DoisCampos(BaseModel):
+    campo: str
+    outro: str
+
+
+@pytest.mark.parametrize(
+    ("modelo", "opcoes"),
+    [
+        (Resposta, {}),
+        (Resposta, {"search_per_field": True}),
+        (
+            DoisCampos,
+            {"search_per_field": True, "search_groups": {"g": {"fields": ["campo", "outro"]}}},
+        ),
+    ],
+    ids=["linha", "campo", "grupo"],
+)
+def test_limite_de_passos_encerra_a_linha_sem_repetir_as_buscas(monkeypatch, modelo, opcoes):
+    with (
+        pytest.warns(UserWarning, match="RESPOSTA FORA DO CONTRATO DE SAÍDA"),
+        pytest.warns(UserWarning, match=r"não-recuperável detectado \(ProviderOutputError\)"),
+    ):
+        resultado, buscas = _dataframeit_com_modelo_que_so_busca(monkeypatch, modelo, **opcoes)
+
+    # Uma execução só do agente, com as 2 buscas do teto.
+    assert len(buscas) == 2
+    assert resultado["_dataframeit_status"].tolist() == ["error"]
+    [detalhes] = resultado["_error_details"]
+    assert "limite de 26 passos" in detalhes
+    assert "max_search_calls" in detalhes
+
+
+@pytest.mark.parametrize("chamada_final", [False, True])
+def test_limite_de_passos_leva_o_uso_no_registro_da_falha(
+    monkeypatch, registro_da_falha, chamada_final
+):
+    execucoes = []
+    esgotado = GraphRecursionError("Recursion limit of 50 reached")
+
+    class AgenteQueNaoTermina:
+        def invoke(self, _payload, config):
+            execucoes.append(1)
+            [captura] = config["callbacks"]
+            captura.usage["input_tokens"] = 7
+            captura.search_count = 2
+            raise esgotado
+
+    provider = MagicMock()
+    provider.calculate_credits.side_effect = lambda search_count, **kwargs: search_count
+    agente = SearchAgent(
+        agent=cast("Any", AgenteQueNaoTermina()),
+        provider=provider,
+        tool_name="busca_web",
+        final_answer=MagicMock() if chamada_final else None,
+    )
+
+    with (
+        pytest.warns(UserWarning, match="não-recuperável"),
+        pytest.raises(ProviderOutputError, match="limite de 50 passos") as erro,
+    ):
+        call_agent(
+            "t",
+            Resposta,
+            "{texto}",
+            dataclasses.replace(config_de_busca(), max_retries=3),
+            search_agent=cast("Any", lambda: agente),
+        )
+
+    assert len(execucoes) == 1
+    assert erro.value.__cause__ is esgotado
+    registro = registro_da_falha(erro.value)
+    assert registro.attempts == 1
+    assert registro.usage["input_tokens"] == 7
+    assert registro.usage["search_count"] == 2
+    assert registro.usage["search_credits"] == 2
 
 
 def test_chamada_da_busca_sem_consulta_conta_mas_nao_entra_no_trace(monkeypatch):

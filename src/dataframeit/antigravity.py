@@ -22,7 +22,6 @@ from .errors import (
     ProviderConfigurationError,
     ProviderError,
     ProviderOverloadedError,
-    ProviderRejectedOutputError,
     ProviderTransientError,
     ProviderUsageLimitError,
     _http_error_status_or_none,
@@ -35,7 +34,9 @@ from .llm import (
     LLMConfig,
     Usage,
     _add_usage,
+    _corrected_prompt,
     _parse_usage_metadata,
+    _reject_response,
     _set_failed_usage,
     build_prompt,
 )
@@ -256,11 +257,15 @@ def antigravity_backend(
     command = _command(cli, config, schema, effort)
 
     def invoke(text: str) -> dict[str, Any]:
-        stdin = _stdin_message(build_prompt(user_prompt, text))
+        prompt = build_prompt(user_prompt, text)
         usage_total: Usage = {}
+        # O pedido de correção que a resposta recusada deixa para a tentativa seguinte.
+        correction: dict[str, str | None] = {"ai": None, "human": None}
 
         def _call() -> dict[str, Any]:
-            return _attempt(command, stdin, timeout, pydantic_model, usage_total)
+            stdin = _stdin_message(_corrected_prompt(prompt, correction))
+            completed = _run(command, stdin, timeout)
+            return _validated_result(completed, pydantic_model, usage_total, correction)
 
         def _on_failure(error: Exception, attempts: int) -> None:
             _set_failed_usage(error, usage_total, attempts=attempts)
@@ -296,15 +301,13 @@ def _run(command: list[str], stdin: str, timeout: float | None) -> subprocess.Co
             raise ProviderTransientError(msg) from err
 
 
-def _attempt(
-    command: list[str],
-    stdin: str,
-    timeout: float | None,
+def _validated_result(
+    completed: subprocess.CompletedProcess[str],
     pydantic_model: type[BaseModel],
     usage_total: Usage,
+    correction: dict[str, str | None],
 ) -> dict[str, Any]:
-    """Uma tentativa: roda o CLI, soma o uso e valida a resposta estruturada."""
-    completed = _run(command, stdin, timeout)
+    """Soma o uso de uma tentativa e valida a resposta estruturada dela."""
     result = _result_event(completed.stdout)
     if result is not None:
         attempt_usage = _usage(result)
@@ -318,10 +321,11 @@ def _attempt(
         msg = "Antigravity CLI terminou sem resposta estruturada"
         if "auto-denied" in completed.stderr:
             msg += " (o agente pediu uma ferramenta que o modo plan nega)"
-        raise ProviderRejectedOutputError(msg)
+        _reject_response(pydantic_model, msg, correction)
     try:
         validated = pydantic_model.model_validate(structured)
     except ValidationError as err:
         msg = f"Falha na validação da resposta: {validation_error_summary(err)}"
-        raise ProviderRejectedOutputError(msg) from err
+        response = json.dumps(structured, ensure_ascii=False)
+        _reject_response(pydantic_model, msg, correction, response, err)
     return {"data": dump_response(validated), "usage": dict(usage_total) or None}

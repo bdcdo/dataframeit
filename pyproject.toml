@@ -285,8 +285,9 @@ DEP002 = [
 # declarar o pacote à parte no extra `codex` duplicaria esse pin. O numpy chega
 # pelo pandas, que o exige em toda versão e fixa o piso compatível com ela. O
 # SDK da Anthropic chega pelo langchain-anthropic e pelo langchain-aws[anthropic],
-# e o Claude pelo Converse só o importa quando ele está instalado.
-DEP003 = ["codex_cli_bin", "numpy", "anthropic"]
+# e o Claude pelo Converse só o importa quando ele está instalado. O langgraph
+# chega pelo langchain, que monta o agente de busca com ele.
+DEP003 = ["codex_cli_bin", "numpy", "anthropic", "langgraph"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

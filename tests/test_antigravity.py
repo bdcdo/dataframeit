@@ -310,6 +310,73 @@ def test_resposta_fora_do_schema_e_recusa_e_e_repetida(cli):
     assert resultado["usage"]["input_tokens"] == 2000
 
 
+def _prompt(chamada: dict[str, Any]) -> str:
+    return json.loads(chamada["input"])["message"]["content"]
+
+
+@pytest.mark.parametrize(
+    ("recusada", "trechos"),
+    [
+        (
+            {"sentimento": "ótimo", "confianca": "alta"},
+            [
+                '{"sentimento": "ótimo", "confianca": "alta"}',
+                "- confianca: Input should be a valid number",
+                'Valor recusado: "alta"',
+            ],
+        ),
+        (None, ["A resposta não veio no formato estruturado pedido."]),
+    ],
+    ids=["validacao", "sem-resposta"],
+)
+def test_tentativa_depois_da_recusa_leva_o_pedido_de_correcao(cli, recusada, trechos):
+    falso = cli((_sucesso(structured=recusada), "", 0), (_sucesso(), "", 0))
+
+    with pytest.warns(UserWarning, match="Tentativa 1/2 falhou"):
+        _invocar(_config(max_retries=2))
+
+    primeiro, segundo = (_prompt(chamada) for chamada in falso.chamadas)
+    assert primeiro == "Classifique: Ótimo produto"
+    assert segundo.startswith(primeiro + "\n\n")
+    for trecho in [*trechos, "Responda de novo ao pedido original"]:
+        assert trecho in segundo
+    # A correção é só texto do pedido: as travas das ferramentas são as mesmas.
+    assert falso.chamadas[0]["command"] == falso.chamadas[1]["command"]
+
+
+def test_tentativa_depois_de_erro_transitorio_repete_o_pedido(cli):
+    falso = cli(
+        ("", _agy_error(error_code=503, short_error="indisponível"), 1),
+        (_sucesso(structured=None), "", 0),
+        ("", _agy_error(error_code=429, short_error="devagar"), 1),
+        (_sucesso(), "", 0),
+    )
+
+    with pytest.warns(UserWarning, match=r"Tentativa [123]/4 falhou"):
+        _invocar(_config(max_retries=4))
+
+    primeiro, segundo, terceiro, quarto = (_prompt(chamada) for chamada in falso.chamadas)
+    assert segundo == primeiro
+    assert terceiro != primeiro
+    # O 429 depois da recusa repete o pedido com a correção.
+    assert quarto == terceiro
+
+
+def test_correcao_de_uma_linha_nao_passa_para_a_seguinte(cli):
+    falso = cli(
+        (_sucesso(structured=None), "", 0),
+        (_sucesso(), "", 0),
+        (_sucesso(), "", 0),
+    )
+    backend = agy.antigravity_backend(_config(max_retries=2), Sentimento, "Classifique: {texto}")
+
+    with pytest.warns(UserWarning, match="Tentativa 1/2 falhou"):
+        backend("a")
+    backend("b")
+
+    assert _prompt(falso.chamadas[2]) == "Classifique: b"
+
+
 def test_falha_de_validacao_diz_o_campo(cli):
     cli((_sucesso(structured={"sentimento": "x"}), "", 0))
 

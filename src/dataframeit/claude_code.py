@@ -18,7 +18,6 @@ from .errors import (
     _OVERLOADED_STATUSES,
     ProviderError,
     ProviderOverloadedError,
-    ProviderRejectedOutputError,
     ProviderTransientError,
     _http_error_status_or_none,
     _is_recoverable_http_status,
@@ -30,7 +29,9 @@ from .llm import (
     LLMConfig,
     Usage,
     _add_usage,
+    _corrected_prompt,
     _parse_usage_metadata,
+    _reject_response,
     _set_failed_usage,
     build_prompt,
 )
@@ -279,10 +280,14 @@ def call_claude_code(
     # estourou o orçamento também foi cobrada.
     spent = 0.0
     usage_total: Usage = {}
+    # O pedido de correção que a resposta recusada deixa para a tentativa seguinte.
+    correction: dict[str, str | None] = {"ai": None, "human": None}
 
     def _call() -> dict[str, Any]:
         nonlocal spent
-        response_text, result = _run_coroutine(_async_query, prompt, options)
+        response_text, result = _run_coroutine(
+            _async_query, _corrected_prompt(prompt, correction), options
+        )
         spent += getattr(result, "total_cost_usd", None) or 0
         attempt_usage = _usage_from_sdk(getattr(result, "usage", None))
         if attempt_usage is not None:
@@ -291,7 +296,7 @@ def call_claude_code(
 
         if not response_text.strip():
             msg = "Claude Code SDK retornou resposta vazia"
-            raise ValueError(msg)
+            _reject_response(pydantic_model, msg, correction)
 
         # A recusa sai como ProviderRejectedOutputError, transitória pela classe.
         # A mensagem não leva o valor recusado, mas na falha de validação o
@@ -301,12 +306,12 @@ def call_claude_code(
             parsed = parse_json(response_text)
         except ValueError as err:
             msg = "Falha no parsing da resposta: o texto não contém um JSON válido"
-            raise ProviderRejectedOutputError(msg) from err
+            _reject_response(pydantic_model, msg, correction, response_text, err)
         try:
             validated = pydantic_model.model_validate(parsed)
         except ValidationError as err:
             msg = f"Falha na validação da resposta: {validation_error_summary(err)}"
-            raise ProviderRejectedOutputError(msg) from err
+            _reject_response(pydantic_model, msg, correction, response_text, err)
 
         usage = {**usage_total, "cost_usd": spent} if spent else dict(usage_total) or None
         return {"data": dump_response(validated), "usage": usage}
