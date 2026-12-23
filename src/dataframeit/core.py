@@ -37,9 +37,6 @@ from typing import (
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_bool, is_scalar
-
-# O mesmo `pandas.util.hash_pandas_object`, que o `pandas.util` entrega por um
-# `__getattr__` que o checker de tipos lê como `object`.
 from pydantic import BaseModel, ValidationError
 from tqdm import tqdm
 from typing_extensions import override

@@ -10,7 +10,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 ### Alterado
 
 - Os imports entre os módulos de `src/dataframeit` apontam numa direção só, sem ciclo: o pool de threads fica em `_worker_pool.py`, as exceções e o texto de erro, em `_exceptions.py`, e a assinatura do checkpoint, em `_checkpoint_signature.py`. O `tests/test_camadas.py` declara a camada de cada módulo e reprova o import para camada de cima, o ciclo e o módulo sem camada, e o `_has_field_config`, que só os testes chamavam, sai. (#NNN)
-- O guia de checkpoint traz o limite do custo da assinatura com condições que são objetos chamáveis que se referenciam. (#NNN)
+- O guia de checkpoint traz o limite do custo da assinatura quando a condição é um objeto chamável ligado a vários outros. (#NNN)
 - Os auxiliares compartilhados dos testes de busca, execução e erros ficam em `tests/auxiliares_de_*.py`, a fixture `autouse` do `conftest.py` substitui cerca de 190 `patch` repetidos de `validate_*_dependencies`, os testes de `validate_search_dependencies` ficam juntos em `test_search_providers.py` com as mesmas asserções para Tavily e Exa, e o `CONTRIBUTING.md` documenta a definição de pronto e a guarda AST da suíte. (#459)
 - Os testes da execução (laço paralelo, interrupção, checkpoint e retomada, conversões de DataFrame) perdem 13 testes cobertos por outro com asserções iguais ou mais fortes, e outros 40 viram casos de `parametrize`, a maioria fundidos com os testes de corpo igual. (#458)
 - Os testes dos providers, dos erros e das condições perdem 6 testes cobertos por outro de asserções iguais ou mais fortes, e os de corpo igual viram um `parametrize`. (#457)

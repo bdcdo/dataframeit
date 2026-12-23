@@ -119,7 +119,7 @@ Estado-alvo:
 - Um módulo importa só das camadas abaixo da sua e, na própria camada, sem ciclo. O import dentro de função conta como o do topo; o que fica sob `TYPE_CHECKING` não roda e não conta.
 - Módulo novo declara a camada em `_CAMADAS` antes de ser escrito. O nome de que duas camadas precisam desce para a mais baixa delas, em vez de um import dentro de função que esconda o ciclo.
 - O import dentro de função serve só a extra opcional ou a custo de import, como os backends em `_provider_backend` (`core.py`), com o motivo no comentário do `noqa`.
-- Dentro do pacote, cada nome vem do módulo que o define. O `errors.py` reexporta só as exceções, que são públicas também em `dataframeit.errors`.
+- Dentro do pacote, cada nome vem do módulo que o define, e os da busca, do `search/__init__.py`, que registra os provedores. O `errors.py` reexporta só as exceções, que são públicas também em `dataframeit.errors`.
 
 Definição de pronto:
 

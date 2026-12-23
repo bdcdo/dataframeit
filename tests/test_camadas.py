@@ -28,6 +28,9 @@ _CAMADAS = (
     {"__init__"},
 )
 
+# A condição do bloco que só o checker de tipos lê.
+_SO_PARA_TIPOS = frozenset({"TYPE_CHECKING", "typing.TYPE_CHECKING"})
+
 
 def _nome(partes: Sequence[str]) -> str:
     """Nome do módulo no pacote: `("search", "base")` é `search.base`, e `()`, o `__init__` do topo."""
@@ -39,7 +42,7 @@ def _imports(no: ast.AST) -> Iterator[ast.Import | ast.ImportFrom]:
     for filho in ast.iter_child_nodes(no):
         if isinstance(filho, (ast.Import, ast.ImportFrom)):
             yield filho
-        elif isinstance(filho, ast.If) and ast.unparse(filho.test).endswith("TYPE_CHECKING"):
+        elif isinstance(filho, ast.If) and ast.unparse(filho.test) in _SO_PARA_TIPOS:
             yield from _imports(ast.Module(body=filho.orelse, type_ignores=[]))
         else:
             yield from _imports(filho)
@@ -155,6 +158,14 @@ def test_imports_do_pacote_seguem_as_camadas():
             },
             ["baixo:5 importa alto, de camada acima"],
             id="ramo-que-roda-do-type-checking",
+        ),
+        pytest.param(
+            {
+                "baixo.py": "from typing import TYPE_CHECKING\nif not TYPE_CHECKING:\n    from .alto import x",
+                "alto.py": "",
+            },
+            ["baixo:3 importa alto, de camada acima"],
+            id="ramo-do-not-type-checking",
         ),
         pytest.param(
             {"baixo.py": "", "alto.py": "", "novo.py": "from .alto import x"},
