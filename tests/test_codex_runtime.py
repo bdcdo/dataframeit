@@ -44,6 +44,7 @@ openai_codex = pytest.importorskip("openai_codex")
 # um dos dois, vai desligada em `_CODEX_CONFIG_OVERRIDES`.
 _REVIEWED_ENABLED_FEATURES = frozenset(
     {
+        "analytics_plan_history",
         "api_key_model_discovery",
         "auth_elicitation",
         "bedrock_setup_wizard",
@@ -53,27 +54,32 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "code_mode_host",
         "code_mode_host_output_truncation",
         "collaboration_modes",
+        "command_sessions_world_state",
         "compaction_image_budget",
         "concurrent_reasoning_summaries",
         "content_item_kinds",
         "daemon_auto_start",
         "daemon_updates",
+        "defer_async_user_messaging",
+        "defer_goal_tools",
         "deferred_tool_world_state",
         "enable_request_compression",
+        "external_agent_memory_import",
         "fast_mode",
         "gateway_setup_wizard",
         "gcp_setup_wizard",
         "guardian_approval",
         "guardian_include_additional_context",
         "guardian_reuse_parent_compaction",
+        "hide_model_catalog_in_context",
         "in_app_browser",
         "in_app_chat",
         "in_app_dictation",
         "in_app_local_automation",
         "in_app_updates",
         "in_app_voice",
+        "incremental_exec_tools",
         "incremental_tools_legacy",
-        "incremental_tools_legacy_gcp",
         # Interrompe a amostragem quando chega entrada do usuário ao turno em
         # curso, como a de `turn/steer`. O provider manda um turno por thread e
         # não manda entrada depois dele, e o `turn/interrupt` do prazo cancela o
@@ -85,15 +91,24 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "mcp_oauth_refresh_coordination",
         "mcp_shared_repl_cwd",
         "mentions_v2",
+        "model_catalog_in_context",
+        "model_catalog_lookup",
+        "omit_skill_descriptions",
         "pets",
         "pets_creation",
         "plugin_sharing",
         "prediction_preserve_parent_tools",
         "realtime_conversation",
+        # Repete o effort num item `configuration_update` só quando ele muda no meio
+        # da conversa, e o provider manda um turno por thread.
+        "reasoning_effort_override",
         "resize_all_images",
         "retain_client_tool_outputs",
         "skill_mcp_dependency_install",
         "sqlite",
+        # Busca em segundo plano as decisões remotas da OpenAI, que neste runtime só
+        # alcançam o sandbox do Linux e a TUI: nenhuma liga flag nem ferramenta.
+        "statsig_gates",
         "steer",
         "system_proxy_fallback",
         "terminal_resize_reflow",
@@ -101,6 +116,8 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "tool_search_always_defer_mcp_tools",
         "tool_suggest",
         "tui_app_server",
+        "tui_extensions_statusline",
+        "tui_multi_backend",
         "tui_workspace",
         # Só libera `service_tier="ultrafast"` quando a config o pede, como
         # `fast_mode` faz com `fast`; o provider não configura `service_tier`.
@@ -125,6 +142,12 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
 # outro agente, a config ou o campo do catálogo que o liga vai desligado no
 # provider.
 _REVIEWED_MODEL_TOOLS = frozenset()
+
+
+# Efforts que o catálogo do runtime anuncia, o SDK não declara e o provider recusa.
+# `persistent` mantém o modelo trabalhando em tarefa longa, sem uso na extração de
+# uma linha.
+_REFUSED_EFFORTS = frozenset({"persistent"})
 
 
 def _isolated_config(tmp_path):
@@ -171,11 +194,12 @@ def _feature_states(tmp_path):
 
 
 def test_bundled_runtime_efforts_are_declared_by_sdk(tmp_path):
-    """Todo effort que o catálogo anuncia é membro declarado do enum do SDK.
+    """Todo effort que o catálogo anuncia é declarado no enum do SDK ou recusado de propósito.
 
     A validação de `effort` aceita só os membros declarados, porque o enum do SDK
     cria membro para qualquer texto. Um effort novo no catálogo, fora da lista
-    declarada, seria recusado antes da primeira linha.
+    declarada, é recusado antes da primeira linha, e só entra em
+    `_REFUSED_EFFORTS` depois de conferido o que ele faz.
     """
     from openai_codex.types import ReasoningEffort  # noqa: PLC0415 (extra codex opcional)
 
@@ -196,7 +220,7 @@ def test_bundled_runtime_efforts_are_declared_by_sdk(tmp_path):
     }
     assert catalog.data
     assert announced
-    assert announced <= declared
+    assert announced - declared == _REFUSED_EFFORTS
     assert Path(config.cwd) == workspace
 
 
@@ -553,12 +577,10 @@ def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
 ):
     """O `input` que vai ao provider OpenAI não traz item `configuration_update`.
 
-    Com `reasoning_effort_override` ligada, o runtime repete nesse item o effort
-    que o request já leva em `reasoning`, mas só com o provider OpenAI e modelo
-    com `supports_reasoning_effort_updates`; o provider `mock` dos outros
-    testes não passa por esse ramo. O segundo request, com a flag
-    ligada, confere que o teste alcança o ramo e que o override ainda faz
-    diferença no runtime fixado.
+    O runtime usa esse item para mudar o effort no meio da conversa, só com o
+    provider OpenAI e modelo com `supports_reasoning_effort_updates`; o provider
+    `mock` dos outros testes não passa por esse ramo. A linha roda num turno só,
+    e o effort dela já vai em `reasoning`.
     """
     slug = next(
         model["slug"]
@@ -568,16 +590,7 @@ def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
 
     raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
     assert _configuration_updates(raw) == []
-
-    flag_on = _without_override("features.reasoning_effort_override=false")
-    raw = _request_to_model(tmp_path, monkeypatch, slug, overrides=flag_on, openai=True)
-    assert _configuration_updates(raw), (
-        "O runtime fixado não manda mais `configuration_update` com "
-        "`reasoning_effort_override` ligada: confira o que a flag faz agora e, se ela não "
-        "muda mais o request, tire `features.reasoning_effort_override=false` de "
-        "`_CODEX_CONFIG_OVERRIDES`, ponha a flag em `_REVIEWED_ENABLED_FEATURES` e tire "
-        "este segundo request."
-    )
+    assert json.loads(raw)["reasoning"]["effort"] == "low"
 
 
 def test_request_ao_provider_openai_oferece_so_ferramentas_revisadas_e_nao_repete_mensagem(
