@@ -12,6 +12,7 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from dataframeit import errors
+from dataframeit._exceptions import validation_error_summary
 from dataframeit.errors import (
     ProviderOutputError,
     ProviderRejectedOutputError,
@@ -19,7 +20,6 @@ from dataframeit.errors import (
     get_friendly_error_message,
     is_rate_limit_error,
     retry_with_backoff,
-    validation_error_summary,
 )
 from dataframeit.search import SearchToolError
 

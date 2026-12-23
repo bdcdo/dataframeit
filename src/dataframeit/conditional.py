@@ -7,7 +7,7 @@ import operator
 from enum import Enum
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
-from .errors import error_text
+from ._exceptions import error_text
 from .utils import (
     _is_structure_class,
     _json_default,

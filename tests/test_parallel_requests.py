@@ -11,8 +11,9 @@ from pydantic import BaseModel
 from typing_extensions import override
 
 from dataframeit import ProviderOverloadedError, core
+from dataframeit._exceptions import error_text
+from dataframeit._worker_pool import _WorkerPool
 from dataframeit.core import dataframeit
-from dataframeit.errors import error_text
 
 
 class SimpleModel(BaseModel):
@@ -185,7 +186,7 @@ def test_rate_limit_baixa_o_teto_da_reposicao(monkeypatch):
 
     # A primeira espera do laço volta com 'a', a única que não fica presa; a
     # segunda começa depois de o laço recolher 'a' e decidir a reposição.
-    espera_original = core._WorkerPool.wait
+    espera_original = _WorkerPool.wait
     esperas_do_laco = 0
     laco_recolheu_a = threading.Event()
 
@@ -196,7 +197,7 @@ def test_rate_limit_baixa_o_teto_da_reposicao(monkeypatch):
             laco_recolheu_a.set()
         return espera_original(self, timeout)
 
-    monkeypatch.setattr(core._WorkerPool, "wait", espera_contada)
+    monkeypatch.setattr(_WorkerPool, "wait", espera_contada)
 
     def llm(text, *args, **kwargs):
         with trava:

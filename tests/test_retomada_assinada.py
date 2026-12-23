@@ -38,10 +38,10 @@ from pydantic.alias_generators import to_camel
 from typing_extensions import TypedDict, override
 
 from dataframeit import ProviderUsageLimitError, dataframeit, read_df
+from dataframeit._checkpoint_signature import _run_signature
 from dataframeit.core import (
     _dropped_by_model_serializer,
     _read_checkpoint_signature,
-    _run_signature,
     _same_at,
     _same_json,
     _save_checkpoint,

@@ -79,14 +79,18 @@ Siga o [Versionamento Semântico](https://semver.org/lang/pt-BR/):
 ## Estrutura do Projeto
 
 ```
-src/dataframeit/    # Código fonte: core.py (função dataframeit), llm.py, agent.py,
-                    # claude_code.py e codex.py (backends), search/ (Tavily, Exa)
+src/dataframeit/    # Código fonte: core.py (função dataframeit), llm.py, conditional.py,
+                    # agent.py, codex.py, claude_code.py e antigravity.py (backends),
+                    # errors.py (mensagens e tentativas), search/ (Tavily, Exa), utils.py,
+                    # _checkpoint_signature.py, _exceptions.py e _worker_pool.py
 tests/              # Testes (pytest)
 example/            # Notebooks e script de exemplo; ruff.toml próprio
 docs/               # Documentação fonte (markdown) em português; docs/en/ em inglês
 site/               # Build da documentação (gerado, não commitado)
 .github/workflows/  # tests.yml (CI do PR) e docs.yml (GitHub Pages)
 ```
+
+Os módulos de `src/dataframeit` seguem camadas, travadas no CI: módulo novo declara a sua em `_CAMADAS` (`tests/test_camadas.py`) antes de ser escrito. O mapa está em "Camadas dos módulos", no [`CONTRIBUTING.md`](CONTRIBUTING.md#camadas-dos-módulos).
 
 ## Testes
 
