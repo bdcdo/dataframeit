@@ -1,5 +1,6 @@
 """Integração local com o runtime empacotado pelo SDK Codex."""
 
+import asyncio
 import contextlib
 import dataclasses
 import functools
@@ -21,6 +22,8 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel
 from typing_extensions import override
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from dataframeit import codex as codex_provider
 from dataframeit import dataframeit
@@ -839,6 +842,64 @@ def test_falha_ao_criar_o_cliente_de_protocolo_sobe_sem_processo(tmp_path, monke
     assert processos == []
 
 
+def _eventos_de_resposta():
+    mensagem = {
+        "type": "message",
+        "role": "assistant",
+        "id": "msg_1",
+        "content": [{"type": "output_text", "text": json.dumps({"resposta": "ok"})}],
+    }
+    uso = {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "total_tokens": 2,
+        "input_tokens_details": {"cached_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0},
+    }
+    return (
+        {"type": "response.created", "response": {"id": "resp_1"}},
+        {"type": "response.output_item.done", "item": mensagem},
+        {"type": "response.completed", "response": {"id": "resp_1", "usage": uso}},
+    )
+
+
+def test_app_server_libera_os_websockets_entre_lotes(tmp_path, monkeypatch):
+    """O servidor local só responde. Quem encerra cada conexão é o runtime do Codex."""
+    geracoes = []
+
+    async def responder(conexao):
+        # O runtime fecha o TCP sem o handshake de encerramento do WebSocket.
+        with contextlib.suppress(ConnectionClosed):
+            async for pedido in conexao:
+                # O prewarm pode abrir uma conexão mesmo na sonda sem turno.
+                if json.loads(pedido).get("generate", True):
+                    geracoes.append(conexao)
+                for evento in _eventos_de_resposta():
+                    await conexao.send(json.dumps(evento))
+
+    async def executar():
+        async with serve(responder, "127.0.0.1", 0) as servidor:
+            porta = servidor.sockets[0].getsockname()[1]
+            config = _use_local_model_provider(
+                monkeypatch, tmp_path, f"http://127.0.0.1:{porta}/v1", openai=True
+            )
+            with codex_provider.open_codex_backend(config, _Answer, "{texto}") as backend:
+                for lote in range(3):
+                    linhas = [f"{lote}-{i}" for i in range(4)]
+                    resultados = await asyncio.gather(
+                        *(asyncio.to_thread(backend.invoke, texto) for texto in linhas)
+                    )
+                    assert all(r["data"] == {"resposta": "ok"} for r in resultados)
+                    assert all(r["usage"]["total_tokens"] == 2 for r in resultados)
+                    # A descarga é assíncrona e deve terminar com o app-server vivo.
+                    async with asyncio.timeout(5):
+                        await asyncio.gather(*(ws.wait_closed() for ws in servidor.connections))
+                    assert not servidor.connections
+
+    asyncio.run(executar())
+    assert len(geracoes) == len(set(geracoes)) == 12
+
+
 def _evento_sse(evento):
     return f"event: {evento['type']}\ndata: {json.dumps(evento)}\n\n".encode()
 
@@ -868,24 +929,7 @@ class _ProviderQueMorreNoSegundoTurno(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()
-        mensagem = {
-            "type": "message",
-            "role": "assistant",
-            "id": "msg_1",
-            "content": [{"type": "output_text", "text": json.dumps({"resposta": "ok"})}],
-        }
-        uso = {
-            "input_tokens": 1,
-            "output_tokens": 1,
-            "total_tokens": 2,
-            "input_tokens_details": {"cached_tokens": 0},
-            "output_tokens_details": {"reasoning_tokens": 0},
-        }
-        for evento in (
-            {"type": "response.created", "response": {"id": "resp_1"}},
-            {"type": "response.output_item.done", "item": mensagem},
-            {"type": "response.completed", "response": {"id": "resp_1", "usage": uso}},
-        ):
+        for evento in _eventos_de_resposta():
             self.wfile.write(_evento_sse(evento))
             self.wfile.flush()
 
