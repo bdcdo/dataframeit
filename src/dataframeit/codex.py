@@ -8,6 +8,7 @@ import errno
 import functools
 import json
 import os
+import queue
 import re
 import subprocess
 import tempfile
@@ -1023,6 +1024,27 @@ def _unsubscribe_quietly(client: Codex, thread_id: str) -> None:
             {"threadId": thread_id},
             response_model=ThreadUnsubscribeResponse,
         )
+    _discard_global_notifications(client)
+
+
+def _discard_global_notifications(client: Codex) -> None:
+    """Descarta as notificações sem turno que o roteador do SDK guardou.
+
+    O roteador põe numa fila sem limite toda notificação que não traz `turnId`,
+    como `thread/started`, `thread/status/changed` e `thread/closed`, cerca de
+    seis por tentativa, e só `next_notification` a consome. O backend não usa
+    nenhuma delas, e a fila cresceria com o total de linhas até o fechamento do
+    cliente. Esvaziada ao fim de cada descarga de thread, ela guarda só as das
+    threads em voo. A fila é atributo privado do SDK, fixado em versão exata no
+    extra `codex`. O laço tira só o que já estava na fila, e não espera o leitor
+    do stdout, que continua pondo notificações enquanto o laço roda. As
+    descargas de linhas paralelas esvaziam a mesma fila, e a que a acha vazia
+    antes da conta para.
+    """
+    notifications = client._client._router._global_notifications  # noqa: SLF001 (ver a docstring)
+    with contextlib.suppress(queue.Empty):
+        for _ in range(notifications.qsize()):
+            notifications.get_nowait()
 
 
 class _AttemptDeadline:
