@@ -83,7 +83,9 @@ O `cohere` e os providers fora dessa lista mantêm as tentativas do SDK. O runti
 
 Nos providers do LangChain, a tentativa seguinte leva ao modelo a resposta recusada e a lista de erros, cada um com o caminho do campo e o valor recusado, e pede que ele responda de novo corrigindo esses pontos. Repetir o mesmo prompt tende a repetir o mesmo erro. Quando a resposta não é JSON, o pedido leva o texto do erro do parser.
 
-No `claude_code`, a tentativa seguinte repete o pedido, sem a lista de erros. No `codex`, a resposta que não passa na validação levanta `ProviderOutputError`, e a linha falha sem nova tentativa. Nos dois, a falha de validação grava em `_error_details` o caminho e a regra de cada erro, sem o valor recusado; caminho e regra ainda trazem texto da resposta quando o Pydantic o põe ali, como a mensagem de um validador próprio e, no `claude_code`, a chave de um dict. A falha de parsing do `claude_code` grava só que a resposta não contém JSON válido.
+No `claude_code`, no `codex` e no `antigravity`, a tentativa seguinte leva o prompt da linha seguido da resposta recusada, cortada em 4.000 caracteres, e do mesmo pedido de correção. A resposta vazia também conta como recusada. A tentativa depois de um erro transitório repete o último pedido. Uma linha recusada gasta a cota de até `max_retries` chamadas.
+
+Nos três, a falha de validação grava em `_error_details` o caminho e a regra de cada erro, sem o valor recusado; caminho e regra ainda trazem texto da resposta quando o Pydantic o põe ali, como a mensagem de um validador próprio e, no `claude_code` e no `antigravity`, a chave de um dict. A falha de parsing do `claude_code` grava só que a resposta não contém JSON válido.
 
 Na OpenAI, o SDK valida a resposta dentro da chamada e levanta o erro antes de devolver a mensagem; a resposta recusada e os tokens são lidos da resposta HTTP anexada ao erro. Quando nenhuma resposta bruta está disponível, o pedido de correção vai junto do prompt, com os valores recusados. Quando uma tentativa seguinte dá certo, os tokens das recusadas entram em `_input_tokens` e `_output_tokens`, porque também são cobrados; se todas falham, a linha fica com status `error`, sem contagem de tokens, e `_error_details` diz o campo e a regra de cada erro. Os tokens que as recusadas informaram entram mesmo assim no resumo de `track_tokens`.
 
@@ -95,6 +97,7 @@ Na OpenAI, o SDK valida a resposta dentro da chamada e levanta o erro antes de d
 - **Prompt maior que a janela de contexto** (`ContextOverflowError`)
 - **Configuração local incompatível com o provider**
 - **Orçamento ou limite de turnos do `claude_code` esgotado** (`max_budget_usd`, `max_turns`)
+- **Limite de passos do agente de busca**: o modelo insistiu em buscar depois de `max_search_calls` ou em responder fora do modelo Pydantic. A linha falha com `ProviderOutputError`, sem repetir as buscas; aumente `max_search_calls`, peça no prompt que o agente responda com o que encontrou ou troque de modelo
 
 ### Cota esgotada (interrompe a execução)
 

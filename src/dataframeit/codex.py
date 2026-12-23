@@ -42,7 +42,14 @@ from .errors import (
     dump_response,
     retry_with_backoff,
 )
-from .llm import LLMConfig, Usage, _set_failed_usage, build_prompt
+from .llm import (
+    LLMConfig,
+    Usage,
+    _corrected_prompt,
+    _reject_response,
+    _set_failed_usage,
+    build_prompt,
+)
 from .utils import _user_stacklevel
 
 if TYPE_CHECKING:
@@ -832,19 +839,23 @@ class CodexBackend:
         # O uso soma todas as tentativas, inclusive as que falharam, estouraram
         # o prazo ou tiveram a resposta recusada, porque todas são cobradas.
         usage_total: Usage = {}
+        # O pedido de correção que a resposta recusada deixa para a tentativa seguinte.
+        correction: dict[str, str | None] = {"ai": None, "human": None}
 
         def _on_failure(error: Exception, attempts: int) -> None:
             _set_failed_usage(error, usage_total, attempts=attempts)
 
         return retry_with_backoff(
-            lambda: self._attempt(prompt, usage_total),
+            lambda: self._attempt(prompt, usage_total, correction),
             self.config.max_retries,
             self.config.base_delay,
             self.config.max_delay,
             on_failure=_on_failure,
         )
 
-    def _attempt(self, prompt: str, usage_total: Usage) -> dict[str, Any]:
+    def _attempt(
+        self, prompt: str, usage_total: Usage, correction: dict[str, str | None]
+    ) -> dict[str, Any]:
         """Faz uma tentativa e, no Ctrl-C, interrompe o turno em curso e impede o próximo.
 
         Só a tentativa vai ao thread do pool (`_interruptible`), e não o
@@ -853,13 +864,19 @@ class CodexBackend:
         """
         deadline = _AttemptDeadline(self._client, self._turn_timeout, self._stop)
         try:
-            return _interruptible(self._pool, self._invoke_once, prompt, usage_total, deadline)
+            return _interruptible(
+                self._pool, self._invoke_once, prompt, usage_total, correction, deadline
+            )
         except KeyboardInterrupt:
             deadline.abandon()
             raise
 
     def _invoke_once(
-        self, prompt: str, usage_total: Usage, deadline: _AttemptDeadline
+        self,
+        prompt: str,
+        usage_total: Usage,
+        correction: dict[str, str | None],
+        deadline: _AttemptDeadline,
     ) -> dict[str, Any]:
         from openai_codex import ApprovalMode, Sandbox  # noqa: PLC0415 (extra codex opcional)
 
@@ -883,7 +900,7 @@ class CodexBackend:
                 try:
                     deadline.waiting_for("turn/start")
                     turn = thread.turn(
-                        prompt,
+                        _corrected_prompt(prompt, correction),
                         effort=self._effort,
                         output_schema=self._schema,
                     )
@@ -908,19 +925,21 @@ class CodexBackend:
 
         if completed.status == TurnStatus.failed:
             _raise_turn_error(completed.error)
+        # O turno interrompido não traz resposta a corrigir, e a interrupção que
+        # o backend pede já saiu acima como erro de prazo ou de Ctrl-C.
         if completed.status != TurnStatus.completed:
             msg = f"Turno Codex terminou com status {completed.status.value!r}"
             raise ProviderOutputError(msg)
         final_response = _final_assistant_response_from_items(items)
         if final_response is None or not final_response.strip():
             msg = "Codex retornou resposta vazia"
-            raise ProviderOutputError(msg)
+            _reject_response(self._pydantic_model, msg, correction)
 
         try:
             validated = self._pydantic_model.model_validate_json(final_response)
         except ValidationError as err:
             msg = f"Resposta do Codex não corresponde ao schema: {validation_error_summary(err)}"
-            raise ProviderOutputError(msg) from err
+            _reject_response(self._pydantic_model, msg, correction, final_response, err)
 
         return {"data": dump_response(validated), "usage": dict(usage_total) or None}
 

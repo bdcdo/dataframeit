@@ -55,6 +55,7 @@ from dataframeit.errors import (
     ProviderError,
     ProviderOutputError,
     ProviderOverloadedError,
+    ProviderRejectedOutputError,
     ProviderTransientError,
     ProviderUsageLimitError,
     get_friendly_error_message,
@@ -1405,12 +1406,83 @@ class TestCodexInvocation:
         )
 
         with (
-            pytest.warns(UserWarning, match="não-recuperável"),
-            pytest.raises(ProviderOutputError, match="não corresponde ao schema"),
+            pytest.warns(UserWarning, match=r"Tentativa 1/2 .*ProviderRejectedOutputError"),
+            pytest.raises(ProviderRejectedOutputError, match="não corresponde ao schema"),
         ):
             backend.invoke("texto")
 
-        assert client.thread_start.call_count == 1
+        assert client.thread_start.call_count == 2
+
+    def test_recusa_do_validador_volta_ao_modelo_com_o_erro(self, codex_sdk, tmp_path):
+        class ComRegra(SampleModel):
+            @field_validator("confianca")
+            @classmethod
+            def _ate_um(cls, valor):
+                if valor > 1:
+                    msg = "confianca vai de 0 a 1"
+                    raise ValueError(msg)
+                return valor
+
+        recusada = '{"sentimento": "positivo", "confianca": 90}'
+        backend, client, thread, turn = initialized_backend(tmp_path, codex_sdk)
+        backend = dataclasses.replace(backend, _pydantic_model=ComRegra)
+        turn.stream.side_effect = [
+            as_stream(make_result(codex_sdk, response=recusada)),
+            as_stream(make_result(codex_sdk)),
+        ]
+
+        with pytest.warns(UserWarning, match=r"Tentativa 1/2 .*ProviderRejectedOutputError"):
+            resultado = backend.invoke("texto")
+
+        assert resultado["data"] == {"sentimento": "positivo", "confianca": 0.9}
+        # As duas tentativas foram cobradas.
+        assert resultado["usage"]["total_tokens"] == 260
+        primeiro, segundo = (chamada.args[0] for chamada in thread.turn.call_args_list)
+        assert primeiro == "Analise: texto"
+        assert segundo.startswith(primeiro + "\n\n")
+        assert recusada in segundo
+        assert "- confianca: Value error, confianca vai de 0 a 1 Valor recusado: 90" in segundo
+        assert "Responda de novo ao pedido original" in segundo
+        # A correção é só texto do pedido: as travas das ferramentas são as mesmas.
+        abertura, reabertura = client.thread_start.call_args_list
+        assert abertura == reabertura
+
+    def test_resposta_vazia_volta_ao_modelo_com_o_pedido_de_correcao(self, codex_sdk, tmp_path):
+        backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
+        turn.stream.side_effect = [
+            as_stream(make_result(codex_sdk, response=None)),
+            as_stream(make_result(codex_sdk)),
+        ]
+
+        with pytest.warns(UserWarning, match=r"Tentativa 1/2 .*ProviderRejectedOutputError"):
+            backend.invoke("texto")
+
+        segundo = thread.turn.call_args_list[1].args[0]
+        assert segundo.startswith("Analise: texto\n\n")
+        assert "A resposta não veio no formato estruturado pedido." in segundo
+
+    def test_erro_transitorio_repete_o_pedido(self, codex_sdk, tmp_path):
+        _, _, generated = codex_sdk
+        sobrecarga = generated.CodexErrorInfo(root=generated.CodexErrorInfoValue.server_overloaded)
+        backend, _, thread, turn = initialized_backend(tmp_path, codex_sdk)
+        backend = dataclasses.replace(backend, config=make_config(max_retries=4))
+        turn.stream.side_effect = [
+            as_stream(make_result(codex_sdk, response=None, error_info=sobrecarga)),
+            as_stream(make_result(codex_sdk, response="não é json")),
+            as_stream(make_result(codex_sdk, response=None, error_info=sobrecarga)),
+            as_stream(make_result(codex_sdk)),
+        ]
+
+        with pytest.warns(UserWarning, match=r"Tentativa [123]/4"):
+            backend.invoke("texto")
+
+        primeiro, segundo, terceiro, quarto = (
+            chamada.args[0] for chamada in thread.turn.call_args_list
+        )
+        assert segundo == primeiro
+        assert terceiro != primeiro
+        # A sobrecarga depois da recusa repete o pedido com a correção.
+        assert quarto == terceiro
 
     def test_conjunto_de_submodelos_volta_como_lista(self, codex_sdk, tmp_path):
         class Cidade(BaseModel):
@@ -1468,8 +1540,8 @@ class TestCodexInvocation:
         )
 
         with (
-            pytest.warns(UserWarning, match="não-recuperável"),
-            pytest.raises(ProviderOutputError) as error,
+            pytest.warns(UserWarning, match=r"Tentativa 1/2 .*ProviderRejectedOutputError"),
+            pytest.raises(ProviderRejectedOutputError) as error,
         ):
             backend.invoke("texto")
 
@@ -1482,32 +1554,17 @@ class TestCodexInvocation:
         assert "PERMISSÃO" not in friendly
         assert "login" not in friendly
 
-    @pytest.mark.parametrize(
-        ("response", "status", "message"),
-        [
-            ("", None, "resposta vazia"),
-            (None, None, "resposta vazia"),
-            (
-                '{"sentimento": "positivo", "confianca": 0.9}',
-                "interrupted",
-                "interrupted",
-            ),
-        ],
-    )
-    def test_empty_or_incomplete_turn_is_output_error(
-        self, codex_sdk, tmp_path, response, status, message
-    ):
+    def test_turno_interrompido_nao_e_tentado_de_novo(self, codex_sdk, tmp_path):
         _, sdk_types, _ = codex_sdk
-        turn_status = sdk_types.TurnStatus(status) if status else None
         backend, client, _, _ = initialized_backend(
             tmp_path,
             codex_sdk,
-            make_result(codex_sdk, response=response, status=turn_status),
+            make_result(codex_sdk, status=sdk_types.TurnStatus.interrupted),
         )
 
         with (
             pytest.warns(UserWarning, match="não-recuperável"),
-            pytest.raises(ProviderOutputError, match=message),
+            pytest.raises(ProviderOutputError, match="interrupted"),
         ):
             backend.invoke("texto")
 
@@ -2832,16 +2889,19 @@ class TestMensagensEAtrasos:
         ):
             backend.invoke("texto")
 
-    def test_resposta_vazia_diz_o_motivo(self, codex_sdk, tmp_path):
-        backend, _, _, _ = initialized_backend(
-            tmp_path, codex_sdk, make_result(codex_sdk, response="  ")
+    @pytest.mark.parametrize("resposta", [None, "", "  "])
+    def test_resposta_vazia_diz_o_motivo(self, codex_sdk, tmp_path, resposta):
+        backend, client, _, _ = initialized_backend(
+            tmp_path, codex_sdk, make_result(codex_sdk, response=resposta)
         )
 
         with (
-            pytest.warns(UserWarning, match="não-recuperável"),
-            pytest.raises(ProviderOutputError, match=r"^Codex retornou resposta vazia$"),
+            pytest.warns(UserWarning, match="Tentativa 1/2"),
+            pytest.raises(ProviderRejectedOutputError, match=r"^Codex retornou resposta vazia$"),
         ):
             backend.invoke("texto")
+
+        assert client.thread_start.call_count == 2
 
     def test_atraso_entre_tentativas_segue_base_e_teto_da_configuracao(self, codex_sdk, tmp_path):
         _, _, generated = codex_sdk

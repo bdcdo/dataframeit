@@ -3,12 +3,13 @@
 import json
 import subprocess
 import warnings
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from dataframeit import antigravity as agy
 from dataframeit import dataframeit
@@ -308,6 +309,104 @@ def test_resposta_fora_do_schema_e_recusa_e_e_repetida(cli):
     assert len(falso.chamadas) == 2
     # As duas tentativas foram cobradas.
     assert resultado["usage"]["input_tokens"] == 2000
+
+
+def _prompt(chamada: dict[str, Any]) -> str:
+    return json.loads(chamada["input"])["message"]["content"]
+
+
+@pytest.mark.parametrize(
+    ("recusada", "trechos"),
+    [
+        (
+            {"sentimento": "ótimo", "confianca": "alta"},
+            [
+                '{"sentimento": "ótimo", "confianca": "alta"}',
+                "- confianca: Input should be a valid number",
+                'Valor recusado: "alta"',
+            ],
+        ),
+        (None, ["A resposta não veio no formato estruturado pedido."]),
+    ],
+    ids=["validacao", "sem-resposta"],
+)
+def test_tentativa_depois_da_recusa_leva_o_pedido_de_correcao(cli, recusada, trechos):
+    falso = cli((_sucesso(structured=recusada), "", 0), (_sucesso(), "", 0))
+
+    with pytest.warns(UserWarning, match="Tentativa 1/2 falhou"):
+        _invocar(_config(max_retries=2))
+
+    primeiro, segundo = (_prompt(chamada) for chamada in falso.chamadas)
+    assert primeiro == "Classifique: Ótimo produto"
+    assert segundo.startswith(primeiro + "\n\n")
+    for trecho in [*trechos, "Responda de novo ao pedido original"]:
+        assert trecho in segundo
+    # A correção é só texto do pedido: as travas das ferramentas são as mesmas.
+    assert falso.chamadas[0]["command"] == falso.chamadas[1]["command"]
+
+
+class _Cor(Enum):
+    AZUL = "azul"
+
+
+class _Item(BaseModel):
+    valor: int
+
+
+class _ComChaveQueNaoETexto(BaseModel):
+    item: _Item
+
+    @field_validator("item", mode="before")
+    @classmethod
+    def _chave_em_enum(cls, valor):
+        return {_Cor(chave): numero for chave, numero in valor.items()}
+
+
+def test_valor_recusado_que_nao_cabe_em_json_vai_ao_pedido_como_texto(cli):
+    """O validador `before` pode trocar o valor por um dict que o json.dumps recusa."""
+    falso = cli(*[(_sucesso(structured={"item": {"azul": 1}}), "", 0)] * 2)
+    backend = agy.antigravity_backend(_config(max_retries=2), _ComChaveQueNaoETexto, "{texto}")
+
+    with (
+        pytest.warns(UserWarning, match="Tentativa 1/2 falhou"),
+        pytest.raises(ProviderRejectedOutputError, match=r"item\.valor: Field required"),
+    ):
+        backend("a")
+
+    assert "- item.valor: Field required Valor recusado: {<_Cor.AZUL" in _prompt(falso.chamadas[1])
+
+
+def test_tentativa_depois_de_erro_transitorio_repete_o_pedido(cli):
+    falso = cli(
+        ("", _agy_error(error_code=503, short_error="indisponível"), 1),
+        (_sucesso(structured=None), "", 0),
+        ("", _agy_error(error_code=429, short_error="devagar"), 1),
+        (_sucesso(), "", 0),
+    )
+
+    with pytest.warns(UserWarning, match=r"Tentativa [123]/4 falhou"):
+        _invocar(_config(max_retries=4))
+
+    primeiro, segundo, terceiro, quarto = (_prompt(chamada) for chamada in falso.chamadas)
+    assert segundo == primeiro
+    assert terceiro != primeiro
+    # O 429 depois da recusa repete o pedido com a correção.
+    assert quarto == terceiro
+
+
+def test_correcao_de_uma_linha_nao_passa_para_a_seguinte(cli):
+    falso = cli(
+        (_sucesso(structured=None), "", 0),
+        (_sucesso(), "", 0),
+        (_sucesso(), "", 0),
+    )
+    backend = agy.antigravity_backend(_config(max_retries=2), Sentimento, "Classifique: {texto}")
+
+    with pytest.warns(UserWarning, match="Tentativa 1/2 falhou"):
+        backend("a")
+    backend("b")
+
+    assert _prompt(falso.chamadas[2]) == "Classifique: b"
 
 
 def test_falha_de_validacao_diz_o_campo(cli):

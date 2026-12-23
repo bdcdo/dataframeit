@@ -467,6 +467,24 @@ def _recursion_limit(max_search_calls: int) -> int:
     return 3 * max_search_calls + 20
 
 
+def _raise_if_out_of_steps(error: Exception, max_search_calls: int) -> None:
+    """Converte o estouro de ``_recursion_limit`` em falha definitiva da linha.
+
+    O limite para o modelo que insiste em buscar, e uma nova execução do agente
+    pagaria as buscas de novo.
+    """
+    from langgraph.errors import GraphRecursionError  # noqa: PLC0415
+
+    if isinstance(error, GraphRecursionError):
+        msg = (
+            f"O agente de busca atingiu o limite de {_recursion_limit(max_search_calls)} passos "
+            "sem responder: insistiu em buscar depois do teto de buscas ou em responder fora do "
+            f"modelo Pydantic. Aumente max_search_calls (atual: {max_search_calls}), peça no "
+            "prompt que ele responda com o que encontrou ou troque de modelo."
+        )
+        raise ProviderOutputError(msg) from error
+
+
 # System prompt do agente que só busca, quando a resposta sai da chamada final.
 _SEARCH_SCHEMA_PROMPT = (
     "Busque o que for preciso para responder ao pedido do usuário. Depois das "
@@ -700,7 +718,7 @@ def _run_agent(
                 "callbacks": [capture],
             },
         )
-    except Exception:
+    except Exception as error:
         # O agente não devolve as mensagens já cobradas quando uma ferramenta
         # ou o modelo levanta. O callback recebeu as chamadas concluídas.
         _add_usage(usage_total, capture.usage)
@@ -712,6 +730,7 @@ def _run_agent(
                 max_results=search_config.max_results,
             )
             usage_total["search_credits"] = usage_total.get("search_credits", 0) + search_credits
+        _raise_if_out_of_steps(error, search_config.max_search_calls)
         raise
     # A tentativa consumiu tokens e créditos mesmo sem resposta estruturada.
     _add_usage(usage_total, _extract_usage(result, provider, search_config, tool_name))

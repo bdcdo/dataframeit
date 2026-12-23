@@ -30,7 +30,8 @@ class ProviderOverloadedError(ProviderTransientError):
 class ProviderRejectedOutputError(ProviderTransientError, ValueError):
     """Resposta recusada pela validação do modelo; ganha nova tentativa.
 
-    Nos providers do LangChain, a tentativa seguinte pede a correção.
+    A tentativa seguinte leva ao modelo a resposta recusada e os erros, e pede a
+    correção.
 
     É transitória por classe, e não pela mensagem: um número como '404' no texto
     analisado faria a classificação por texto tratá-la como erro HTTP definitivo.
@@ -69,7 +70,7 @@ class ProviderOutputError(ValueError):
 
 
 # Teto de erros de validação listados por resposta recusada, na mensagem da
-# exceção e no pedido de correção do LangChain.
+# exceção e no pedido de correção.
 MAX_REJECTED_RULES = 20
 
 
