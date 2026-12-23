@@ -77,6 +77,9 @@ _AUTH_LOCK_SUFFIX = ".dataframeit.lock"
 _DEFAULT_TURN_TIMEOUT = 600
 _CODEX_CONFIG_OVERRIDES = (
     'cli_auth_credentials_store="file"',
+    # Cada tentativa usa uma thread nova. A espera após o unsubscribe manteria
+    # o WebSocket de cada tentativa concluída aberto sem uso.
+    "thread_unload_delay_secs=0",
     "project_doc_max_bytes=0",
     'web_search="disabled"',
     "mcp_servers={}",
@@ -998,22 +1001,17 @@ def _interrupt_quietly(turn: TurnHandle) -> None:
 def _unsubscribe_quietly(client: Codex, thread_id: str) -> None:
     """Desfaz a assinatura da conexão na thread, para o app-server descarregá-la.
 
-    `thread/start` assina a conexão na thread, e a thread efêmera só sai da
-    memória do app-server depois de ficar sem assinante por um tempo, cerca de
-    60 s no runtime fixado pelo extra `codex`. Sem o pedido, cada tentativa de
-    cada linha deixaria uma thread carregada até o fim da execução. O protocolo
-    não tem outro jeito de descarregar thread efêmera: `thread/delete` e
-    `thread/archive` recusam a que não foi gravada em disco.
+    `thread/start` assina a conexão na thread. Com `thread_unload_delay_secs=0`,
+    o app-server pode descarregá-la assim que ficar sem assinante e sem atividade.
+    Um turno ainda ativo pode receber o `interrupt` mesmo depois do pedido.
 
     O SDK não expõe o método, e o pedido vai pelo cliente de protocolo, atributo
     privado fixado em versão exata no extra `codex`. O pedido não tem prazo: a
     linha o faz numa thread daemon, porque o app-server que travou o turno a
     prenderia; quando o app-server morre, a espera termina no fechamento do
-    cliente, em `_reap_app_server`. A sonda do modelo o faz direto, com a mesma exposição do
-    `thread_start` que vem antes dele. O `interrupt` que chega depois do pedido
-    continua aceito, porque a thread só sai da memória depois do intervalo sem
-    assinante. A falha do pedido não muda o destino da tentativa: a thread só
-    fica carregada até o fim da execução.
+    cliente, em `_reap_app_server`. A sonda do modelo o faz direto, com a mesma
+    exposição do `thread_start` que vem antes dele. Se o pedido falhar, a thread
+    pode ficar carregada até o fechamento, sem mudar o resultado da tentativa.
     """
     with contextlib.suppress(Exception):
         from openai_codex.generated.v2_all import (  # noqa: PLC0415 (extra codex opcional)

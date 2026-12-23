@@ -981,6 +981,7 @@ dev = [
     { name = "ruff" },
     { name = "ty" },
     { name = "vulture" },
+    { name = "websockets" },
 ]
 docs = [
     { name = "mkdocs" },
@@ -1064,6 +1065,7 @@ requires-dist = [
     { name = "ty", marker = "extra == 'dev'", specifier = "==1.4.0" },
     { name = "typing-extensions", specifier = ">=4.14.1" },
     { name = "vulture", marker = "extra == 'dev'", specifier = ">=2.16,<3" },
+    { name = "websockets", marker = "extra == 'dev'", specifier = ">=14.2" },
 ]
 provides-extras = ["google", "openai", "anthropic", "groq", "claude-code", "codex", "polars", "excel", "search", "search-exa", "search-all", "all", "dev", "docs"]
 
