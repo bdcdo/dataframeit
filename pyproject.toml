@@ -334,6 +334,9 @@ skip_covered = true
 [tool.mutmut]
 source_paths = ["src/dataframeit"]
 only_mutate = [
+    "src/dataframeit/_checkpoint_signature.py",
+    "src/dataframeit/_exceptions.py",
+    "src/dataframeit/_worker_pool.py",
     "src/dataframeit/conditional.py",
     "src/dataframeit/core.py",
     "src/dataframeit/errors.py",
