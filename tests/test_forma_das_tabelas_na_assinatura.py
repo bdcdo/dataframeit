@@ -16,17 +16,19 @@ import pytest
 from pandas.core.util.hashing import hash_pandas_object
 from pydantic import BaseModel
 
-from dataframeit.core import (
+from dataframeit._checkpoint_signature import (
     _array_form,
-    _Checkpoint,
-    _checkpoint_mismatch,
     _column_cells,
     _Descent,
     _extended,
-    _read_checkpoint_signature,
-    _signature_path,
     _stable,
     _table_form,
+)
+from dataframeit.core import (
+    _Checkpoint,
+    _checkpoint_mismatch,
+    _read_checkpoint_signature,
+    _signature_path,
     _text_hashes,
     _write_checkpoint_signature,
 )

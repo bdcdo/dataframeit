@@ -12,7 +12,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from typing_extensions import TypeAliasType
 
-from dataframeit.core import (
+from dataframeit._checkpoint_signature import (
     _callable_leaf,
     _code_form,
     _Descent,
