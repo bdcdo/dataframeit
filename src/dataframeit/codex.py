@@ -787,7 +787,10 @@ def _open_client(codex_config: CodexConfig) -> Codex:
     abertura reprovam.
 
     No mesmo ponto, a fila de notificações sem turno do roteador, ainda sem o
-    leitor do stdout, dá lugar a `_DiscardedNotifications`.
+    leitor do stdout, dá lugar a `_DiscardedNotifications`. Se o SDK guardar o
+    roteador com outro nome, toda abertura falha com `AttributeError`; se
+    guardar a fila com outro nome, a troca não tem efeito, e a medida de
+    memória de `test_app_server_nao_acumula_recursos_entre_lotes` reprova.
     """
     from openai_codex import Codex  # noqa: PLC0415 (extra codex opcional)
 

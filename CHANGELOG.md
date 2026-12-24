@@ -33,7 +33,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- No `codex`, as notificações sem turno do SDK, que o backend não lê, não se acumulam mais na memória até o fim da execução (cerca de 16 KB por tentativa).
+- No `codex`, as notificações sem turno do SDK, que o backend não lê, não se acumulam mais na memória até o fim da execução (cerca de 16 KB por tentativa) (#464)
 - No `codex`, o app-server descarrega as threads efêmeras inativas assim que perdem a assinatura, liberando os WebSockets entre tentativas em lotes longos. (#463)
 - O pedido de correção não cai mais com `TypeError` quando um validador `mode="before"` monta um valor que o JSON não escreve, como o dict com chave que não é texto; a linha volta a dizer o campo e a regra que falharam. (#193)
 - O agente de busca que atinge o limite de passos encerra a linha com `ProviderOutputError` e a orientação do que mudar, sem nova execução. Antes, o `GraphRecursionError` repetia o agente até `max_retries` vezes e pagava as buscas de novo. (#193)
