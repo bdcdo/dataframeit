@@ -114,17 +114,29 @@ _CODEX_CONFIG_OVERRIDES = (
     # base duas vezes quando não há ferramenta a oferecer: uma no estado do
     # mundo e outra no prefixo do request.
     "features.incremental_tools=false",
+    # Ligada, o prewarm da conexão, que sai no `thread/start` com o effort padrão
+    # do modelo, fixa esse effort nos requests da thread. O turno que vem depois
+    # leva o effort pedido só num item `configuration_update` do `input`, e o que
+    # chega antes do prewarm o leva em `reasoning`: linhas da mesma execução
+    # sairiam com requests diferentes.
+    "features.reasoning_effort_override=false",
+    # Ligada, o app-server abre conexão com ab.chatgpt.com para buscar decisões
+    # remotas que o provider não usa.
+    "features.statsig_gates=false",
 )
 # Campos do catálogo de modelos que põem ferramentas no request, com o valor que
 # as tira. O runtime lê esses campos do catálogo que baixa do servidor, e
 # nenhuma config local os sobrepõe: `tool_mode="code_mode_only"` oferece `exec` e
-# `wait`, e `experimental_supported_tools` e `apply_patch_tool_type` acrescentam
-# ferramentas próprias. `null` em `tool_mode` é o valor que o servidor manda para
-# modelos sem code mode.
+# `wait`, `experimental_supported_tools` e `apply_patch_tool_type` acrescentam
+# ferramentas próprias, `defer_environment_context` oferece `environment_info`, e
+# `pathless_host_skills`, `skills`. `null` em `tool_mode` é o valor que o servidor
+# manda para modelos sem code mode.
 _CATALOG_TOOL_FIELDS: dict[str, Any] = {
     "tool_mode": None,
     "experimental_supported_tools": [],
     "apply_patch_tool_type": None,
+    "defer_environment_context": False,
+    "pathless_host_skills": False,
 }
 # Prazo, em segundos, da leitura do catálogo, que pode baixá-lo do servidor.
 _CATALOG_TIMEOUT = 60

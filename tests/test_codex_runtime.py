@@ -99,16 +99,10 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "plugin_sharing",
         "prediction_preserve_parent_tools",
         "realtime_conversation",
-        # Repete o effort num item `configuration_update` só quando ele muda no meio
-        # da conversa, e o provider manda um turno por thread.
-        "reasoning_effort_override",
         "resize_all_images",
         "retain_client_tool_outputs",
         "skill_mcp_dependency_install",
         "sqlite",
-        # Busca em segundo plano as decisões remotas da OpenAI, que neste runtime só
-        # alcançam o sandbox do Linux e a TUI: nenhuma liga flag nem ferramenta.
-        "statsig_gates",
         "steer",
         "system_proxy_fallback",
         "terminal_resize_reflow",
@@ -288,7 +282,9 @@ class _RecordingProvider(BaseHTTPRequestHandler):
     runtime cair de imediato no `POST` HTTP, sem os retries de backoff. O
     prewarm da thread recebe `500`: um `426` já no prewarm desligaria o
     WebSocket antes de o turno montar o `input` e pularia ramos que só rodam
-    enquanto o WebSocket segue ativo, como o de `configuration_update`.
+    enquanto o WebSocket segue ativo. O prewarm recusado não fixa o effort da
+    thread; o aceito é o de
+    `test_prewarm_aceito_nao_troca_o_effort_do_turno`.
     """
 
     protocol_version = "HTTP/1.1"
@@ -568,29 +564,23 @@ def test_request_to_model_sends_each_message_once(tmp_path, monkeypatch):
     )
 
 
-def _configuration_updates(raw):
-    return [item for item in json.loads(raw)["input"] if item.get("type") == "configuration_update"]
+@pytest.mark.parametrize(
+    ("field", "tool"),
+    [("defer_environment_context", "environment_info"), ("pathless_host_skills", "skills")],
+)
+def test_catalog_field_off_removes_tool_offered_by_runtime(tmp_path, monkeypatch, field, tool):
+    """O campo que o provider zera no catálogo põe a ferramenta no request quando ligado.
 
-
-def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
-    tmp_path, monkeypatch
-):
-    """O `input` que vai ao provider OpenAI não traz item `configuration_update`.
-
-    O runtime usa esse item para mudar o effort no meio da conversa, só com o
-    provider OpenAI e modelo com `supports_reasoning_effort_updates`; o provider
-    `mock` dos outros testes não passa por esse ramo. A linha roda num turno só,
-    e o effort dela já vai em `reasoning`.
+    Nenhum modelo do catálogo embutido liga estes campos, e a varredura dos
+    modelos não os alcança; o servidor pode mandá-los ligados.
     """
-    slug = next(
-        model["slug"]
-        for model in _load_bundled_models()
-        if model.get("supports_reasoning_effort_updates")
-    )
+    slug = _one_model_per_request_shape()[0]
+    assert codex_provider._CATALOG_TOOL_FIELDS[field] is False
+    monkeypatch.setitem(codex_provider._CATALOG_TOOL_FIELDS, field, True)
 
-    raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
-    assert _configuration_updates(raw) == []
-    assert json.loads(raw)["reasoning"]["effort"] == "low"
+    raw = _request_to_model(tmp_path, monkeypatch, slug)
+
+    assert tool in _offered_tools(_tool_lists(json.loads(raw), []))
 
 
 def test_request_ao_provider_openai_oferece_so_ferramentas_revisadas_e_nao_repete_mensagem(
@@ -915,6 +905,97 @@ def test_app_server_libera_os_websockets_entre_lotes(tmp_path, monkeypatch):
 
     asyncio.run(executar())
     assert len(geracoes) == len(set(geracoes)) == 12
+
+
+def _request_depois_do_prewarm(tmp_path, monkeypatch, slug, effort, overrides):
+    """Request do turno que começa com o prewarm da thread já aceito pelo modelo.
+
+    O prewarm e o turno correm entre si, e o `thread_start` do teste só devolve
+    a thread depois de o prewarm dela chegar ao servidor.
+    """
+    prewarms = threading.Semaphore(0)
+    turnos = []
+    thread_start = openai_codex.Codex.thread_start
+
+    def thread_start_com_prewarm(*args, **kwargs):
+        thread = thread_start(*args, **kwargs)
+        assert prewarms.acquire(timeout=10), "o runtime não mandou o prewarm da thread"
+        return thread
+
+    async def responder(conexao):
+        with contextlib.suppress(ConnectionClosed):
+            async for mensagem in conexao:
+                pedido = json.loads(mensagem)
+                if pedido.get("generate", True):
+                    turnos.append(pedido)
+                else:
+                    prewarms.release()
+                for evento in _eventos_de_resposta():
+                    await conexao.send(json.dumps(evento))
+
+    def executar_linha(porta):
+        run_path = Path(tempfile.mkdtemp(dir=tmp_path))
+        config = _use_local_model_provider(
+            monkeypatch,
+            run_path,
+            f"http://127.0.0.1:{porta}/v1",
+            model=slug,
+            overrides=overrides,
+            openai=True,
+        )
+        config = dataclasses.replace(config, model_kwargs={"effort": effort})
+        with codex_provider.open_codex_backend(config, _Answer, "{texto}") as backend:
+            monkeypatch.setattr(openai_codex.Codex, "thread_start", thread_start_com_prewarm)
+            assert backend.invoke("oi")["data"] == {"resposta": "ok"}
+
+    async def executar():
+        async with serve(responder, "127.0.0.1", 0) as servidor:
+            porta = servidor.sockets[0].getsockname()[1]
+            await asyncio.to_thread(executar_linha, porta)
+
+    try:
+        asyncio.run(executar())
+    finally:
+        monkeypatch.undo()
+    (turno,) = turnos
+    return turno
+
+
+def test_prewarm_aceito_nao_troca_o_effort_do_turno(tmp_path, monkeypatch):
+    """O turno leva em `reasoning` o effort pedido, também depois do prewarm.
+
+    O prewarm sai com o effort padrão do modelo. Com `reasoning_effort_override`
+    ligada, o runtime repete esse effort no turno e põe o pedido num item
+    `configuration_update`, só com o provider OpenAI e modelo com
+    `supports_reasoning_effort_updates`. O segundo request, com a flag ligada,
+    confere que o teste alcança esse ramo e que o override ainda faz diferença
+    no runtime fixado.
+    """
+    modelo = next(
+        model for model in _load_bundled_models() if model.get("supports_reasoning_effort_updates")
+    )
+    padrao = modelo["default_reasoning_level"]
+    effort = "high"
+    assert padrao != effort
+
+    def efforts(overrides):
+        turno = _request_depois_do_prewarm(tmp_path, monkeypatch, modelo["slug"], effort, overrides)
+        trocas = [
+            item["reasoning"]["effort"]
+            for item in turno["input"]
+            if item.get("type") == "configuration_update"
+        ]
+        return turno["reasoning"]["effort"], trocas
+
+    assert efforts(_CODEX_CONFIG_OVERRIDES) == (effort, [])
+
+    flag_on = _without_override("features.reasoning_effort_override=false")
+    assert efforts(flag_on) == (padrao, [effort]), (
+        "O runtime fixado não troca mais o effort do turno com `reasoning_effort_override` "
+        "ligada: confira o que a flag faz agora e, se ela não muda mais o request, tire "
+        "`features.reasoning_effort_override=false` de `_CODEX_CONFIG_OVERRIDES`, ponha a "
+        "flag em `_REVIEWED_ENABLED_FEATURES` e tire este segundo request."
+    )
 
 
 def _eventos_pelo_texto(pedido):
