@@ -44,6 +44,7 @@ openai_codex = pytest.importorskip("openai_codex")
 # um dos dois, vai desligada em `_CODEX_CONFIG_OVERRIDES`.
 _REVIEWED_ENABLED_FEATURES = frozenset(
     {
+        "analytics_plan_history",
         "api_key_model_discovery",
         "auth_elicitation",
         "bedrock_setup_wizard",
@@ -53,27 +54,32 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "code_mode_host",
         "code_mode_host_output_truncation",
         "collaboration_modes",
+        "command_sessions_world_state",
         "compaction_image_budget",
         "concurrent_reasoning_summaries",
         "content_item_kinds",
         "daemon_auto_start",
         "daemon_updates",
+        "defer_async_user_messaging",
+        "defer_goal_tools",
         "deferred_tool_world_state",
         "enable_request_compression",
+        "external_agent_memory_import",
         "fast_mode",
         "gateway_setup_wizard",
         "gcp_setup_wizard",
         "guardian_approval",
         "guardian_include_additional_context",
         "guardian_reuse_parent_compaction",
+        "hide_model_catalog_in_context",
         "in_app_browser",
         "in_app_chat",
         "in_app_dictation",
         "in_app_local_automation",
         "in_app_updates",
         "in_app_voice",
+        "incremental_exec_tools",
         "incremental_tools_legacy",
-        "incremental_tools_legacy_gcp",
         # Interrompe a amostragem quando chega entrada do usuário ao turno em
         # curso, como a de `turn/steer`. O provider manda um turno por thread e
         # não manda entrada depois dele, e o `turn/interrupt` do prazo cancela o
@@ -85,6 +91,9 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "mcp_oauth_refresh_coordination",
         "mcp_shared_repl_cwd",
         "mentions_v2",
+        "model_catalog_in_context",
+        "model_catalog_lookup",
+        "omit_skill_descriptions",
         "pets",
         "pets_creation",
         "plugin_sharing",
@@ -101,6 +110,8 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "tool_search_always_defer_mcp_tools",
         "tool_suggest",
         "tui_app_server",
+        "tui_extensions_statusline",
+        "tui_multi_backend",
         "tui_workspace",
         # Só libera `service_tier="ultrafast"` quando a config o pede, como
         # `fast_mode` faz com `fast`; o provider não configura `service_tier`.
@@ -125,6 +136,12 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
 # outro agente, a config ou o campo do catálogo que o liga vai desligado no
 # provider.
 _REVIEWED_MODEL_TOOLS = frozenset()
+
+
+# Efforts que o catálogo do runtime anuncia, o SDK não declara e o provider recusa.
+# `persistent` mantém o modelo trabalhando em tarefa longa, sem uso na extração de
+# uma linha.
+_REFUSED_EFFORTS = frozenset({"persistent"})
 
 
 def _isolated_config(tmp_path):
@@ -171,11 +188,12 @@ def _feature_states(tmp_path):
 
 
 def test_bundled_runtime_efforts_are_declared_by_sdk(tmp_path):
-    """Todo effort que o catálogo anuncia é membro declarado do enum do SDK.
+    """Todo effort que o catálogo anuncia é declarado no enum do SDK ou recusado de propósito.
 
     A validação de `effort` aceita só os membros declarados, porque o enum do SDK
     cria membro para qualquer texto. Um effort novo no catálogo, fora da lista
-    declarada, seria recusado antes da primeira linha.
+    declarada, é recusado antes da primeira linha, e só entra em
+    `_REFUSED_EFFORTS` depois de conferido o que ele faz.
     """
     from openai_codex.types import ReasoningEffort  # noqa: PLC0415 (extra codex opcional)
 
@@ -196,7 +214,7 @@ def test_bundled_runtime_efforts_are_declared_by_sdk(tmp_path):
     }
     assert catalog.data
     assert announced
-    assert announced <= declared
+    assert announced - declared == _REFUSED_EFFORTS
     assert Path(config.cwd) == workspace
 
 
@@ -264,7 +282,9 @@ class _RecordingProvider(BaseHTTPRequestHandler):
     runtime cair de imediato no `POST` HTTP, sem os retries de backoff. O
     prewarm da thread recebe `500`: um `426` já no prewarm desligaria o
     WebSocket antes de o turno montar o `input` e pularia ramos que só rodam
-    enquanto o WebSocket segue ativo, como o de `configuration_update`.
+    enquanto o WebSocket segue ativo. O prewarm recusado não fixa o effort da
+    thread; o aceito é o de
+    `test_prewarm_aceito_nao_troca_o_effort_do_turno`.
     """
 
     protocol_version = "HTTP/1.1"
@@ -544,40 +564,23 @@ def test_request_to_model_sends_each_message_once(tmp_path, monkeypatch):
     )
 
 
-def _configuration_updates(raw):
-    return [item for item in json.loads(raw)["input"] if item.get("type") == "configuration_update"]
+@pytest.mark.parametrize(
+    ("field", "tool"),
+    [("defer_environment_context", "environment_info"), ("pathless_host_skills", "skills")],
+)
+def test_catalog_field_off_removes_tool_offered_by_runtime(tmp_path, monkeypatch, field, tool):
+    """O campo que o provider zera no catálogo põe a ferramenta no request quando ligado.
 
-
-def test_request_ao_provider_openai_nao_repete_o_effort_em_configuration_update(
-    tmp_path, monkeypatch
-):
-    """O `input` que vai ao provider OpenAI não traz item `configuration_update`.
-
-    Com `reasoning_effort_override` ligada, o runtime repete nesse item o effort
-    que o request já leva em `reasoning`, mas só com o provider OpenAI e modelo
-    com `supports_reasoning_effort_updates`; o provider `mock` dos outros
-    testes não passa por esse ramo. O segundo request, com a flag
-    ligada, confere que o teste alcança o ramo e que o override ainda faz
-    diferença no runtime fixado.
+    Nenhum modelo do catálogo embutido liga estes campos, e a varredura dos
+    modelos não os alcança; o servidor pode mandá-los ligados.
     """
-    slug = next(
-        model["slug"]
-        for model in _load_bundled_models()
-        if model.get("supports_reasoning_effort_updates")
-    )
+    slug = _one_model_per_request_shape()[0]
+    assert codex_provider._CATALOG_TOOL_FIELDS[field] is False
+    monkeypatch.setitem(codex_provider._CATALOG_TOOL_FIELDS, field, True)
 
-    raw = _request_to_model(tmp_path, monkeypatch, slug, openai=True)
-    assert _configuration_updates(raw) == []
+    raw = _request_to_model(tmp_path, monkeypatch, slug)
 
-    flag_on = _without_override("features.reasoning_effort_override=false")
-    raw = _request_to_model(tmp_path, monkeypatch, slug, overrides=flag_on, openai=True)
-    assert _configuration_updates(raw), (
-        "O runtime fixado não manda mais `configuration_update` com "
-        "`reasoning_effort_override` ligada: confira o que a flag faz agora e, se ela não "
-        "muda mais o request, tire `features.reasoning_effort_override=false` de "
-        "`_CODEX_CONFIG_OVERRIDES`, ponha a flag em `_REVIEWED_ENABLED_FEATURES` e tire "
-        "este segundo request."
-    )
+    assert tool in _offered_tools(_tool_lists(json.loads(raw), []))
 
 
 def test_request_ao_provider_openai_oferece_so_ferramentas_revisadas_e_nao_repete_mensagem(
@@ -902,6 +905,104 @@ def test_app_server_libera_os_websockets_entre_lotes(tmp_path, monkeypatch):
 
     asyncio.run(executar())
     assert len(geracoes) == len(set(geracoes)) == 12
+
+
+def _request_depois_do_prewarm(tmp_path, monkeypatch, slug, effort, overrides):
+    """Request do turno que começa com o prewarm da thread já aceito pelo modelo.
+
+    O prewarm e o turno correm entre si, e o `thread_start` do teste só devolve
+    a thread depois de o prewarm dela chegar ao servidor. A espera é pelo id da
+    thread, porque o prewarm da sonda da abertura pode chegar no mesmo intervalo.
+    """
+    prewarms = set()
+    chegou = threading.Condition()
+    turnos = []
+    thread_start = openai_codex.Codex.thread_start
+
+    def thread_start_com_prewarm(*args, **kwargs):
+        thread = thread_start(*args, **kwargs)
+        with chegou:
+            assert chegou.wait_for(lambda: thread.id in prewarms, timeout=10), (
+                "o runtime não mandou o prewarm da thread"
+            )
+        return thread
+
+    async def responder(conexao):
+        with contextlib.suppress(ConnectionClosed):
+            async for mensagem in conexao:
+                pedido = json.loads(mensagem)
+                if pedido.get("generate", True):
+                    turnos.append(pedido)
+                else:
+                    with chegou:
+                        prewarms.add(pedido["prompt_cache_key"])
+                        chegou.notify_all()
+                for evento in _eventos_de_resposta():
+                    await conexao.send(json.dumps(evento))
+
+    def executar_linha(porta):
+        run_path = Path(tempfile.mkdtemp(dir=tmp_path))
+        config = _use_local_model_provider(
+            monkeypatch,
+            run_path,
+            f"http://127.0.0.1:{porta}/v1",
+            model=slug,
+            overrides=overrides,
+            openai=True,
+        )
+        config = dataclasses.replace(config, model_kwargs={"effort": effort})
+        with codex_provider.open_codex_backend(config, _Answer, "{texto}") as backend:
+            monkeypatch.setattr(openai_codex.Codex, "thread_start", thread_start_com_prewarm)
+            assert backend.invoke("oi")["data"] == {"resposta": "ok"}
+
+    async def executar():
+        async with serve(responder, "127.0.0.1", 0) as servidor:
+            porta = servidor.sockets[0].getsockname()[1]
+            await asyncio.to_thread(executar_linha, porta)
+
+    try:
+        asyncio.run(executar())
+    finally:
+        monkeypatch.undo()
+    (turno,) = turnos
+    return turno
+
+
+def test_prewarm_aceito_nao_troca_o_effort_do_turno(tmp_path, monkeypatch):
+    """O turno leva em `reasoning` o effort pedido, também depois do prewarm.
+
+    O prewarm sai com o effort padrão do modelo. Com `reasoning_effort_override`
+    ligada, o runtime repete esse effort no turno e põe o pedido num item
+    `configuration_update`, só com o provider OpenAI e modelo com
+    `supports_reasoning_effort_updates`. O segundo request, com a flag ligada,
+    confere que o teste alcança esse ramo e que o override ainda faz diferença
+    no runtime fixado.
+    """
+    modelo = next(
+        model for model in _load_bundled_models() if model.get("supports_reasoning_effort_updates")
+    )
+    padrao = modelo["default_reasoning_level"]
+    effort = "high"
+    assert padrao != effort
+
+    def efforts(overrides):
+        turno = _request_depois_do_prewarm(tmp_path, monkeypatch, modelo["slug"], effort, overrides)
+        trocas = [
+            item["reasoning"]["effort"]
+            for item in turno["input"]
+            if item.get("type") == "configuration_update"
+        ]
+        return turno["reasoning"]["effort"], trocas
+
+    assert efforts(_CODEX_CONFIG_OVERRIDES) == (effort, [])
+
+    flag_on = _without_override("features.reasoning_effort_override=false")
+    assert efforts(flag_on) == (padrao, [effort]), (
+        "O runtime fixado não troca mais o effort do turno com `reasoning_effort_override` "
+        "ligada: confira o que a flag faz agora e, se ela não muda mais o request, tire "
+        "`features.reasoning_effort_override=false` de `_CODEX_CONFIG_OVERRIDES`, ponha a "
+        "flag em `_REVIEWED_ENABLED_FEATURES` e tire este segundo request."
+    )
 
 
 def _eventos_pelo_texto(pedido):
