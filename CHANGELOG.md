@@ -7,6 +7,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
 ### Alterado
 
 - No `codex`, a resposta vazia ou recusada pelo modelo Pydantic levanta `ProviderRejectedOutputError`, e não mais `ProviderOutputError`, e é tentada de novo até `max_retries` vezes. (#193)
@@ -692,10 +694,11 @@ Primeira versão publicada no PyPI depois da 0.6.0; a 0.7.0 e a 0.7.1 não foram
 
 ---
 
-[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.14.0...HEAD
-[0.14.0]: https://github.com/bdcdo/dataframeit/compare/v0.13.0...v0.14.0
-[0.13.0]: https://github.com/bdcdo/dataframeit/compare/v0.12.0...v0.13.0
-[0.12.0]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...v0.12.0
+[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/bdcdo/dataframeit/compare/3c6ec53f41e1280433cbc2464a6761a00fc4d64d...v0.15.0
+[0.14.0]: https://github.com/bdcdo/dataframeit/compare/99b0559210c24e03f5b2c381183bd9efa136f926...3c6ec53f41e1280433cbc2464a6761a00fc4d64d
+[0.13.0]: https://github.com/bdcdo/dataframeit/compare/26f0123b489a296d1fe2bc22ee0436b2252724d8...99b0559210c24e03f5b2c381183bd9efa136f926
+[0.12.0]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...26f0123b489a296d1fe2bc22ee0436b2252724d8
 [0.11.1]: https://github.com/bdcdo/dataframeit/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/bdcdo/dataframeit/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/bdcdo/dataframeit/compare/v0.9.0...v0.10.0
