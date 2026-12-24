@@ -911,15 +911,20 @@ def _request_depois_do_prewarm(tmp_path, monkeypatch, slug, effort, overrides):
     """Request do turno que começa com o prewarm da thread já aceito pelo modelo.
 
     O prewarm e o turno correm entre si, e o `thread_start` do teste só devolve
-    a thread depois de o prewarm dela chegar ao servidor.
+    a thread depois de o prewarm dela chegar ao servidor. A espera é pelo id da
+    thread, porque o prewarm da sonda da abertura pode chegar no mesmo intervalo.
     """
-    prewarms = threading.Semaphore(0)
+    prewarms = set()
+    chegou = threading.Condition()
     turnos = []
     thread_start = openai_codex.Codex.thread_start
 
     def thread_start_com_prewarm(*args, **kwargs):
         thread = thread_start(*args, **kwargs)
-        assert prewarms.acquire(timeout=10), "o runtime não mandou o prewarm da thread"
+        with chegou:
+            assert chegou.wait_for(lambda: thread.id in prewarms, timeout=10), (
+                "o runtime não mandou o prewarm da thread"
+            )
         return thread
 
     async def responder(conexao):
@@ -929,7 +934,9 @@ def _request_depois_do_prewarm(tmp_path, monkeypatch, slug, effort, overrides):
                 if pedido.get("generate", True):
                     turnos.append(pedido)
                 else:
-                    prewarms.release()
+                    with chegou:
+                        prewarms.add(pedido["prompt_cache_key"])
+                        chegou.notify_all()
                 for evento in _eventos_de_resposta():
                     await conexao.send(json.dumps(evento))
 
