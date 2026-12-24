@@ -42,7 +42,8 @@ def _processos(marcador: str) -> int | None:
     if sys.platform == "win32":
         return None
     ps = subprocess.Popen(
-        ["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "command="],  # noqa: S607 (ps do sistema)
+        # Sem `-ww`, o `ps` fora de um terminal corta o comando em `COLUMNS`.
+        ["ps", "-ww", "-A", "-o", "pid=", "-o", "ppid=", "-o", "command="],  # noqa: S607 (ps do sistema)
         stdout=subprocess.PIPE,
         text=True,
     )
