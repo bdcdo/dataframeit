@@ -2801,6 +2801,8 @@ class TestAberturaDoCliente:
         fechamentos = []
 
         class ClienteSemProc:
+            _router = SimpleNamespace()
+
             def close(self) -> None:
                 fechamentos.append(self)
 

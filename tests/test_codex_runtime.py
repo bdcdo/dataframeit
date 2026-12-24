@@ -1,6 +1,7 @@
 """Integração local com o runtime empacotado pelo SDK Codex."""
 
 import asyncio
+import concurrent.futures
 import contextlib
 import dataclasses
 import functools
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from auxiliares_de_recursos import confere_recursos_por_lote
 from pydantic import BaseModel
 from typing_extensions import override
 from websockets.asyncio.server import serve
@@ -842,12 +844,14 @@ def test_falha_ao_criar_o_cliente_de_protocolo_sobe_sem_processo(tmp_path, monke
     assert processos == []
 
 
-def _eventos_de_resposta():
+def _eventos_de_resposta(resposta=None):
+    """Eventos do modelo que respondem `resposta`, por padrão a que o schema aceita."""
+    texto = json.dumps({"resposta": "ok"} if resposta is None else resposta)
     mensagem = {
         "type": "message",
         "role": "assistant",
         "id": "msg_1",
-        "content": [{"type": "output_text", "text": json.dumps({"resposta": "ok"})}],
+        "content": [{"type": "output_text", "text": texto}],
     }
     uso = {
         "input_tokens": 1,
@@ -898,6 +902,86 @@ def test_app_server_libera_os_websockets_entre_lotes(tmp_path, monkeypatch):
 
     asyncio.run(executar())
     assert len(geracoes) == len(set(geracoes)) == 12
+
+
+def _eventos_pelo_texto(pedido):
+    """Eventos da resposta do modelo, pelo caminho que o texto da linha pede.
+
+    A `recusa` responde fora do schema; o `erro` falha a resposta, e o turno
+    termina `failed`; a `lenta` não responde, e a tentativa estoura o prazo.
+    """
+    if "lenta-" in pedido:
+        return ()
+    if "erro-" in pedido:
+        erro = {"code": "invalid_prompt", "message": "pedido recusado"}
+        return (
+            {"type": "response.created", "response": {"id": "resp_1"}},
+            {"type": "response.failed", "response": {"id": "resp_1", "error": erro}},
+        )
+    return _eventos_de_resposta({"outra": 1} if "recusa-" in pedido else None)
+
+
+def test_app_server_nao_acumula_recursos_entre_lotes(tmp_path, monkeypatch):
+    """Sucesso, recusa, turno que falha e prazo estourado não acumulam recursos entre lotes.
+
+    Além das medidas de `confere_recursos_por_lote`, o roteador do SDK não
+    guarda notificação, turno nem pedido das tentativas que terminaram, e o
+    app-server não segura a conexão com o modelo de uma tentativa encerrada.
+    O backend roda fora do loop do servidor, que segue respondendo.
+    """
+
+    async def responder(conexao):
+        with contextlib.suppress(ConnectionClosed):
+            async for pedido in conexao:
+                for evento in _eventos_pelo_texto(pedido):
+                    await conexao.send(json.dumps(evento))
+
+    def executar_lotes(servidor):
+        porta = servidor.sockets[0].getsockname()[1]
+        config = _use_local_model_provider(
+            monkeypatch, tmp_path, f"http://127.0.0.1:{porta}/v1", openai=True
+        )
+        config = dataclasses.replace(config, model_kwargs={"effort": "low", "timeout": 2})
+        with codex_provider.open_codex_backend(config, _Answer, "{texto}") as backend:
+            roteador = backend._client._client._router
+
+            def lote(numero):
+                linhas = [
+                    f"{caminho}-{numero}-{i}"
+                    for caminho in ("ok", "recusa", "erro", "lenta")
+                    for i in range(3)
+                ]
+                # O aviso do turno que falha sai na thread de cada linha, e o filtro
+                # do lote, global, vale para todas.
+                with (
+                    warnings.catch_warnings(),
+                    concurrent.futures.ThreadPoolExecutor(len(linhas)) as pool,
+                ):
+                    warnings.filterwarnings("ignore", "Erro não-recuperável", UserWarning)
+                    futuros = {texto: pool.submit(backend.invoke, texto) for texto in linhas}
+                for texto, futuro in futuros.items():
+                    if texto.startswith("ok"):
+                        assert futuro.result()["data"] == {"resposta": "ok"}
+                    else:
+                        assert isinstance(futuro.exception(), ProviderError), texto
+
+            def extras():
+                return {
+                    "notificacoes_globais": roteador._global_notifications.qsize(),
+                    "turnos": len(roteador._turn_states),
+                    "pedidos": len(roteador._response_waiters),
+                    "conexoes_com_o_modelo": len(servidor.connections),
+                }
+
+            confere_recursos_por_lote(
+                lote, marcador=os.fspath(tmp_path), extras=extras, acomodacao=10
+            )
+
+    async def executar():
+        async with serve(responder, "127.0.0.1", 0) as servidor:
+            await asyncio.to_thread(executar_lotes, servidor)
+
+    asyncio.run(executar())
 
 
 def _evento_sse(evento):

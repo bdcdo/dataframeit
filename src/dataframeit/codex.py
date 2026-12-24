@@ -8,6 +8,7 @@ import errno
 import functools
 import json
 import os
+import queue
 import re
 import subprocess
 import tempfile
@@ -784,6 +785,12 @@ def _open_client(codex_config: CodexConfig) -> Codex:
     do SDK, e a que falha volta a deixar stdout e stderr abertos e, no Ctrl+C
     com o cliente em outro nome, o app-server vivo; os testes de falha na
     abertura reprovam.
+
+    No mesmo ponto, a fila de notificações sem turno do roteador, ainda sem o
+    leitor do stdout, dá lugar a `_DiscardedNotifications`. Se o SDK guardar o
+    roteador com outro nome, toda abertura falha com `AttributeError`; se
+    guardar a fila com outro nome, a troca não tem efeito, e a medida de
+    memória de `test_app_server_nao_acumula_recursos_entre_lotes` reprova.
     """
     from openai_codex import Codex  # noqa: PLC0415 (extra codex opcional)
 
@@ -803,9 +810,27 @@ def _open_client(codex_config: CodexConfig) -> Codex:
         def __setattr__(self, name: str, value: Any) -> None:
             if name == "_client":
                 value.close = functools.partial(_close_sdk_client, value, value.close)
+                value._router._global_notifications = _DiscardedNotifications()  # noqa: SLF001 (ver _DiscardedNotifications)
             super().__setattr__(name, value)
 
     return _Codex(codex_config)
+
+
+class _DiscardedNotifications(queue.Queue[Any]):
+    """Fila de notificações sem turno que não guarda nada.
+
+    O roteador do SDK põe nela toda notificação que não traz `turnId`, como
+    `thread/started`, `thread/status/changed` e `thread/closed`, cerca de seis
+    por tentativa, e só `next_notification` a consome. O backend não usa
+    nenhuma delas, e a fila do SDK, sem limite, cresceria com o total de linhas
+    até o fechamento do cliente. O erro que o `fail_all` põe nela acordaria só
+    quem espera em `next_notification`. A fila é atributo privado do roteador,
+    fixado em versão exata no extra `codex`.
+    """
+
+    @override
+    def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+        pass
 
 
 def _close_sdk_client(sdk_client: CodexClient, close: Callable[[], None]) -> None:

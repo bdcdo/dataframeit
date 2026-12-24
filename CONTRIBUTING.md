@@ -355,9 +355,32 @@ Limites conhecidos:
 - As threads daemon do Codex e o `threading.Timer` não seguram a saída do interpretador; o `Thread.start` delas tem a mesma janela, mas a thread que trava nele não roda linha nem é esperada.
 - Injetar o `KeyboardInterrupt` por `sys.settrace` num callback de `weakref` faz o interpretador descartá-lo ("Exception ignored"). O auxiliar desliga o coletor de ciclos durante a execução vigiada para que nenhum callback desses rode dentro dos passos contados; o callback disparado pela contagem de referências não é coberto, e nenhum passo vigiado hoje o dispara.
 
+### Recursos por tentativa
+
+Cada linha passa por uma ou mais tentativas, e cada tentativa abre recursos no backend: o `antigravity` roda um processo do CLI numa pasta temporária; o `claude_code` roda o CLI do Claude Code pelo `claude-agent-sdk`, num event loop próprio; o `codex` abre uma thread efêmera no app-server, que conversa com o modelo por um WebSocket, e threads daemon para o prazo, a descarga e a interrupção do turno. O que vale para a execução inteira, como o app-server do Codex, o cliente do LangChain e as threads do laço paralelo, abre uma vez e fecha no fim.
+
+Estado-alvo:
+
+- O que uma tentativa abre (conexão, processo e os filhos dele, thread, item em fila ou cache) é liberado ao fim dela, por qualquer caminho: sucesso, resposta recusada, erro, nova tentativa, prazo estourado e Ctrl-C.
+- O uso de recursos de uma execução depende de `parallel_requests`, e não do total de linhas.
+- Fila ou cache de um SDK que guarda algo por tentativa sem que o backend o leia não acumula, como a fila de notificações sem turno do roteador do `openai-codex`, trocada na abertura do cliente por uma que não guarda nada (`_DiscardedNotifications`, `codex.py`).
+- Backend novo, ou caminho novo de um backend, entra na guarda de `tests/auxiliares_de_recursos.py`: `confere_recursos_por_lote` roda 3 lotes iguais e, depois de cada um, mede as threads vivas, os descritores abertos, os processos descendentes ou que citam a pasta do teste, a memória alocada (`tracemalloc`, depois do `gc.collect()`) e as estruturas internas que o teste passar; o último lote não passa do primeiro além de uma folga constante.
+
+Definição de pronto:
+
+- [x] O Codex libera a conexão com o modelo de cada thread efêmera assim que ela fica inativa (`test_app_server_libera_os_websockets_entre_lotes`).
+- [x] O Codex não acumula notificação, turno, pedido, conexão com o modelo, thread, descritor, processo ou memória entre lotes com sucesso, resposta recusada, turno que falha e prazo estourado (`test_app_server_nao_acumula_recursos_entre_lotes`).
+- [x] O Claude Code e o Antigravity, com CLIs falsos de verdade, não acumulam recursos entre lotes com sucesso, resposta recusada, erro do CLI e, no Antigravity, prazo estourado (`test_claude_code_nao_acumula_recursos_entre_lotes`, `test_antigravity_nao_acumula_recursos_entre_lotes`).
+
+Limites conhecidos:
+
+- No prazo estourado do `antigravity`, o `subprocess.run` mata só o processo do CLI, e um neto que ele tenha aberto fica órfão; no Windows, onde o `subprocess.run` lê a saída de novo depois do `kill`, o neto que herdou o stdout ainda prende a tentativa até sair (`test_antigravity_no_prazo_estourado_deixa_os_netos_do_cli`, `xfail` estrito). Com o comando que o backend monta, o `agy` 1.6.3 roda o language server no próprio processo e, sem login, não abriu subprocesso; com login, os servidores MCP de plugins e da configuração do usuário são processos à parte, e isso não foi verificado. Matar o grupo de processos pediria `start_new_session` e `killpg` em POSIX e um job object no Windows. O mesmo vale para o `agy login --status` e para o `codex debug models`, mas cada um roda uma vez por execução.
+- O aviso emitido na chamada do usuário a partir da thread de uma linha (`_warn_at_user`, `core.py`) entra no `__warningregistry__` do módulo que chamou `dataframeit()`, uma entrada por texto distinto. São de KB a poucos MB, e o registro é do usuário.
+- A guarda não mede processos e descritores no Windows, onde não há `ps` nem `/dev/fd`; o job `codex-windows` roda o teste do Codex só com as threads, a memória e as estruturas do SDK.
+
 ### Suíte de testes
 
-Os testes ficam em `tests/`, com as fixtures comuns em `tests/conftest.py` e os auxiliares compartilhados em módulos `tests/auxiliares_de_*.py` (`auxiliares_de_busca.py`, `auxiliares_de_caixa.py`, `auxiliares_de_execucao.py` e `auxiliares_de_interrupcao.py`). A fixture `autouse` `_sem_validacao_de_dependencias` do `conftest.py` desliga o preflight de dependências (`validate_provider_dependencies` e `validate_search_dependencies`) em `core.dataframeit`: os testes das próprias validações chamam as funções de `dataframeit.errors` direto, e os que conferem a chamada pelo core instalam o próprio mock sobre o da fixture.
+Os testes ficam em `tests/`, com as fixtures comuns em `tests/conftest.py` e os auxiliares compartilhados em módulos `tests/auxiliares_de_*.py` (`auxiliares_de_busca.py`, `auxiliares_de_caixa.py`, `auxiliares_de_execucao.py`, `auxiliares_de_interrupcao.py` e `auxiliares_de_recursos.py`). A fixture `autouse` `_sem_validacao_de_dependencias` do `conftest.py` desliga o preflight de dependências (`validate_provider_dependencies` e `validate_search_dependencies`) em `core.dataframeit`: os testes das próprias validações chamam as funções de `dataframeit.errors` direto, e os que conferem a chamada pelo core instalam o próprio mock sobre o da fixture.
 
 Estado-alvo:
 
@@ -370,7 +393,7 @@ Estado-alvo:
 Definição de pronto:
 
 - [x] A fixture `_sem_validacao_de_dependencias` do `conftest.py` desliga o preflight no core e nenhum teste repete `patch("dataframeit.core.validate_*_dependencies")` sem `as` (`test_nenhum_teste_repete_patch_de_validate_dependencies_ja_coberto_pelo_conftest`).
-- [x] Os auxiliares compartilhados moram em `tests/auxiliares_de_busca.py`, `tests/auxiliares_de_caixa.py`, `tests/auxiliares_de_execucao.py` e `tests/auxiliares_de_interrupcao.py`, sem cópias idênticas de auxiliares de nível de módulo entre arquivos (`test_nenhum_auxiliar_de_nivel_de_modulo_tem_copia_identica_em_outro_arquivo`).
+- [x] Os auxiliares compartilhados moram em `tests/auxiliares_de_busca.py`, `tests/auxiliares_de_caixa.py`, `tests/auxiliares_de_execucao.py`, `tests/auxiliares_de_interrupcao.py` e `tests/auxiliares_de_recursos.py`, sem cópias idênticas de auxiliares de nível de módulo entre arquivos (`test_nenhum_auxiliar_de_nivel_de_modulo_tem_copia_identica_em_outro_arquivo`).
 - [x] As configurações `LLMConfig`/`SearchConfig` e as respostas do agente falso dos testes de busca saem de `config_de_teste`, `config_de_busca` e `resposta_do_agente`.
 - [x] Os testes de `validate_search_dependencies` ficam todos em `tests/test_search_providers.py`, com uma tabela única (`_PROVEDORES_DE_BUSCA`) e as mesmas asserções para Tavily e Exa (pacote ausente, chave ausente com título e variável, caminho feliz).
 - [x] O `vulture` não acusa código sem uso em `src/`, e nenhuma função ou classe dos módulos `tests/auxiliares_de_*.py` fica sem uso.
