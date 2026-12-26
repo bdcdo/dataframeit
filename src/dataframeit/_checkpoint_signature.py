@@ -53,6 +53,7 @@ _CREDENTIAL_MODEL_KWARGS = frozenset(
         "auth_token",
         "anthropic_auth_token",
         "access_token",
+        "credential",
         "credentials",
         "azure_ad_token",
         "azure_ad_token_provider",
@@ -67,7 +68,7 @@ _CREDENTIAL_MODEL_KWARGS = frozenset(
 
 def _is_credential(key: str) -> bool:
     """Se a chave de model_kwargs só dá acesso ao provider, como a `openai_api_key`."""
-    return key in _CREDENTIAL_MODEL_KWARGS or key.endswith("_api_key")
+    return key in _CREDENTIAL_MODEL_KWARGS or key.endswith(("_api_key", "_api_token"))
 
 
 def _run_signature(  # noqa: PLR0913 (cada parâmetro muda o que a execução responde)
