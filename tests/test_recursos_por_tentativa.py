@@ -106,8 +106,20 @@ def agy_falso(tmp_path, monkeypatch):
 
 
 def _lotes_do_agy(pasta: Path, caminhos: tuple[str, ...]):
-    config = config_de_teste(provider="antigravity", max_retries=2, model_kwargs={"timeout": 1})
-    _confere(agy.antigravity_backend(config, _Resposta, "{texto}"), pasta, caminhos)
+    """Roda os lotes com 1 s de prazo, e 0,2 s na `lenta`.
+
+    A `lenta` estoura qualquer prazo. As demais precisam de folga para o CLI
+    falso subir, e a `neta`, também para abrir o neto antes do `kill`.
+    """
+
+    def invocador(prazo: float):
+        config = config_de_teste(
+            provider="antigravity", max_retries=2, model_kwargs={"timeout": prazo}
+        )
+        return agy.antigravity_backend(config, _Resposta, "{texto}")
+
+    normal, curto = invocador(1), invocador(0.2)
+    _confere(lambda t: (curto if t.startswith("lenta-") else normal)(t), pasta, caminhos)
 
 
 def test_antigravity_nao_acumula_recursos_entre_lotes(agy_falso):
