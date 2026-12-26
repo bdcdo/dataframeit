@@ -7,6 +7,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-26
+
 ### Alterado
 
 - Com `openai`, do GPT-5.6 em diante, a parte fixa do prompt vai marcada com `prompt_cache_breakpoint`, e a chamada direta usa `prompt_cache_options` com `mode: "explicit"`: as linhas leem do cache a parte fixa e deixam de pagar a gravação do texto da linha. O agente de busca mantém o modo padrão, em que cada passo lê a conversa do anterior. No Azure e em outra `base_url`, a marca vai quando o usuário passa `prompt_cache_options` em `model_kwargs`, que não entra na assinatura do checkpoint: o gravado antes com essa opção não é retomado. (#476)
@@ -22,6 +24,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- `submit_batch()` envia as linhas num lote do Azure OpenAI (Global Batch ou Data Zone Batch), e `BatchJob.collect()` grava as respostas no checkpoint. Repetir o envio com os mesmos argumentos devolve o lote já enviado. As exceções são `BatchError` e `BatchNotReadyError`. (#475)
 - Guia do processamento Flex, com o passo a passo no Azure, os modelos que o têm, os parâmetros de espera e como conferir o tier que atendeu. (#474)
 
 ### Corrigido
@@ -715,8 +718,9 @@ Primeira versão publicada no PyPI depois da 0.6.0; a 0.7.0 e a 0.7.1 não foram
 
 ---
 
-[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.15.0...HEAD
-[0.15.0]: https://github.com/bdcdo/dataframeit/compare/3c6ec53f41e1280433cbc2464a6761a00fc4d64d...v0.15.0
+[Unreleased]: https://github.com/bdcdo/dataframeit/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/bdcdo/dataframeit/compare/630c62961f2ee88351ce60ac3f18086eb81bc446...v0.16.0
+[0.15.0]: https://github.com/bdcdo/dataframeit/compare/3c6ec53f41e1280433cbc2464a6761a00fc4d64d...630c62961f2ee88351ce60ac3f18086eb81bc446
 [0.14.0]: https://github.com/bdcdo/dataframeit/compare/99b0559210c24e03f5b2c381183bd9efa136f926...3c6ec53f41e1280433cbc2464a6761a00fc4d64d
 [0.13.0]: https://github.com/bdcdo/dataframeit/compare/26f0123b489a296d1fe2bc22ee0436b2252724d8...99b0559210c24e03f5b2c381183bd9efa136f926
 [0.12.0]: https://github.com/bdcdo/dataframeit/compare/v0.11.1...26f0123b489a296d1fe2bc22ee0436b2252724d8

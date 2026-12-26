@@ -324,6 +324,24 @@ With `resume=True` (default), rows with status `'error'` are not redone. To redo
 
 ---
 
+## Azure OpenAI Batch
+
+Half the price, with a 24-hour target. Repeating `submit_batch` with the same arguments returns the batch already sent. See [Azure OpenAI Batch](../guides/azure-batch.md).
+
+```python
+from dataframeit import submit_batch
+
+job = submit_batch(
+    df, Model, PROMPT,
+    model='gpt-5.4-mini',
+    checkpoint_path='batch.parquet',
+    model_kwargs={'azure_deployment': '<global-batch-deployment>'},
+)
+result = job.collect(wait=True)
+```
+
+---
+
 ## Prompt Template
 
 ```python

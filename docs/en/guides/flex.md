@@ -130,7 +130,7 @@ For a model outside the list, Azure responds 400 and does not fall back to the n
 
 ### Flex or batch
 
-The model decides: on the same date, Azure's Flex and Batch lists for OpenAI models do not overlap. Flex starts at GPT-5.6, and Batch goes up to GPT-5.4.
+The model decides: on the same date, Azure's Flex and Batch lists for OpenAI models do not overlap. Flex starts at GPT-5.6, and Batch goes up to GPT-5.4. The batch also charges half the price, but its target is 24 hours: see [Azure OpenAI Batch](azure-batch.md).
 
 ## OpenAI
 

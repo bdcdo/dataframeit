@@ -389,6 +389,8 @@ result = dataframeit(
 - Pass the model ID in `model` and the deployment name in `azure_deployment`. langchain-openai uses the ID to choose between Chat Completions and the Responses API: with GPT-6, the search agent goes through the Responses API, and there `dataframeit` sends the deployment name instead of the ID. Without `azure_deployment`, `model` is the deployment name.
 - The API version (`OPENAI_API_VERSION` or `api_version`) changes often, and the Responses API needs a version that has it. Check the latest one at [aka.ms/azure-openai-api-versions](https://aka.ms/azure-openai-api-versions). To avoid depending on the version, use the [v1 endpoint](#v1-endpoint); `azure_openai` with `api_version='v1'` does not reach it.
 
+For large datasets with no rush, [Azure OpenAI Batch](azure-batch.md) costs half the price.
+
 ### v1 endpoint
 
 The resource's v1 endpoint follows the OpenAI API, without a version, and Microsoft recommends it for new integrations. Use `provider='openai'` with the resource's `base_url` and the deployment name in `model`:

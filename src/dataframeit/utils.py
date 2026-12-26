@@ -1558,6 +1558,11 @@ def _signature_path(path: Path) -> Path:
     return Path(f"{path}.dataframeit.json")
 
 
+def _batch_state_path(path: Path) -> Path:
+    """Arquivo que existe, ao lado do checkpoint, enquanto há um lote por recolher."""
+    return Path(f"{path}.batch.json")
+
+
 def _read_checkpoint_signature(path: Path) -> dict[str, Any] | None:
     try:
         meta = json.loads(_signature_path(path).read_bytes())
@@ -2496,6 +2501,12 @@ def _user_stacklevel() -> int:  # pragma: no mutate block
             frame.f_code.co_name == "dataframeit"
             and frame.f_globals.get("__name__") == f"{__package__}.core"
         ):
+            # `submit_batch` e `collect` chamam a função pública por dentro do pacote.
+            while (
+                frame.f_back is not None
+                and frame.f_back.f_globals.get("__name__") == f"{__package__}.batch"
+            ):
+                frame, level = frame.f_back, level + 1
             return level + 1
         if (
             frame.f_code.co_name == "x_dataframeit__mutmut_orig"

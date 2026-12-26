@@ -25,6 +25,7 @@ _CAMADAS = (
     {"conditional", "llm"},
     {"_checkpoint_signature", "agent", "antigravity", "claude_code", "codex"},
     {"core"},
+    {"batch"},
     {"__init__"},
 )
 

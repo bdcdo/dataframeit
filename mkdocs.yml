@@ -81,6 +81,7 @@ plugins:
             Busca Web: Web Search
             Provedores: Providers
             Processamento Flex: Flex Processing
+            Lote no Azure OpenAI: Azure OpenAI Batch
             Perguntas Frequentes: FAQ
             Referência: Reference
             API: API
@@ -128,6 +129,7 @@ nav:
     - Busca Web: guides/web-search.md
     - Provedores: guides/providers.md
     - Processamento Flex: guides/flex.md
+    - Lote no Azure OpenAI: guides/azure-batch.md
     - Perguntas Frequentes: guides/faq.md
   - Referência:
     - API: reference/api.md

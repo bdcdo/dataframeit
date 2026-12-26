@@ -285,6 +285,8 @@ result = dataframeit(
 
 ### For Economy
 
+On Azure OpenAI, the [batch](azure-batch.md) costs half the price, with a 24-hour target.
+
 ```python
 result = dataframeit(
     df,
