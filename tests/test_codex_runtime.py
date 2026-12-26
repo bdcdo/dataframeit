@@ -681,8 +681,9 @@ def _interrompe_os_waits(processo, interrompidos):
     Cada um faz as vezes de um Ctrl+C a mais durante o fechamento. O sinal de
     verdade, mandado por um `threading.Timer`, chegaria fora do bloco se o
     temporizador atrasasse, e o `KeyboardInterrupt` derrubaria a sessão do
-    pytest. Os demais `wait` são os do processo. Devolve o `timeout` de cada
-    chamada, na ordem.
+    pytest. Os demais `wait` são os do processo. Os 2 s que o SDK dá ao processo
+    viram 0,2 s: só chega a esperá-los o processo parado com `SIGSTOP`, que não
+    sairia em prazo nenhum. Devolve o `timeout` de cada chamada, na ordem.
     """
     espera = processo.wait
     chamadas = []
@@ -691,7 +692,7 @@ def _interrompe_os_waits(processo, interrompidos):
         chamadas.append(timeout)
         if len(chamadas) in interrompidos:
             raise KeyboardInterrupt
-        return espera(timeout)
+        return espera(None if timeout is None else min(timeout, 0.2))
 
     processo.wait = interrompe
     return chamadas
@@ -1222,7 +1223,7 @@ def test_app_server_que_morre_no_turno_devolve_as_linhas_processadas(
     JUnit na propriedade `caminho_da_descarga`, com os valores de
     `_DescargaDaLinhaAbortada.caminho`. Ele depende da ordem entre a morte do
     processo e a escrita, que o teste não controla, e o teste passa em todos.
-    O job `codex-windows` roda o teste várias vezes e conta os caminhos.
+    O job `codex-windows` roda o teste 20 vezes e conta os caminhos.
     """
     handler = type(
         "Handler",
