@@ -5,24 +5,25 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import os
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
 import pytest
 from pydantic import BaseModel
 
-from dataframeit import core, dataframeit
+from dataframeit import _checkpoint_csv, core, dataframeit
 from dataframeit._checkpoint_csv import _BLOCK_ROWS, CsvPatcher
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-_N = 5 * _BLOCK_ROWS + 7
+_N = 9 * _BLOCK_ROWS + 7
 
 
 class _Cor(Enum):
@@ -101,8 +102,9 @@ def test_gravacoes_seguidas_saem_iguais_a_do_pandas(tmp_path: Path, *, em_ordem:
     ]
     gravador = _Gravador(tmp_path)
     reusos = []
-    for inicio in range(0, _N, 20):
-        for linha in linhas[inicio : inicio + 20]:
+    lote = 20 if em_ordem else 3
+    for inicio in range(0, _N, lote):
+        for linha in linhas[inicio : inicio + lote]:
             for coluna in ("a", "b", "c"):
                 df.at[linha, coluna] = valores[sorteio.integers(len(valores))]  # noqa: PD008
         reusos.append(gravador.grava(df))
@@ -110,7 +112,7 @@ def test_gravacoes_seguidas_saem_iguais_a_do_pandas(tmp_path: Path, *, em_ordem:
     assert reusos == [False, False] + [True] * (len(reusos) - 2)
 
 
-@pytest.mark.parametrize("coluna", ["texto", "n", "x", "quando", "fuso", "grupo", "nulavel"])
+@pytest.mark.parametrize("coluna", ["texto", "n", "x", "grupo", "nulavel"])
 def test_celula_de_entrada_trocada_durante_a_execucao_chega_ao_arquivo(
     tmp_path: Path, coluna: str
 ) -> None:
@@ -124,11 +126,23 @@ def test_celula_de_entrada_trocada_durante_a_execucao_chega_ao_arquivo(
     assert gravador.grava(df)
 
 
-def test_gravacao_sem_mudanca_copia_o_arquivo(tmp_path: Path) -> None:
+@pytest.mark.parametrize("coluna", ["quando", "fuso"])
+def test_data_de_entrada_trocada_volta_a_gravacao_do_pandas(tmp_path: Path, coluna: str) -> None:
+    """Uma hora com microssegundos muda o texto das outras datas da coluna."""
+    df = _entrada()
     gravador = _Gravador(tmp_path)
-    gravador.prepara(_entrada())
+    gravador.prepara(df)
+    df.loc[5, coluna] += pd.Timedelta(microseconds=7)
 
-    assert gravador.grava(_entrada())
+    assert not any(gravador.grava(df) for _ in range(3))
+
+
+def test_gravacao_sem_mudanca_copia_o_arquivo(tmp_path: Path) -> None:
+    df = _entrada()
+    gravador = _Gravador(tmp_path)
+    gravador.prepara(df)
+
+    assert gravador.grava(df)
 
 
 def test_arquivo_maior_que_o_pedaco_da_copia(
@@ -160,7 +174,53 @@ def test_arquivo_mexido_por_fora_e_regravado_inteiro(
     gravador.prepara(df)
     mexe(gravador.path)
 
-    assert [gravador.grava(df), gravador.grava(df)] == [False, True]
+    assert not any(gravador.grava(df) for _ in range(3))
+
+
+@pytest.mark.parametrize("falha", ["encolhe", "leitura"])
+def test_arquivo_anterior_que_falha_no_meio_da_copia_e_regravado_inteiro(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, falha: str
+) -> None:
+    df = _entrada()
+    gravador = _Gravador(tmp_path)
+    gravador.prepara(df)
+    abre = _checkpoint_csv._open_previous
+
+    def abre_e_estraga(path: Path, identity: tuple[int, int, int]) -> object:
+        arquivo = abre(path, identity)
+        if falha == "encolhe":
+            os.truncate(path, 10)
+            return arquivo
+        leitura = MagicMock(wraps=arquivo)
+        leitura.__enter__.return_value = leitura
+        leitura.__exit__.side_effect = lambda *_: arquivo.close()
+        leitura.read.side_effect = OSError("disco com defeito")
+        return leitura
+
+    monkeypatch.setattr(_checkpoint_csv, "_open_previous", abre_e_estraga)
+
+    assert not any(gravador.grava(df) for _ in range(3))
+
+
+def test_maioria_dos_blocos_trocada_volta_a_gravacao_do_pandas(tmp_path: Path) -> None:
+    df = _entrada()
+    gravador = _Gravador(tmp_path)
+    gravador.prepara(df)
+    df.loc[: _N // 2 + _BLOCK_ROWS, "a"] = "novo"
+
+    assert not any(gravador.grava(df) for _ in range(3))
+
+
+def test_coluna_que_deixa_de_ser_so_de_datas_muda_o_texto_das_ja_gravadas(tmp_path: Path) -> None:
+    """Só com meia-noite, o pandas grava a data sem a hora; com um texto ao lado, com ela."""
+    df = _entrada()
+    meia_noite = pd.Timestamp("2026-01-02").to_pydatetime()
+    gravador = _Gravador(tmp_path)
+    for inicio, celula in enumerate([meia_noite, meia_noite, "texto", "texto"]):
+        celulas = df["a"].tolist()
+        celulas[inicio * _BLOCK_ROWS : (inicio + 1) * _BLOCK_ROWS] = [celula] * _BLOCK_ROWS
+        df["a"] = pd.Series(celulas, dtype=object)
+        assert not gravador.grava(df)
 
 
 def test_coluna_nova_ou_de_outro_tipo_regrava_inteiro(tmp_path: Path) -> None:
@@ -232,7 +292,7 @@ def test_texto_que_o_utf8_recusa_da_o_erro_da_gravacao_inteira(tmp_path: Path) -
     assert str(por_blocos.value) == str(inteira.value)
     assert gravador.path.read_bytes() == antes
     df.loc[100, "a"] = "ok"
-    assert [gravador.grava(df), gravador.grava(df)] == [False, True]
+    assert not gravador.grava(df)
 
 
 def test_gravacao_que_nao_chegou_ao_fim_e_seguida_de_uma_inteira(tmp_path: Path) -> None:

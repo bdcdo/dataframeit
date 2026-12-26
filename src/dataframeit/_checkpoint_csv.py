@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import os
 from decimal import Decimal
 from operator import is_not
 from typing import TYPE_CHECKING, NamedTuple
@@ -14,6 +13,7 @@ import pandas as pd
 from pandas.api.types import is_numeric_dtype, is_object_dtype, is_string_dtype
 
 if TYPE_CHECKING:
+    import os
     from collections.abc import Callable
     from pathlib import Path
     from typing import BinaryIO
@@ -47,9 +47,14 @@ class CsvPatcher:
     refeitos, e os demais, copiados do arquivo anterior.
 
     A gravação volta a ser a do pandas quando a anterior não chegou ao fim
-    (`confirm`), quando o arquivo dela não é mais o que está no caminho ou
-    quando as colunas mudam. A célula nova de tipo fora de `_CELL_TYPES` deixa
-    a execução com a do pandas até o fim.
+    (`confirm`) ou quando as colunas mudam. Ela fica com a do pandas até o fim
+    da execução quando o texto de uma célula pode depender do resto da coluna
+    (`_independent_cells`), quando mais da metade dos blocos mudou, caso em
+    que copiar não compensa, e quando o arquivo anterior não se lê ou não é
+    mais o que está no caminho.
+
+    A célula de objetos conta como trocada quando guarda outro objeto: a lista
+    alterada no lugar depois de gravada não é vista.
     """
 
     def __init__(self) -> None:
@@ -76,13 +81,21 @@ class CsvPatcher:
         """
         last, self._last, self._unconfirmed = self._last, None, None
         if last is not None:
-            digest = self._patch(last, df, path, tmp, render)
-            if digest is not None:
-                return digest
+            try:
+                digest = self._patch(last, df, path, tmp, render)
+            except _CannotPatchError:
+                self._usable = False
+            else:
+                if digest is not None:
+                    return digest
         frame = render(df)
         frame.to_csv(tmp, index=False)
         if self._usable and self._written_once:
-            self._usable = all(map(_comparable, df.dtypes)) and self._index(df, frame, tmp)
+            self._usable = (
+                all(map(_comparable, df.dtypes))
+                and _independent_cells(df, frame)
+                and self._index(df, frame, tmp)
+            )
         self._written_once = True
         return None
 
@@ -110,18 +123,22 @@ class CsvPatcher:
         tmp: Path,
         render: Callable[[pd.DataFrame], pd.DataFrame],
     ) -> str | None:
-        """Grava `tmp` a partir do arquivo anterior e devolve o sha256, ou None se não dá."""
+        """Grava `tmp` a partir do arquivo anterior e devolve o sha256, ou None se as colunas mudaram."""
         columns = _snapshot(df)
-        if (
-            list(df.columns) != last.names
-            or [column.dtype for column in columns] != [column.dtype for column in last.columns]
-            or not path.exists()
-        ):
+        if list(df.columns) != last.names or [column.dtype for column in columns] != [
+            column.dtype for column in last.columns
+        ]:
             return None
         changed = np.zeros(len(df), dtype=bool)
         for new, old in zip(columns, last.columns, strict=True):
-            changed |= _changed(new, old)
+            rows = _changed(new, old)
+            # O pandas formata a coluna de data ou duração inteira junto.
+            if new.dtype.kind in "mM" and rows.any():
+                raise _CannotPatchError
+            changed |= rows
         dirty = np.unique(np.flatnonzero(changed) // _BLOCK_ROWS).tolist()
+        if 2 * len(dirty) >= len(last.offsets):
+            raise _CannotPatchError
         blocks: dict[int, bytes] = {}
         if dirty:
             rows = np.isin(np.arange(len(df)) // _BLOCK_ROWS, dirty)
@@ -132,18 +149,15 @@ class CsvPatcher:
                     block: _block_bytes(frame, position * _BLOCK_ROWS)
                     for position, block in enumerate(dirty)
                 }
-            except UnicodeEncodeError:
+            except UnicodeEncodeError as error:
                 # A gravação inteira levanta o mesmo erro, com a posição no arquivo dela.
-                return None
+                raise _CannotPatchError from error
             if not _independent_cells(part, frame):
-                self._usable = False
-                return None
+                raise _CannotPatchError
 
         digest = hashlib.sha256()
         offsets = [last.offsets[0]]
-        with path.open("rb") as source, tmp.open("wb") as target:
-            if _identity(os.fstat(source.fileno())) != last.file:
-                return None
+        with _open_previous(path, last.file) as source, tmp.open("wb") as target:
             copied = 0  # até onde do arquivo anterior já está em `target`
             for block in range(len(last.offsets) - 1):
                 start, end = last.offsets[block], last.offsets[block + 1]
@@ -159,6 +173,20 @@ class CsvPatcher:
         return digest.hexdigest()
 
 
+class _CannotPatchError(Exception):
+    """A execução não pode reaproveitar o arquivo anterior."""
+
+
+def _open_previous(path: Path, identity: tuple[int, int, int]) -> BinaryIO:
+    """Abre o arquivo anterior, que precisa ser o que esta execução gravou."""
+    try:
+        if _identity(path.stat()) == identity:
+            return path.open("rb")
+    except OSError as error:
+        raise _CannotPatchError from error
+    raise _CannotPatchError
+
+
 def _identity(stat: os.stat_result) -> tuple[int, int, int]:
     """O que distingue o arquivo gravado de outro no mesmo caminho; a troca de nome o mantém."""
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
@@ -169,10 +197,19 @@ def _block_bytes(frame: pd.DataFrame, start: int) -> bytes:
 
 
 def _copy(source: BinaryIO, target: BinaryIO, digest: hashlib._Hash, start: int, end: int) -> None:
-    """Copia os bytes de `start` a `end`, somando-os ao hash."""
+    """Copia os bytes de `start` a `end`, somando-os ao hash.
+
+    A falha de leitura e o arquivo que encolheu no meio da cópia são do arquivo
+    anterior, de que a gravação inteira não depende; a de escrita sobe.
+    """
     source.seek(start)
     while start < end:
-        chunk = source.read(min(_COPY_BYTES, end - start))
+        try:
+            chunk = source.read(min(_COPY_BYTES, end - start))
+        except OSError as error:
+            raise _CannotPatchError from error
+        if not chunk:
+            raise _CannotPatchError
         target.write(chunk)
         digest.update(chunk)
         start += len(chunk)
