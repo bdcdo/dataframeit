@@ -100,7 +100,7 @@ Execute os testes antes de finalizar alterações. O CI roda a mesma suíte no P
 uv run --extra dev pytest -n auto
 ```
 
-Numa máquina dividida com outras sessões, `-n 2` no lugar de `-n auto`. Sem `-n`, a suíte roda num processo só, que é o modo da depuração de um teste (o `--pdb` desliga o `-n auto` e recusa um número de workers) e do job `repeat`.
+Numa máquina dividida com outras sessões, `-n 2` no lugar de `-n auto`. Sem `-n`, a suíte roda num processo só, que é o modo da depuração de um teste (o `--pdb` desliga o `-n auto` e recusa um número de workers) e das passadas `ordem` e `inversa` do job `repeat`.
 
 Os testes não chamam provider de verdade e não precisam de chave de API. Os que dependem de um extra, como `--extra codex` ou `--extra search-all`, são pulados sem ele. Para não pular nenhum, rode com os extras do job `quality`:
 
@@ -108,7 +108,7 @@ Os testes não chamam provider de verdade e não precisam de chave de API. Os qu
 uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest -n auto
 ```
 
-O job `repeat` roda a suíte duas vezes no mesmo processo e reprova o teste que deixa estado para trás. Ele fica sem `-n`, porque com o xdist a segunda execução de um teste pode cair noutro worker:
+O job `repeat` reprova o teste que deixa estado para trás. Três passadas em paralelo põem cada teste, no mesmo processo, depois de todos os outros: a suíte na ordem dos arquivos, na ordem inversa, e cada arquivo duas vezes seguidas no mesmo worker. Localmente, a suíte duas vezes em série acha os mesmos defeitos, num comando só; ela fica sem `-n`, porque com o xdist a segunda execução de um teste pode cair noutro worker:
 
 ```bash
 uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest --count=2 --repeat-scope=session
@@ -145,5 +145,5 @@ uv run --extra dev pre-commit run --all-files
 - Os commits do Dependabot seguem o padrão `chore(deps): ...`.
 - Cobertura de ramos de `src/dataframeit` em 100%, somada entre os jobs do CI. Código novo vem com teste que cobre cada ramo.
 - Aviso que escapa de um teste o reprova (`filterwarnings = ["error"]`): o aviso esperado fica num `pytest.warns` com `match`, e o build da documentação é estrito (`strict: true` no `mkdocs.yml`).
-- A suíte precisa passar duas vezes no mesmo processo (`pytest --count=2 --repeat-scope=session`, job `repeat`): teste não deixa estado global para trás.
+- A suíte precisa passar duas vezes no mesmo processo (`pytest --count=2 --repeat-scope=session`, que o job `repeat` divide em três passadas): teste não deixa estado global para trás.
 - Actions dos workflows fixadas pelo SHA do commit, com a versão em comentário, e `persist-credentials: false` no `actions/checkout`; detalhes em `CONTRIBUTING.md`.
