@@ -69,7 +69,7 @@ Before the batch finishes, `collect()` raises `BatchNotReadyError` with the prog
 
 Run the `submit_batch()` cell again with the same arguments. It does not send another batch: the ID is stored in `<checkpoint_path>.batch.json`, and the function returns the batch already sent. You do not need to keep the ID yourself. After collecting, the same cell returns a job with no batch (`id` is `None`), and `collect()` reads the checkpoint.
 
-The credential may change between submitting and collecting, such as a renewed Entra ID token.
+The credential may change between submitting and collecting, such as a renewed Entra ID token. The exception is a credential passed in `default_headers`, which counts as configuration: if it changes, the batch is not found again.
 
 Do not edit the checkpoint file or delete the `.batch.json` while a batch is running: without the `.batch.json`, the same cell sends and pays for another batch. While it exists, `dataframeit()` refuses the same `checkpoint_path`.
 
@@ -85,7 +85,9 @@ Do not edit the checkpoint file or delete the `.batch.json` while a batch is run
 
 ### Redo the rows with errors
 
-The batch makes one attempt per row and never calls another deployment on its own, because that call costs full price. Redoing them is your decision. To redo the rows with errors, clear their status and use a regular deployment, at full price:
+The batch makes one attempt per row and never calls another deployment on its own, because that call costs full price. Redoing them is your decision.
+
+First, repeat `submit_batch()` until no row is left without a status: `dataframeit()` also processes those rows, at full price. To redo the rows with errors, clear their status and use a regular deployment, at full price:
 
 ```python
 from dataframeit import dataframeit
@@ -95,6 +97,8 @@ if '_dataframeit_status' in result.columns:
     result.loc[failed, ['_dataframeit_status', '_error_details']] = None
     result = dataframeit(
         result, Decision, PROMPT,
+        batch_size=100,
+        checkpoint_path='decisions_redone.parquet',
         provider='azure_openai',
         model='gpt-5.4-mini',
         model_kwargs={
@@ -104,6 +108,8 @@ if '_dataframeit_status' in result.columns:
         },
     )
 ```
+
+The redone result goes to the new `checkpoint_path`. The batch one keeps the errors, and it is the one `collect()` returns.
 
 ## Files on Azure
 

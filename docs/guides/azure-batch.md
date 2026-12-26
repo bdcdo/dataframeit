@@ -69,7 +69,7 @@ Antes de o lote terminar, `collect()` levanta `BatchNotReadyError` com o andamen
 
 Rode de novo a célula do `submit_batch()` com os mesmos argumentos. Ela não envia outro lote: o ID fica em `<checkpoint_path>.batch.json`, e a função devolve o lote já enviado. Não é preciso guardar o ID à mão. Depois do recolhimento, a mesma célula devolve um job sem lote (`id` é `None`), e `collect()` lê o checkpoint.
 
-A credencial pode mudar entre o envio e o recolhimento, como um token do Entra ID renovado.
+A credencial pode mudar entre o envio e o recolhimento, como um token do Entra ID renovado. A exceção é a credencial passada em `default_headers`, que conta como configuração: com ela trocada, o lote não é reencontrado.
 
 Não edite o arquivo do checkpoint nem apague o `.batch.json` com um lote em andamento: sem o `.batch.json`, a mesma célula envia e paga outro lote. Enquanto ele existe, o `dataframeit()` recusa o mesmo `checkpoint_path`.
 
@@ -85,7 +85,9 @@ Não edite o arquivo do checkpoint nem apague o `.batch.json` com um lote em and
 
 ### Refazer as linhas com erro
 
-O lote faz uma tentativa por linha e nunca chama outro deployment por conta própria, porque essa chamada custa o preço cheio. A decisão de refazer é sua. Para refazer as linhas com erro, limpe o status delas e use um deployment comum, a preço cheio:
+O lote faz uma tentativa por linha e nunca chama outro deployment por conta própria, porque essa chamada custa o preço cheio. A decisão de refazer é sua.
+
+Antes, repita o `submit_batch()` até não sobrar linha sem status: o `dataframeit()` processa também essas linhas, a preço cheio. Para refazer as linhas com erro, limpe o status delas e use um deployment comum, a preço cheio:
 
 ```python
 from dataframeit import dataframeit
@@ -95,6 +97,8 @@ if '_dataframeit_status' in resultado.columns:
     resultado.loc[com_erro, ['_dataframeit_status', '_error_details']] = None
     resultado = dataframeit(
         resultado, Decisao, PROMPT,
+        batch_size=100,
+        checkpoint_path='decisoes_refeitas.parquet',
         provider='azure_openai',
         model='gpt-5.4-mini',
         model_kwargs={
@@ -104,6 +108,8 @@ if '_dataframeit_status' in resultado.columns:
         },
     )
 ```
+
+O resultado refeito fica no `checkpoint_path` novo. O do lote continua com os erros, e é ele que `collect()` devolve.
 
 ## Arquivos no Azure
 

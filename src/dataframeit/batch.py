@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import warnings
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -444,6 +445,14 @@ class _Submit:
         pending = list(_rows_with_text(rows))
         if not pending:
             return rows.backend, [False] * len(rows.to_process)
+        if _has_lazy_field(self._run.questions.__pydantic_core_schema__):
+            # A execução para na primeira resposta com esse campo, e trocar o schema
+            # depois do envio deixaria o lote pago sem recolhimento.
+            msg = (
+                "O modelo Pydantic tem um campo Iterable ou Generator, que volta como iterador "
+                "e não cabe na célula. Declare list[...] nesse campo. Nada foi enviado."
+            )
+            raise ValueError(msg)
         # O arquivo é maior que os textos: a base que já passa aqui é recusada sem
         # montar os pedidos, que leva minutos.
         if len(pending) > _MAX_REQUESTS or sum(len(text) for _, text in pending) > _MAX_BYTES:
@@ -658,6 +667,13 @@ def _rows_with_text(rows: PendingRows) -> Iterator[tuple[int, str]]:
     for position, (text, digest, chosen) in enumerate(texts):
         if chosen and digest is not None:
             yield position, str(text)
+
+
+def _has_lazy_field(schema: object) -> bool:
+    """Se o core schema do pydantic tem, em qualquer nível, um campo lido como iterador."""
+    if isinstance(schema, Mapping):
+        return schema.get("type") == "generator" or any(map(_has_lazy_field, schema.values()))
+    return isinstance(schema, (list, tuple)) and any(map(_has_lazy_field, schema))
 
 
 def _custom_id(position: int) -> str:

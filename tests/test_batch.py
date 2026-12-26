@@ -9,6 +9,7 @@ import importlib
 import json
 import threading
 import warnings
+from collections.abc import Generator, Iterable
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -18,7 +19,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 import dataframeit.batch as modulo
-from dataframeit import BatchError, BatchNotReadyError, dataframeit, submit_batch
+from dataframeit import BatchError, BatchNotReadyError, dataframeit, read_df, submit_batch
 from dataframeit._exceptions import ProviderBuildError
 
 openai = pytest.importorskip("openai")
@@ -870,7 +871,34 @@ def test_textos_iguais_e_separadores_de_linha(azure, envia):
     assert job.collect()["nota"].tolist() == [1, 1, 2]
 
 
-def test_linha_com_erro_e_refeita_num_deployment_comum(azure, envia):
+class ComIterable(BaseModel):
+    itens: Iterable[int]
+
+
+class ComGenerator(BaseModel):
+    itens: Generator[int, None, None]
+
+
+class ComIterableAninhado(BaseModel):
+    grupos: list[ComIterable] | None = None
+
+
+@pytest.mark.parametrize("schema", [ComIterable, ComGenerator, ComIterableAninhado])
+def test_campo_lido_como_iterador_e_recusado_antes_do_envio(azure, base, tmp_path, schema):
+    with pytest.raises(ValueError, match="Iterable ou Generator"):
+        submit_batch(
+            base,
+            schema,
+            PROMPT,
+            model="gpt-5.4-mini",
+            checkpoint_path=tmp_path / "saida.csv",
+            api_key="chave",
+            model_kwargs=azure.kwargs(**AZURE),
+        )
+    assert azure.pedidos == []
+
+
+def test_linha_com_erro_e_refeita_num_deployment_comum(azure, envia, tmp_path):
     job = envia()
     azure.termina({"linha-1": 99})
     with pytest.warns(UserWarning, match="linha 1"):
@@ -892,8 +920,11 @@ def test_linha_com_erro_e_refeita_num_deployment_comum(azure, envia):
         model="gpt-5.4-mini",
         api_key="chave",
         model_kwargs={**AZURE, "azure_deployment": "comum", "http_client": cliente},
+        batch_size=100,
+        checkpoint_path=tmp_path / "refeitas.csv",
     )
     assert final["nota"].tolist() == [0, 1, 2, 3]
+    assert read_df(tmp_path / "refeitas.csv")["nota"].tolist() == [0, 1, 2, 3]
     assert pedidos == ["/openai/deployments/comum/chat/completions"]
 
 
