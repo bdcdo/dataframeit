@@ -229,6 +229,25 @@ Na Anthropic, gravar no cache custa 1,25 vez o preço da entrada, e ler, no máx
 
 Na OpenAI, do GPT-5.6 em diante, gravar também custa 1,25 vez o preço da entrada, e ler, 0,1 ou 0,05 vez, conforme o modelo. O mínimo é de 1.024 tokens, somados o schema e a parte fixa: abaixo dele, a chamada sem busca paga a entrada comum. O `prompt_cache_options` que você passar em `model_kwargs` prevalece, com a marca da parte fixa mantida: `ttl: "12h"`, só na Responses API (na chamada sem busca, passe também `use_responses_api=True`), guarda por mais tempo e grava a 2,5 vez. Com busca web, não use `mode: "explicit"`, que tira do cache a conversa entre os passos.
 
+### Qual opção de cache usar
+
+O GPT-5.6 em diante, no Azure ou num host regional da OpenAI, pede uma opção sua, o `prompt_cache_options`, dentro de `model_kwargs`:
+
+| Onde o modelo roda | Sem busca web | Com `use_search=True` |
+|---|---|---|
+| OpenAI (`api.openai.com`), qualquer modelo | Nada a passar | Nada a passar |
+| OpenAI em host regional (`base_url` com `eu.api.openai.com`, por exemplo), GPT-5.6 em diante | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 em diante, pago por uso (inclusive com `service_tier='flex'`) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-6 em diante, provisionado (PTU) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 provisionado (PTU) | Não passe | Não passe |
+| Azure, modelos anteriores ao GPT-5.6 | Não passe: erro 400 em toda linha | Não passe: erro 400 em toda linha |
+| Outros modelos do Foundry (DeepSeek, Grok, Llama, Mistral) | Não passe | Não passe |
+| `anthropic`, `google_genai`, `codex`, `claude_code`, `antigravity` | Não passe: a opção é da OpenAI | Não passe: a opção é da OpenAI |
+
+No Azure, vale o modelo que está no deployment, e não o nome dele. Sem saber qual é, não passe a opção: a extração funciona igual, só sai mais cara. O exemplo completo está em [Cache no Azure](providers.md#cache-de-prompt-e-uso).
+
+Para conferir, rode umas 5 linhas com `parallel_requests=1`: com 1.024 tokens ou mais de schema e parte fixa, `_cached_input_tokens` deve ficar acima de zero da segunda linha em diante.
+
 A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `claude_code`, `codex` e `antigravity`, o próprio runtime cuida do cache.
 
 ## Métricas de Throughput

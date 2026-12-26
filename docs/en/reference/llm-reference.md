@@ -240,6 +240,35 @@ result = dataframeit(
 )
 ```
 
+### Prompt caching
+
+Put the instructions before `{texto}`, and `{texto}` at the end: only what comes before it is reused across rows. On OpenAI, Anthropic and Gemini, pass nothing. On Azure with GPT-5.6 and later, pass `prompt_cache_options`; without it, writing the text to the cache may be billed on every row.
+
+```python
+result = dataframeit(
+    df, Model, PROMPT,
+    provider='azure_openai',
+    model='gpt-6-luna',  # the ID of the model the deployment runs
+    model_kwargs={
+        'azure_deployment': '<deployment-name>',
+        'prompt_cache_options': {'mode': 'explicit'},  # with use_search=True, 'implicit'
+    },
+)
+```
+
+| Where the model runs | Without web search | With `use_search=True` |
+|---|---|---|
+| OpenAI (`api.openai.com`), any model | Nothing to pass | Nothing to pass |
+| OpenAI on a regional host (`base_url` with `eu.api.openai.com`, for example), GPT-5.6 and later | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 and later, pay-as-you-go (including `service_tier='flex'`) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-6 and later, provisioned (PTU) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 provisioned (PTU) | Do not pass it | Do not pass it |
+| Azure, models before GPT-5.6 | Do not pass it: error 400 on every row | Do not pass it: error 400 on every row |
+| Other Foundry models (DeepSeek, Grok, Llama, Mistral) | Do not pass it | Do not pass it |
+| `anthropic`, `google_genai`, `codex`, `claude_code`, `antigravity` | Do not pass it: the option is OpenAI's | Do not pass it: the option is OpenAI's |
+
+When writing code for someone, do not infer the model from the deployment name: ask. Without an answer, leave the option out. Details in [Prompt Caching](../guides/performance.md#prompt-caching).
+
 ---
 
 ## Error Handling

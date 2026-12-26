@@ -7,6 +7,7 @@
   "rules": [
     "Mark where the row text goes in the prompt with the literal {texto}; without it, the text is appended to the end of the prompt.",
     "The _dataframeit_status and _error_details columns are dropped when no row failed; check that the column exists before filtering on it.",
-    "Web search (use_search=True) works only with LangChain providers, not with provider='claude_code' or provider='codex'."
+    "Web search (use_search=True) works only with LangChain providers, not with provider='claude_code' or provider='codex'.",
+    "On Azure with GPT-5.6 or later, pass model_kwargs={'prompt_cache_options': {'mode': 'explicit'}} ('implicit' with use_search=True) to cache the fixed part of the prompt; never pass it for models before GPT-5.6 on Azure (error 400) and do not infer the model from the deployment name. On api.openai.com, pass nothing."
   ]
 }

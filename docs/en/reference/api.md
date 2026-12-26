@@ -67,7 +67,7 @@ def dataframeit(
 | `model` | str \| None | `None` | LLM model name; `None` uses the provider's default model, listed in [Providers](../guides/providers.md) |
 | `provider` | str | `'openai'` | Provider identifier; `claude_code` and `codex` use the official SDKs, and `antigravity` the `agy` CLI, instead of LangChain (see [Providers](../guides/providers.md)) |
 | `api_key` | str | `None` | API key (uses env var if None); not accepted with `provider='codex'` or `'antigravity'`, and ignored with `provider='claude_code'` |
-| `model_kwargs` | dict | `None` | Extra parameters; with `claude_code`, only `max_turns`, `max_budget_usd` and `effort` are read and the rest is ignored; with `codex` and `antigravity`, only `effort` and `timeout` are accepted |
+| `model_kwargs` | dict | `None` | Extra parameters; with `claude_code`, only `max_turns`, `max_budget_usd` and `effort` are read and the rest is ignored; with `codex` and `antigravity`, only `effort` and `timeout` are accepted. On Azure with GPT-5.6 and later, include `prompt_cache_options`: see [Which cache option to use](../guides/performance.md#which-cache-option-to-use) |
 
 #### Resilience
 
