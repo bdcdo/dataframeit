@@ -9,7 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
-- Com busca web no `anthropic`, `anthropic_bedrock` e `bedrock_mantle_anthropic`, cada passo do agente marca o fim da conversa com `cache_control`, e o passo seguinte lê do cache o texto da linha e os resultados das buscas anteriores. O conteúdo enviado ao modelo é o mesmo. Com `base_url` fora da API da Anthropic ou `cache_control` em `model_kwargs`, a chamada segue como estava. (#PRNUM)
+- Com busca web no `anthropic`, `anthropic_bedrock` e `bedrock_mantle_anthropic`, cada passo do agente marca o fim da conversa com `cache_control`, e o passo seguinte lê do cache o texto da linha e os resultados das buscas anteriores. O conteúdo enviado ao modelo é o mesmo. Com `base_url` fora da API da Anthropic ou `cache_control` em `model_kwargs`, a chamada segue como estava. (#469)
 
 ## [0.15.0] - 2026-12-24
 
