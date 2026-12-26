@@ -1023,8 +1023,16 @@ _INVALID_KEY_MARKERS = (
 )
 
 
-# O service_tier no texto de um erro, com o nome do parâmetro ou por extenso.
-_SERVICE_TIER = re.compile(r"service[ _]tier")
+def _refuses_service_tier(error: Exception, error_str: str) -> bool:
+    """Se o 400 recusa o service_tier: pelo parâmetro que o SDK informa ou, sem ele, pelo texto.
+
+    O `param` vem primeiro porque o texto de um esquema recusado pode citar um
+    campo do modelo Pydantic com esse nome.
+    """
+    param = getattr(error, "param", None)
+    if isinstance(param, str):
+        return param == "service_tier"
+    return re.search(r"service[ _]?tier", error_str) is not None
 
 
 def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por categoria de erro)
@@ -1288,7 +1296,7 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
         return _azure_not_found_box(azure, provider_name, error)
 
     # === TIER DE PROCESSAMENTO RECUSADO ===
-    if status == _HTTP_BAD_REQUEST and _SERVICE_TIER.search(error_str):
+    if status == _HTTP_BAD_REQUEST and _refuses_service_tier(error, error_str):
         return _provider_box(
             "TIER DE PROCESSAMENTO RECUSADO",
             provider_name,
@@ -1299,8 +1307,8 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
                 "COMO RESOLVER:",
                 "1. Confira na documentação do provider se o modelo, a versão e a região",
                 "   têm esse tier. No Azure, o Flex pede um deployment Global Standard",
-                "2. Para o preço normal, tire o service_tier de model_kwargs: o",
-                "   checkpoint continua valendo",
+                "2. Para o preço normal, passe 'default' (OpenAI e Azure) ou 'standard'",
+                "   (Gemini) em service_tier: o checkpoint continua valendo",
             ],
         )
 

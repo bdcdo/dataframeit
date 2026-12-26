@@ -171,7 +171,8 @@ result = dataframeit(
 ```python
 from google import genai
 
-response = genai.Client().models.generate_content(
+client = genai.Client()
+response = client.models.generate_content(
     model='gemini-3.8-flash',
     contents='Answer ok.',
     config={'service_tier': 'flex'},
@@ -181,7 +182,7 @@ print(response.usage_metadata.service_tier)
 
 ### Vertex AI
 
-Use `provider='google_vertexai'` with the same `service_tier='flex'`. Flex on Vertex AI [only exists in the `global` region](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/flex-paygo), which is the default, so it does not work with `location='southamerica-east1'`. The maximum time per call is 30 minutes. In the API response, `usageMetadata.trafficType` is `ON_DEMAND_FLEX` when Flex served the call.
+Use `provider='google_vertexai'` with the same `service_tier='flex'`. Flex on Vertex AI [only exists in the `global` region](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/flex-paygo), which is the default. It does not work with another region in `location` or in the `GOOGLE_CLOUD_LOCATION` variable, such as `southamerica-east1`. The maximum time per call is 30 minutes. In the API response, `usageMetadata.trafficType` is `ON_DEMAND_FLEX` when Flex served the call.
 
 ## Wait parameters
 

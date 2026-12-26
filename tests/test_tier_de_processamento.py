@@ -162,6 +162,24 @@ def test_400_do_tier_manda_conferir_o_modelo_e_nao_as_credenciais(texto):
     assert_moldura_de_80(caixa)
 
 
+@pytest.mark.parametrize(
+    ("param", "texto", "do_tier"),
+    [
+        ("service_tier", "Unsupported value", True),
+        # Um campo do modelo Pydantic com o nome do parâmetro.
+        ("response_format", "Invalid schema: ('properties', 'service_tier')", False),
+        (None, "Unsupported value: 'service_tier'", True),
+    ],
+)
+def test_o_param_do_sdk_decide_a_caixa_do_tier_antes_do_texto(param, texto, do_tier):
+    erro = ErroHttp(400, texto)
+    vars(erro)["param"] = param
+
+    caixa = get_friendly_error_message(erro, "openai")
+
+    assert ("TIER DE PROCESSAMENTO RECUSADO" in caixa) is do_tier
+
+
 @pytest.mark.parametrize(("status", "texto"), [(400, "Invalid schema"), (500, "service_tier")])
 def test_outros_erros_ficam_fora_da_caixa_do_tier(status, texto):
     assert "TIER" not in get_friendly_error_message(ErroHttp(status, texto), "openai")
