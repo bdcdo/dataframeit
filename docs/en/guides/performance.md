@@ -223,7 +223,7 @@ Every row repeats the same start of the request: the Pydantic model's schema and
 
 For caching to work, put `{texto}` at the **end** of the prompt, as dataframeit already does when the template has no `{texto}`. Whatever comes after `{texto}` changes with each row and is not read by another one. Short prefixes stay out too: each provider has a minimum size, usually between 512 and 4096 tokens, depending on the model.
 
-On Anthropic, writing to the cache costs 1.25 times the input price, and reading, at most a tenth of it. With web search, marking the end of the conversation pays off when the agent searches more than once in sequence, or once with a long text; with no search at all, or with a short text and a single search, the input costs slightly more.
+On Anthropic, writing to the cache costs 1.25 times the input price, and reading, at most a tenth of it. With web search, the input costs slightly more when the agent does not search, or searches only once with a short text; otherwise, it costs less.
 
 The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `claude_code`, `codex` and `antigravity` providers, the runtime itself handles caching.
 

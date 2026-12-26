@@ -612,25 +612,23 @@ _ANTHROPIC_API_HOST = "api.anthropic.com"
 def history_cache_settings(llm: BaseChatModel) -> dict[str, Any]:
     """Os parâmetros que marcam para o cache o fim da conversa do agente de busca; vazio sem marca.
 
-    Cada passo do agente reenvia o texto da linha e os resultados das buscas
-    anteriores, que o Claude só guarda até um marcador. O ``cache_control`` da
-    chamada marca o último bloco dela, e o passo seguinte lê dali. A marca não
-    muda o que o modelo lê. Vale na API da Anthropic, que a recebe no corpo, e
-    nos derivados do ChatAnthropic no Bedrock, em que o langchain-anthropic a
-    põe no último bloco. Em outra URL, como a de um gateway, o ``cache_control``
-    no corpo pode ser recusado, e a chamada fica sem ele. Com ``cache_control``
-    em ``model_kwargs``, as marcas do histórico ficam com o usuário.
+    Cada passo do agente reenvia o texto da linha e as buscas anteriores, e o
+    passo seguinte lê do cache até a marca. Ela vai no corpo, na API da
+    Anthropic, ou no último bloco, onde o langchain-anthropic a põe no Bedrock.
+    Em outra URL, o ``cache_control`` no corpo pode ser recusado. Com
+    ``cache_control`` em qualquer ponto de ``model_kwargs``, valem só os
+    marcadores do usuário: a API aceita 4 no total.
     """
     if not _is_instance(llm, _CHAT_ANTHROPIC):
         return {}
-    # Também dentro do `system` ou de outro parâmetro: a API aceita só 4 marcadores.
     if "cache_control" in str(getattr(llm, "model_kwargs", None)):
         return {}
-    if not _is_instance(llm, *_BEDROCK_ANTHROPIC):
-        base_url = getattr(getattr(llm, "_client", None), "base_url", None)
-        if getattr(base_url, "host", None) != _ANTHROPIC_API_HOST:
-            return {}
-    return {"cache_control": _ANTHROPIC_CACHE_CONTROL}
+    if (
+        _is_instance(llm, *_BEDROCK_ANTHROPIC)
+        or cast("Any", llm)._client.base_url.host == _ANTHROPIC_API_HOST  # noqa: SLF001 (a URL em uso)
+    ):
+        return {"cache_control": _ANTHROPIC_CACHE_CONTROL}
+    return {}
 
 
 # Tetos da saída estruturada nativa, somados no esquema inteiro: campos fora de
