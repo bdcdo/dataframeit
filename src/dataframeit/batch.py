@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import pandas as pd
 
+from ._checkpoint_signature import _is_credential
 from ._exceptions import (
     BatchError,
     BatchNotReadyError,
@@ -62,18 +63,10 @@ _HTTP_TOO_MANY_REQUESTS = 429
 # `model_kwargs` que levam a chamada a um cliente pronto, fora do que não vai à rede.
 _CLIENT_KWARGS = frozenset({"client", "async_client", "root_client", "root_async_client"})
 
-# `model_kwargs` que só dão acesso ao recurso. Ficam fora da assinatura, para que o
-# token renovado entre o envio e o recolhimento não prenda um lote já pago.
-_ACCESS_KWARGS = frozenset(
-    {
-        "api_key",
-        "openai_api_key",
-        "azure_ad_token",
-        "azure_ad_token_provider",
-        "http_client",
-        "http_async_client",
-    }
-)
+# Clientes HTTP de `model_kwargs`. Como as credenciais, só dão acesso ao recurso, e
+# ficam fora da execução sem rede e da assinatura do lote: trocá-los entre o envio e
+# o recolhimento não prende um lote já pago.
+_HTTP_KWARGS = frozenset({"http_client", "http_async_client"})
 
 # Espera pelo processamento do arquivo de entrada: intervalo e número de consultas.
 _FILE_POLL_SECONDS = 5
@@ -303,7 +296,7 @@ class _Run:
                 model_kwargs={
                     key: value
                     for key, value in self.model_kwargs.items()
-                    if key not in _ACCESS_KWARGS
+                    if key not in _HTTP_KWARGS and not _is_credential(key)
                 },
                 checkpoint_path=self.checkpoint,
                 # O intervalo não vale no lote, que grava uma vez, no fim.
@@ -411,7 +404,7 @@ def _offline_config(config: LLMConfig, transport: object) -> LLMConfig:
         config,
         api_key="sem-rede",
         model_kwargs={
-            # Sem as chaves de _ACCESS_KWARGS, que `execute` já tirou.
+            # Sem credencial nem cliente HTTP, que `execute` já tirou.
             **config.model_kwargs,
             "http_client": openai.DefaultHttpxClient(transport=cast("Any", transport)),
             # O langchain-openai recusa proxy junto de http_client, também o do ambiente.

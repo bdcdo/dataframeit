@@ -7,6 +7,10 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Corrigido
+
+- A credencial em `model_kwargs`, como `api_key` ou `azure_ad_token`, sai da assinatura do checkpoint, e a execução pode ser retomada com o token renovado ou outra chave. O checkpoint gravado com credencial em `model_kwargs` por uma versão anterior não é retomado. (#479)
+
 ## [0.16.0] - 2026-12-26
 
 ### Alterado
