@@ -297,7 +297,7 @@ pythonpath = ["src"]
 # Com -n, o xdist distribui os testes entre processos, e cada worker ocioso
 # toma testes da fila dos outros: os testes de alguns segundos, como os do
 # runtime do Codex, não deixam um worker sozinho no fim. Sem -n, a suíte roda
-# num processo só, como no job repeat, no mutmut e na depuração de um teste.
+# num processo só, como nas passadas ordem e inversa do job repeat, no mutmut e na depuração de um teste.
 # A opção é do xdist, e o pytest sem ele, fora do extra dev, a recusa.
 addopts = ["--dist=worksteal"]
 # Os ignores casam pela mensagem, sem o módulo: o pytest.warns devolve o aviso

@@ -20,7 +20,7 @@ O `uv run` instala as versões do `uv.lock`, as mesmas do CI. Quem muda uma depe
 
 Os testes não chamam nenhum provider de verdade e não precisam de chave de API. Alguns testes só rodam com o extra correspondente instalado, como `--extra codex` ou `--extra search-all`; sem ele, são pulados.
 
-O CI roda a suíte em paralelo, com o [pytest-xdist](https://pytest-xdist.readthedocs.io/) (`-n auto`): cada worker é um processo, e os testes se dividem entre eles numa ordem que muda de uma execução a outra. Por isso, um teste não depende de outro ter rodado antes nem do estado que outro deixou, e não disputa recurso com os outros processos: nada de arquivo com nome fixo (grave no `tmp_path`), porta fixa (use a porta 0, que o sistema escolhe) nem variável de ambiente ou diretório de trabalho mudados sem `monkeypatch`. O job `repeat` reprova o teste que deixa estado para trás: três passadas em paralelo põem cada teste, no mesmo processo, depois de todos os outros, com a suíte na ordem dos arquivos, na ordem inversa, e cada arquivo duas vezes seguidas no mesmo worker. O defeito que precisa do estado de dois arquivos ao mesmo tempo, um anterior e um seguinte, só aparece com a suíte duas vezes em série, o comando com `--count=2` acima. Sem `-n`, a suíte roda num processo só, como na depuração com `--pdb`.
+O CI roda a suíte em paralelo, com o [pytest-xdist](https://pytest-xdist.readthedocs.io/) (`-n auto`): cada worker é um processo, e os testes se dividem entre eles numa ordem que muda de uma execução a outra. Por isso, um teste não depende de outro ter rodado antes nem do estado que outro deixou, e não disputa recurso com os outros processos: nada de arquivo com nome fixo (grave no `tmp_path`), porta fixa (use a porta 0, que o sistema escolhe) nem variável de ambiente ou diretório de trabalho mudados sem `monkeypatch`. O job `repeat` reprova o teste que deixa estado para trás: três passadas em paralelo põem cada teste, no mesmo processo, depois de cada um dos outros e dele mesmo, com a suíte na ordem dos arquivos, na ordem inversa, e cada arquivo duas vezes seguidas no mesmo worker. A falha de uma passada se reproduz com o comando dela, no passo do job em `tests.yml`. O defeito que precisa ao mesmo tempo do estado de um arquivo anterior e de um seguinte, ou do próprio arquivo e de outro, só aparece com a suíte duas vezes em série, o comando com `--count=2` acima. Sem `-n`, a suíte roda num processo só, como na depuração com `--pdb`.
 
 A cobertura de ramos exigida, 100%, é a soma de duas execuções, como no CI: o ramo de `codex.py` que trata o SDK ausente só roda sem o extra `codex`, e o código que usa o SDK só roda com ele. O `--exact` tira do ambiente os pacotes dos extras não pedidos, que o `uv run` deixaria instalados. O relatório confronta as linhas gravadas com o fonte no disco quando é gerado, e um arquivo de `src/` editado durante a execução sai com linhas executadas dadas como não cobertas.
 
@@ -42,7 +42,7 @@ Os jobs `unit`, `repeat`, `codex-provider` e `lowest-direct` do `tests.yml` pass
 | `quality` | ~15–20 s (job inteiro) |
 | `unit` (3.11 / 3.13 / 3.14) | ~45–70 s |
 | `codex-provider` (3.11 / 3.13 / 3.14) | ~35–55 s |
-| `repeat` (`--count=2`, em série) | ~155–175 s |
+| `repeat` (`ordem` / `inversa` / `por-arquivo`) | ~80–115 s |
 | `lowest-direct` (base / com extras) | ~20–45 s |
 | `claude-cloud` (`--count=2`) | ~40–50 s |
 | `coverage` | ~15–20 s (job inteiro) |

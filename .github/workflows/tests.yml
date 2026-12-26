@@ -128,16 +128,17 @@ jobs:
 
   # Reprova o teste que depende de estado que outro teste, ou ele mesmo, deixou
   # para trás: atributo de classe, logger global, variável de módulo. Três
-  # execuções em paralelo põem cada teste depois de todos os outros, no mesmo
-  # processo, como faria a suíte inteira duas vezes em série:
+  # execuções em paralelo põem cada teste, no mesmo processo, depois de cada um
+  # dos outros e dele mesmo:
   # - ordem: a suíte uma vez, cada arquivo depois dos anteriores;
   # - inversa: os arquivos de trás para a frente, cada um depois dos seguintes;
   # - por-arquivo: cada arquivo duas vezes seguidas, inteiro no mesmo worker
   #   (loadfile), cada teste depois dos outros do arquivo e dele mesmo.
-  # Só o defeito que precisa do estado de dois arquivos ao mesmo tempo, um
-  # anterior e um seguinte, escapa delas; o comando em série do CONTRIBUTING.md
-  # o acha. Instala todos os extras, para que nenhum teste fique pulado, e roda
-  # sem cobertura, que o job coverage já mede.
+  # Escapa delas o defeito que precisa, ao mesmo tempo, do estado de um arquivo
+  # anterior e de um seguinte, ou do estado do próprio arquivo e de outro; a
+  # suíte duas vezes em série, no CONTRIBUTING.md, o acha. Instala todos os
+  # extras, para que nenhum teste fique pulado, e roda sem cobertura, que o job
+  # coverage já mede.
   repeat:
     runs-on: ubuntu-latest
     strategy:

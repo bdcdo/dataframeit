@@ -108,7 +108,7 @@ Os testes não chamam provider de verdade e não precisam de chave de API. Os qu
 uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest -n auto
 ```
 
-O job `repeat` reprova o teste que deixa estado para trás. Três passadas em paralelo põem cada teste, no mesmo processo, depois de todos os outros: a suíte na ordem dos arquivos, na ordem inversa, e cada arquivo duas vezes seguidas no mesmo worker. Localmente, a suíte duas vezes em série acha os mesmos defeitos, num comando só; ela fica sem `-n`, porque com o xdist a segunda execução de um teste pode cair noutro worker:
+O job `repeat` reprova o teste que deixa estado para trás. Três passadas em paralelo põem cada teste, no mesmo processo, depois de cada um dos outros e dele mesmo: a suíte na ordem dos arquivos, na ordem inversa, e cada arquivo duas vezes seguidas no mesmo worker. Localmente, a falha de uma passada se reproduz com o comando dela, no passo do job em `tests.yml`. A suíte duas vezes em série é a conferência geral num comando só, e acha também o defeito que combina o estado de mais de um arquivo; ela fica sem `-n`, porque com o xdist a segunda execução de um teste pode cair noutro worker:
 
 ```bash
 uv run --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex pytest --count=2 --repeat-scope=session
