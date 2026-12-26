@@ -9,6 +9,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
+- O checkpoint CSV serializa só os blocos de linhas que mudaram desde a gravação anterior e copia os demais do próprio arquivo, a partir da terceira gravação da execução. O conteúdo do arquivo e da assinatura, a frequência e a troca atômica são os mesmos. (#470)
+- O guia de desempenho recomenda `.csv` ou `.parquet` para o checkpoint de bases grandes. (#470)
 - Com busca web no `anthropic`, `anthropic_bedrock` e `bedrock_mantle_anthropic`, cada passo do agente marca o fim da conversa com `cache_control`, e o passo seguinte lê do cache o texto da linha e os resultados das buscas anteriores. O conteúdo enviado ao modelo é o mesmo. Com `base_url` fora da API da Anthropic ou `cache_control` em `model_kwargs`, a chamada segue como estava. (#469)
 - A suíte roda mais rápido com os mesmos testes: o coletor de lixo não percorre de novo os objetos que a coleta dos testes deixou na memória, os testes de recursos do Antigravity e de fechamento do app-server do Codex esperam menos por processos que nunca respondem, e o job `codex-windows` conta os caminhos da descarga numa sessão só do pytest, no lugar de 20. (#471)
 

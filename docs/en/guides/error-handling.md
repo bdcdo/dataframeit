@@ -116,13 +116,13 @@ For large datasets, save checkpoints during the run and continue from where you 
 result = dataframeit(
     df, Model, PROMPT,
     batch_size=100,
-    checkpoint_path='partial.xlsx',
+    checkpoint_path='partial.csv',
 )
 
 # If interrupted, load the checkpoint and continue
 from dataframeit import read_df
 
-df = read_df('partial.xlsx', Model)
+df = read_df('partial.csv', Model)
 result = dataframeit(df, Model, PROMPT, resume=True)
 result.to_excel('complete.xlsx', index=False)
 ```

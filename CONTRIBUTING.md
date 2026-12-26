@@ -105,7 +105,7 @@ A documentação tem duas árvores com o mesmo conteúdo: `docs/` em português,
 
 Todo import entre módulos de `src/dataframeit` aponta para uma camada abaixo. De baixo para cima:
 
-1. Base: exceções e texto de erro (`_exceptions.py`), pool de threads e espera em fatias (`_worker_pool.py`) e conversões, tipos e leitura de arquivo (`utils.py`).
+1. Base: exceções e texto de erro (`_exceptions.py`), pool de threads e espera em fatias (`_worker_pool.py`), regravação do checkpoint CSV (`_checkpoint_csv.py`) e conversões, tipos e leitura de arquivo (`utils.py`).
 2. Provedores de busca (`search/`).
 3. Mensagens, dependências e tentativas (`errors.py`).
 4. Chamada ao LLM (`llm.py`) e condições dos campos (`conditional.py`).
