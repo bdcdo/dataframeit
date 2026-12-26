@@ -50,6 +50,7 @@ class _Servidor:
     Com a busca entre as ferramentas e sem resultado de busca na conversa, o
     modelo busca; senão, responde pelo formato pedido: o esquema da saída
     estruturada (``response_format`` ou ``text.format``) ou a ferramenta dele.
+    O tier da resposta é o do pedido.
     """
 
     def __init__(self) -> None:
@@ -101,6 +102,7 @@ class _Servidor:
             "parallel_tool_calls": True,
             "tool_choice": corpo.get("tool_choice", "auto"),
             "tools": [],
+            "service_tier": corpo.get("service_tier", "default"),
             "usage": {
                 "input_tokens": 5,
                 "output_tokens": 2,
@@ -134,6 +136,7 @@ class _Servidor:
             "object": "chat.completion",
             "created": 1,
             "model": corpo["model"],
+            "service_tier": corpo.get("service_tier", "default"),
             "choices": [{"index": 0, "message": mensagem, "finish_reason": "stop"}],
             "usage": {
                 "prompt_tokens": 5,
@@ -377,6 +380,38 @@ def test_outro_modelo_do_foundry_vai_pela_chat_completions_com_o_deployment(serv
         assert all(corpo["tool_choice"] == "required" for _, _, corpo in servidor.pedidos)
     else:
         assert servidor.pedidos[0][2]["response_format"]["type"] == "json_schema"
+
+
+# =============================================================================
+# Tier de processamento (Flex e Priority)
+# =============================================================================
+
+
+@pytest.mark.parametrize("tier", ["flex", "priority"])
+@pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
+@pytest.mark.parametrize("caminho", ["azure_openai", "v1"])
+def test_service_tier_vai_no_corpo_e_o_uso_conta_cache_e_raciocinio(
+    servidor, com_busca, caminho, responses, tier
+):
+    """O langchain-openai renomeia os detalhes do uso com o tier (``flex_cache_read``)."""
+    extra = {"service_tier": tier, "use_responses_api": responses}
+    if caminho == "azure_openai":
+        config = _config(
+            "azure_openai", "gpt-6-luna", _azure(servidor, CHAVE, **extra), busca=com_busca
+        )
+    else:
+        model_kwargs = {"base_url": V1, "http_client": servidor.cliente(), **extra}
+        config = _config(
+            "openai", "meu-deployment", model_kwargs, busca=com_busca, api_key="chave-azure"
+        )
+
+    resultado = _extrai(config)
+
+    chamadas = 2 if com_busca else 1
+    assert [corpo["service_tier"] for _, _, corpo in servidor.pedidos] == [tier] * chamadas
+    assert resultado["usage"]["input_tokens"] == 5 * chamadas
+    assert resultado["usage"]["cached_input_tokens"] == 3 * chamadas
+    assert resultado["usage"]["reasoning_tokens"] == chamadas
 
 
 # =============================================================================

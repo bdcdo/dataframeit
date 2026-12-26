@@ -80,6 +80,7 @@ plugins:
             Performance: Performance
             Busca Web: Web Search
             Provedores: Providers
+            Processamento Flex: Flex Processing
             Perguntas Frequentes: FAQ
             Referência: Reference
             API: API
@@ -126,6 +127,7 @@ nav:
     - Performance: guides/performance.md
     - Busca Web: guides/web-search.md
     - Provedores: guides/providers.md
+    - Processamento Flex: guides/flex.md
     - Perguntas Frequentes: guides/faq.md
   - Referência:
     - API: reference/api.md
