@@ -83,7 +83,7 @@ No macOS, rode com `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`: sem ela, os proces
 1. Abra uma issue antes de uma mudança grande, para combinar o desenho.
 2. Crie uma branch a partir da `main` com o prefixo do tipo de mudança: `feature/`, `fix/`, `docs/` ou `refactor/`.
 3. Escreva o teste junto com a mudança. Uma correção de bug vem com o teste que falhava antes dela. Um aviso que escapa do teste o reprova: o aviso esperado fica num `pytest.warns` com `match`.
-4. Abra o PR contra a `main`. O CI roda lint, a auditoria dos workflows pelo `zizmor`, testes em Python 3.11, 3.13 e 3.14, as três passadas do job `repeat`, que reprovam o teste que depende do estado deixado por outro, os testes com as versões mínimas das dependências e o build da documentação. Fora o job das versões mínimas, o CI instala as versões do `uv.lock`. Toda segunda-feira, fora do CI do PR, o workflow `upgrade.yml` roda o `ty` e a suíte com as versões mais novas que o `pyproject.toml` aceita.
+4. Abra o PR contra a `main`. O CI roda lint, a auditoria dos workflows pelo `zizmor`, testes em Python 3.11, 3.13 e 3.14, as três passadas do job `repeat`, que reprovam o teste que depende do estado deixado por outro, os testes com as versões mínimas das dependências e o build da documentação. Fora o job das versões mínimas, o CI instala as versões do `uv.lock`. Toda segunda-feira, fora do CI do PR, o workflow `upgrade.yml` roda o `ty` e a suíte com as versões mais novas que o `pyproject.toml` aceita. Um push novo no PR cancela o CI do push anterior.
 
 ## Convenções
 

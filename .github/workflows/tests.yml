@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# O push novo num PR cancela o CI do push anterior, que disputaria os runners.
+# Fora de PR, o run_id dá um grupo a cada run, e nenhum é cancelado.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 # Os comandos uv run instalam as versões do uv.lock e reprovam se ele não
 # acompanha o pyproject.toml: uma versão nova de dependência só chega ao PR
 # pelo lock, e não derruba o CI de quem não mexeu nela. O job lowest-direct
