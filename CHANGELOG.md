@@ -25,6 +25,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 ### Corrigido
 
 - Com `service_tier` `flex` ou `priority` na OpenAI e no Azure, `_cached_input_tokens` e `_reasoning_tokens` saíam zerados. (#474)
+- Um push novo num PR cancela o CI do push anterior. Os runs da `main` continuam até o fim. (#473)
 
 ## [0.15.0] - 2026-12-24
 
