@@ -44,6 +44,31 @@ _UNSIGNED_MODEL_KWARGS = frozenset(
     {"timeout", "max_retries", "retries", "service_tier", "prompt_cache_options"}
 )
 
+# Credenciais em model_kwargs, pelos nomes das classes do LangChain. O token
+# renovado ou a chave trocada não mudam a resposta, e na assinatura prenderiam o
+# checkpoint. As chaves de API entram pelo sufixo, em `_is_credential`.
+_CREDENTIAL_MODEL_KWARGS = frozenset(
+    {
+        "api_key",
+        "auth_token",
+        "anthropic_auth_token",
+        "access_token",
+        "credentials",
+        "azure_ad_token",
+        "azure_ad_token_provider",
+        "azure_ad_async_token_provider",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "credentials_profile_name",
+    }
+)
+
+
+def _is_credential(key: str) -> bool:
+    """Se a chave de model_kwargs só dá acesso ao provider, como a `openai_api_key`."""
+    return key in _CREDENTIAL_MODEL_KWARGS or key.endswith("_api_key")
+
 
 def _run_signature(  # noqa: PLR0913 (cada parâmetro muda o que a execução responde)
     questions: type[BaseModel],
@@ -71,7 +96,7 @@ def _run_signature(  # noqa: PLR0913 (cada parâmetro muda o que a execução re
                 {
                     key: value
                     for key, value in (model_kwargs or {}).items()
-                    if key not in _UNSIGNED_MODEL_KWARGS
+                    if key not in _UNSIGNED_MODEL_KWARGS and not _is_credential(key)
                 }
             ),
             "schema": schema,

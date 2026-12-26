@@ -100,6 +100,62 @@ def test_execucao_recusada_e_interrompida_nao_adota_o_checkpoint_antigo(tmp_path
     assert saida["campo1"].tolist() == ["B1", "C1", "C2"]
 
 
+def _assina(model_kwargs):
+    return _run_signature(
+        Modelo,
+        "{texto}",
+        provider="azure_openai",
+        model="m",
+        model_kwargs=model_kwargs,
+        search_config=None,
+        text_column="texto",
+        status_col="status",
+    )
+
+
+@pytest.mark.parametrize(
+    "credencial",
+    [
+        "api_key",
+        "openai_api_key",
+        "google_api_key",
+        "auth_token",
+        "access_token",
+        "credentials",
+        "azure_ad_token",
+        "azure_ad_token_provider",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+    ],
+)
+def test_credencial_fica_fora_da_assinatura(credencial):
+    assert _assina({"temperature": 0, credencial: "x"}) == _assina({"temperature": 0})
+
+
+@pytest.mark.parametrize("parametro", ["base_url", "azure_endpoint", "max_tokens", "temperature"])
+def test_parametro_que_nao_e_credencial_continua_na_assinatura(parametro):
+    assert _assina({parametro: "x"}) != _assina({parametro: "y"})
+
+
+def test_token_renovado_retoma_a_execucao_interrompida(tmp_path):
+    df = pd.DataFrame({"texto": ["a", "b", "c"]})
+    opcoes = {"batch_size": 1, "checkpoint_path": tmp_path / "ckpt.csv"}
+    with pytest.raises(KeyboardInterrupt):
+        _roda(
+            df,
+            _llm(1, KeyboardInterrupt(), prefixo="A")[1],
+            model_kwargs={"azure_ad_token": "t1"},
+            **opcoes,
+        )
+
+    chamadas, llm = _llm(100, SystemExit(), prefixo="B")
+    saida = _roda(df, llm, model_kwargs={"azure_ad_token": "t2"}, **opcoes)
+
+    assert len(chamadas) == 2
+    assert saida["campo1"].tolist() == ["A1", "B1", "B2"]
+
+
 @pytest.mark.parametrize("outra", [["x", "y", "z"], ["x", "y"]])
 def test_entrada_trocada_e_interrompida_nao_recebe_respostas_da_anterior(tmp_path, outra):
     ckpt = tmp_path / "ckpt.csv"
