@@ -65,6 +65,15 @@ Errors from providers via LangChain do not use these classes. They are classifie
 
 A search provider failure arrives as `SearchToolError`, from `dataframeit.search` and a subclass of `RuntimeError`. It carries in `provider` the search provider (`'tavily'` or `'exa'`), in `status_code` the HTTP status the client put in the text, or `None`, and in `error` the original error; the message is that error's type and text. The row failure warning points to the search provider's key and plan, not to the LLM provider's.
 
+## Batch errors
+
+`submit_batch()` and `collect()` of the [Azure OpenAI Batch](../guides/azure-batch.md) raise these exceptions, subclasses of `RuntimeError`. An invalid argument raises `ValueError`, and a failure to build the model raises `ProviderBuildError`.
+
+| Exception | When it occurs |
+|-----------|----------------|
+| `BatchError` | Azure refused the batch, its creation was not confirmed, or there is another batch to collect on the same checkpoint. The message says what to do |
+| `BatchNotReadyError` | The batch is still running. It is a subclass of `BatchError` |
+
 ## Failures that stop the run
 
 `ProviderAbortError` and its subclasses `ProviderUsageLimitError` and `ProviderBuildError` do not reach the caller of `dataframeit()`. When a row gets one of them, the run stops dispatching rows: the row that got the error and the rows not yet dispatched are left without status, and, in parallel mode, the rows already in flight finish and get status `'processed'`. The checkpoint, if there is one, is saved, and a warning says how many are pending and how to resume. Running again with `resume=True` processes only the pending rows when the call receives the status of the interrupted run. With `pd.DataFrame` input, that holds for the same input, which is [modified in place](api.md#input-modified-in-place), and for the returned output. With polars input, it holds only for the returned output: the input is not changed, and repeating the call on it processes every row again. With input that is not a DataFrame, such as `list`, the output does not carry the text, and only the same `checkpoint_path` allows resuming. With `checkpoint_path`, repeating the call with the same input resumes from the checkpoint, polars and `list` included; see [Checkpoints for Long Runs](../guides/performance.md#checkpoints-for-long-runs). With `reprocess_columns`, the already processed rows not yet reprocessed, including the one that got the error, keep status `'processed'` and their previous values, marked in `_error_details`, an `'error'` row with a value in a model field, such as one that keeps the values of a failed reprocessing, stays as it was, and `resume=True` alone does not redo them. To redo them, repeat the call with `reprocess_columns`, which processes every row again. The `codex` cases are in [Providers](../guides/providers.md#openai-codex-experimental).

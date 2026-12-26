@@ -18,6 +18,7 @@ import threading
 import time
 import warnings
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -28,6 +29,7 @@ from typing import (
     Any,
     Literal,
     NotRequired,
+    Protocol,
     Self,
     TypedDict,
     cast,
@@ -96,6 +98,7 @@ from .utils import (
     _admits_any,
     _admits_none,
     _any_from_text,
+    _batch_state_path,
     _column_rank,
     _DefaultFactoryError,
     _dropped_by_model_serializer,
@@ -303,6 +306,41 @@ class RowResult:
     elapsed_seconds: float
 
 
+@dataclass(frozen=True)
+class PendingRows:
+    """As linhas que a execução processaria, entregues ao lote antes da primeira delas."""
+
+    df: pd.DataFrame
+    text_column: str
+    to_process: list[bool]
+    backend: ProviderBackend
+    signature: str
+    texts: list[str | None]
+
+
+class BatchHook(Protocol):
+    """O que o módulo `batch` troca numa execução: de onde vem a resposta de cada linha.
+
+    O resto (validação, assinatura, retomada, gravação) é o da execução comum.
+    """
+
+    def offline(self, config: LLMConfig) -> LLMConfig:
+        """A config cujo cliente HTTP não vai à rede."""
+        ...
+
+    def plan(self, rows: PendingRows) -> tuple[ProviderBackend, list[bool]]:
+        """O backend e as linhas a processar; o envio termina aqui, por exceção."""
+        ...
+
+    def finish(self) -> None:
+        """Chamado com todas as respostas já gravadas no checkpoint."""
+        ...
+
+
+# Preenchido por `batch.py` em volta da chamada de `dataframeit`, que o consome.
+batch_hook: ContextVar[BatchHook | None] = ContextVar("dataframeit_batch_hook", default=None)
+
+
 _row_warning_site = threading.local()
 
 
@@ -319,6 +357,9 @@ def _user_warning_site() -> tuple[str, int, str, dict[str, Any]] | None:
             if frame.f_code.co_name == "x_dataframeit__mutmut_orig":
                 while caller.f_code.co_name in {"trampoline", "_trampoline_wrapper"}:
                     caller = caller.f_back
+            # `submit_batch` e `collect` chamam a função pública por dentro do pacote.
+            while caller.f_globals.get("__name__") == f"{__package__}.batch":
+                caller = caller.f_back
             return (
                 caller.f_code.co_filename,
                 caller.f_lineno,
@@ -1793,6 +1834,10 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
         ValueError: Se parâmetros obrigatórios faltarem.
         TypeError: Se tipo de dados não for suportado.
     """
+    # Consumido aqui, para que a chamada feita de dentro de on_row_done não o herde.
+    batch = batch_hook.get()
+    batch_hook.set(None)
+
     # Compatibilidade com API antiga
     if questions is None and perguntas is not None:
         warnings.warn(
@@ -1841,6 +1886,14 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
         path = Path(checkpoint_path)
         _validate_checkpoint_extension(path)
         checkpoint = _Checkpoint(path, batch_size)
+        if batch is None and _batch_state_path(path).exists():
+            msg = (
+                f"O checkpoint {path} tem um lote enviado e ainda não recolhido "
+                f"({_batch_state_path(path)}), e esta execução pagaria de novo pelas mesmas "
+                "linhas. Recolha o lote com submit_batch(...).collect(), ou use outro "
+                "checkpoint_path."
+            )
+            raise ValueError(msg)
 
     # Providers de SDK usam structured output direto, sem o agente LangChain de busca.
     if use_search and provider in {"claude_code", "codex", "antigravity"}:
@@ -2221,6 +2274,8 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
                 search_provider=search_provider,
             )
     validate_provider_dependencies(provider)
+    if batch is not None:
+        config = batch.offline(config)
 
     # Entrar no backend conclui o preflight antes de qualquer mutação do DataFrame.
     with _provider_backend(config, questions, prompt, trace_mode) as backend:
@@ -2262,6 +2317,20 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
             text_column,
             [idx for idx, chosen in zip(df_pandas.index, to_process, strict=True) if chosen],
         )
+        row_backend = backend
+        if batch is not None:
+            # O lote sempre traz o checkpoint, cuja assinatura já foi calculada.
+            meta = cast("dict[str, Any]", cast("_Checkpoint", checkpoint).meta)
+            row_backend, to_process = batch.plan(
+                PendingRows(
+                    df=df_pandas,
+                    text_column=text_column,
+                    to_process=to_process,
+                    backend=backend,
+                    signature=meta["signature"],
+                    texts=meta["texts"],
+                )
+            )
 
         if parallel_requests > 1:
             token_stats = _process_rows_parallel(
@@ -2272,7 +2341,7 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
                 nan_columns=row_nan_columns,
                 value_columns=value_columns,
                 config=config,
-                backend=backend,
+                backend=row_backend,
                 to_process=to_process,
                 processed_count=processed_count,
                 conversion_info=conversion_info,
@@ -2292,16 +2361,25 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
                 nan_columns=row_nan_columns,
                 value_columns=value_columns,
                 config=config,
-                backend=backend,
+                backend=row_backend,
                 to_process=to_process,
                 processed_count=processed_count,
                 conversion_info=conversion_info,
                 track_tokens=track_tokens,
                 reprocess_columns=reprocess_columns,
                 trace_mode=trace_mode,
-                checkpoint=checkpoint,
+                # As respostas do lote já estão pagas e guardadas no servidor: uma
+                # gravação só, no fim, e a interrupção as recolhe de novo.
+                checkpoint=checkpoint if batch is None else None,
                 on_row_done=on_row_done,
             )
+
+    if (
+        batch is not None
+        and "abort" not in token_stats
+        and _try_save_checkpoint(df_pandas, cast("_Checkpoint", checkpoint))
+    ):
+        batch.finish()
 
     if bool(token_stats.get("abort")):
         pending = int(df_pandas[status_col].isna().sum())

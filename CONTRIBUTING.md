@@ -111,7 +111,8 @@ Todo import entre módulos de `src/dataframeit` aponta para uma camada abaixo. D
 4. Chamada ao LLM (`llm.py`) e condições dos campos (`conditional.py`).
 5. Agente de busca e backends (`agent.py`, `codex.py`, `claude_code.py`, `antigravity.py`) e assinatura do checkpoint (`_checkpoint_signature.py`).
 6. Execução das linhas, checkpoint e retomada (`core.py`).
-7. API pública (`__init__.py`).
+7. Lote do Azure OpenAI (`batch.py`).
+8. API pública (`__init__.py`).
 
 A lista exata fica em `_CAMADAS`, no `tests/test_camadas.py`.
 
@@ -189,6 +190,25 @@ Limites conhecidos:
 - O marcador de cache vai a todo Claude do Bedrock, como no `anthropic_bedrock` e no `bedrock_mantle_anthropic`. Os perfis do langchain-aws marcam o cache explícito em todo Claude que listam, e a AWS diz que o checkpoint abaixo do mínimo de tokens não falha; não há confirmação do que responde um modelo antigo, fora dos perfis, que o Bedrock ainda sirva sem o cache de prompt. A primeira chamada com um schema novo compila a gramática, o que a AWS diz levar até cerca de 90 segundos, e o cliente do boto3 desiste da leitura em 60 segundos por padrão; a tentativa seguinte da linha encontra a gramática no cache da AWS. O tempo de leitura sobe com `timeout` (em segundos) em `model_kwargs`.
 - O ARN de um perfil de inferência no `anthropic_bedrock` e no `bedrock_mantle_anthropic` não tem perfil no langchain-aws: a resposta vem pela ferramenta, sem forçar. No `bedrock_converse`, o perfil vem do `base_model_id`. O modelo que o perfil do langchain-aws não lista, como o Mythos 5.1, também fica sem a saída nativa.
 - O provider `azure_ai` do `init_chat_model` (langchain-azure-ai) vai pela API compatível com a da OpenAI do Foundry, e não pela Messages API. A classe do langchain-azure-ai para o Claude (`AzureAIAnthropicChatModel`) não tem provider no `init_chat_model`, e o dataframeit não a cria. Ela deriva do `ChatAnthropic` (langchain-azure-ai 1.4.3), e seguiria a regra pela classe; o que ela acrescenta é o `credential` do `azure-identity` e o `project_endpoint`, e o mesmo endpoint, com chave ou token do Entra ID, já chega pelo `provider="anthropic"` com o cliente `AnthropicFoundry`.
+
+### Lote do Azure OpenAI
+
+`submit_batch` e `BatchJob.collect` (`batch.py`) rodam o próprio `dataframeit()` com um `BatchHook` (`core.py`), que troca só a origem da resposta. O cliente HTTP do modelo LangChain é substituído, por `model_kwargs["http_client"]`, por um que não vai à rede: no envio, ele guarda o corpo que o SDK montou; no recolhimento, devolve a resposta que o lote trouxe para a linha. Arquivos e lotes vão pelo `root_client` do mesmo modelo, com a credencial da execução.
+
+Regras que a mudança no módulo precisa manter:
+
+- Nunca pagar duas vezes. O estado `<checkpoint>.batch.json` é criado com `open("x")`, com o `input_file_id`, antes do `batches.create`, que vai com `max_retries=0`. O Azure não documenta chave de idempotência: a criação sem confirmação (rede, 408, 409, 5xx) é procurada em `batches.list` pelo `input_file_id`, e sem achar o envio para. Só o 4xx definitivo apaga o estado.
+- O estado some depois que o checkpoint com as respostas está gravado. Enquanto existe, o `dataframeit()` recusa o checkpoint.
+- O recolhimento não grava por cima de resposta que não reconhece: com linha pendente que o lote não levou (`rows` no estado), ou sem lote e com o checkpoint de outra execução, ele levanta.
+- A credencial (`_ACCESS_KWARGS`) fica fora da assinatura do lote e do cliente que não vai à rede.
+- Nenhuma chamada fora do lote: `max_retries=1`, e a resposta recusada vira erro da linha.
+- O modelo não é conferido por lista no código.
+
+Limites conhecidos:
+
+- Nenhuma chamada real confirmou o lote. Os testes (`tests/test_batch.py`) usam os pedidos do SDK contra um servidor falso escrito a partir da [documentação da Microsoft](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/batch).
+- Os arquivos sobem sem `expires_after`, que a documentação só mostra no endpoint v1, e ficam no Azure até serem apagados.
+- A API direta da OpenAI é recusada por falta de teste.
 
 ### Azure (exceto o Claude)
 

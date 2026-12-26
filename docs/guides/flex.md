@@ -130,7 +130,7 @@ Fora da lista, o Azure responde 400 e não passa para o preço normal: toda linh
 
 ### Flex ou lote
 
-O modelo decide: na mesma consulta, as listas de Flex e de lote (Batch) do Azure para os modelos da OpenAI não se cruzam. O Flex começa no GPT-5.6, e o lote vai até o GPT-5.4.
+O modelo decide: na mesma consulta, as listas de Flex e de lote (Batch) do Azure para os modelos da OpenAI não se cruzam. O Flex começa no GPT-5.6, e o lote vai até o GPT-5.4. O lote também cobra metade do preço, mas tem meta de 24 horas: veja [Lote no Azure OpenAI](azure-batch.md).
 
 ## OpenAI
 

@@ -22,6 +22,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- `submit_batch()` envia as linhas num lote do Azure OpenAI (Global Batch ou Data Zone Batch), e `BatchJob.collect()` grava as respostas no checkpoint. Repetir o envio com os mesmos argumentos devolve o lote já enviado. As exceções são `BatchError` e `BatchNotReadyError`. (#475)
 - Guia do processamento Flex, com o passo a passo no Azure, os modelos que o têm, os parâmetros de espera e como conferir o tier que atendeu. (#474)
 
 ### Corrigido

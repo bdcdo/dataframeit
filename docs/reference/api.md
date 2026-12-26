@@ -198,6 +198,36 @@ resultado = dataframeit(
 
 ---
 
+## submit_batch()
+
+Envia as linhas pendentes num lote do Azure OpenAI e devolve um `BatchJob`. O guia, com exemplos, erros e limites, está em [Lote no Azure OpenAI](../guides/azure-batch.md).
+
+```python
+def submit_batch(
+    data,
+    questions,
+    prompt,
+    *,
+    model,
+    checkpoint_path,
+    provider='azure_openai',
+    text_column=None,
+    status_column=None,
+    api_key=None,
+    model_kwargs=None,
+) -> BatchJob
+```
+
+Os parâmetros têm o sentido que têm no `dataframeit()`. O `provider` é `'azure_openai'`, ou `'openai'` com a `base_url` do endpoint v1 do Azure. Um `pd.DataFrame` de entrada não é alterado. Com um lote por recolher no mesmo `checkpoint_path`, a chamada devolve esse lote, sem enviar outro.
+
+### BatchJob
+
+| Membro | Descrição |
+|--------|-----------|
+| `id` | ID do lote no Azure, ou `None` quando não havia linha a enviar |
+| `status()` | Consulta o Azure e devolve um `BatchStatus`: `state` (o `status` do Azure), `total`, `completed`, `failed` e `done`, que diz se o lote terminou |
+| `collect(*, wait=False, track_tokens=True, on_row_done=None)` | Grava as respostas no `checkpoint_path` e devolve o DataFrame. Com `wait=True`, espera o fim do lote |
+
 ## read_df()
 
 Lê arquivos em diversos formatos para DataFrame e devolve listas, dicts e modelos aninhados gravados como JSON (ou como repr Python) às estruturas originais. É a forma de recarregar um checkpoint ou uma saída salva para retomar com `resume=True`.

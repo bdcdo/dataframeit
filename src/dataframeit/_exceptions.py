@@ -69,6 +69,14 @@ class ProviderOutputError(ValueError):
     """Resposta definitiva incompatível com o contrato de saída."""
 
 
+class BatchError(RuntimeError):
+    """O lote não pôde ser enviado, confirmado ou recolhido; a mensagem diz o que fazer."""
+
+
+class BatchNotReadyError(BatchError):
+    """O lote ainda está em processamento."""
+
+
 # Teto de erros de validação listados por resposta recusada, na mensagem da
 # exceção e no pedido de correção.
 MAX_REJECTED_RULES = 20

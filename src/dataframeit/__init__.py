@@ -4,6 +4,8 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
 
 from ._exceptions import (
+    BatchError,
+    BatchNotReadyError,
     ProviderAbortError,
     ProviderBuildError,
     ProviderConfigurationError,
@@ -14,6 +16,7 @@ from ._exceptions import (
     ProviderTransientError,
     ProviderUsageLimitError,
 )
+from .batch import BatchJob, BatchStatus, submit_batch
 from .conditional import field_condition
 from .core import RowResult, dataframeit
 from .utils import (
@@ -35,6 +38,11 @@ except PackageNotFoundError:
 __all__ = [
     "dataframeit",
     "RowResult",
+    "submit_batch",
+    "BatchJob",
+    "BatchStatus",
+    "BatchError",
+    "BatchNotReadyError",
     "field_condition",
     "read_df",
     "normalize_value",

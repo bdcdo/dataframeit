@@ -324,6 +324,24 @@ Com `resume=True` (padrão), linhas com status `'error'` não são refeitas. Par
 
 ---
 
+## Lote no Azure OpenAI
+
+Metade do preço, com meta de 24 horas. Repetir `submit_batch` com os mesmos argumentos devolve o lote já enviado. Ver [Lote no Azure OpenAI](../guides/azure-batch.md).
+
+```python
+from dataframeit import submit_batch
+
+job = submit_batch(
+    df, Model, PROMPT,
+    model='gpt-5.4-mini',
+    checkpoint_path='lote.parquet',
+    model_kwargs={'azure_deployment': '<deployment-global-batch>'},
+)
+resultado = job.collect(wait=True)
+```
+
+---
+
 ## Prompt Template
 
 ```python

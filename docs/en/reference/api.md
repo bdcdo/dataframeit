@@ -198,6 +198,36 @@ result = dataframeit(
 
 ---
 
+## submit_batch()
+
+Sends the pending rows in an Azure OpenAI batch and returns a `BatchJob`. The guide, with examples, errors and limits, is in [Azure OpenAI Batch](../guides/azure-batch.md).
+
+```python
+def submit_batch(
+    data,
+    questions,
+    prompt,
+    *,
+    model,
+    checkpoint_path,
+    provider='azure_openai',
+    text_column=None,
+    status_column=None,
+    api_key=None,
+    model_kwargs=None,
+) -> BatchJob
+```
+
+The parameters mean the same as in `dataframeit()`. `provider` is `'azure_openai'`, or `'openai'` with the `base_url` of the Azure v1 endpoint. An input `pd.DataFrame` is not modified. With a batch still to be collected on the same `checkpoint_path`, the call returns that batch, without sending another.
+
+### BatchJob
+
+| Member | Description |
+|--------|-------------|
+| `id` | Batch ID on Azure, or `None` when there was no row to send |
+| `status()` | Queries Azure and returns a `BatchStatus`: `state` (the Azure `status`), `total`, `completed`, `failed` and `done`, which tells whether the batch finished |
+| `collect(*, wait=False, track_tokens=True, on_row_done=None)` | Saves the responses to `checkpoint_path` and returns the DataFrame. With `wait=True`, waits for the batch to finish |
+
 ## read_df()
 
 Reads files in various formats to a DataFrame and turns lists, dicts and nested models saved as JSON (or as Python repr) back into their original structures. Use it to reload a checkpoint or a saved result before resuming with `resume=True`.

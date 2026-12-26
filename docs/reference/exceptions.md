@@ -65,6 +65,15 @@ Erros dos providers via LangChain não usam essas classes. Eles são classificad
 
 A falha do provedor de busca chega como `SearchToolError`, de `dataframeit.search` e subclasse de `RuntimeError`. Ela traz em `provider` o provedor de busca (`'tavily'` ou `'exa'`), em `status_code` o status HTTP que o cliente pôs no texto, ou `None`, e em `error` o erro original; a mensagem é o tipo e o texto desse erro. O aviso de falha da linha aponta a chave e o plano do provedor de busca, e não os do provider de LLM.
 
+## Erros do lote
+
+O `submit_batch()` e o `collect()` do [lote no Azure OpenAI](../guides/azure-batch.md) levantam estas exceções, subclasses de `RuntimeError`. O argumento inválido levanta `ValueError`, e a falha ao montar o modelo, `ProviderBuildError`.
+
+| Exceção | Quando ocorre |
+|---------|---------------|
+| `BatchError` | O Azure recusou o lote, a criação não foi confirmada ou há outro lote por recolher no mesmo checkpoint. A mensagem diz o que fazer |
+| `BatchNotReadyError` | O lote ainda está em processamento. É subclasse de `BatchError` |
+
 ## Falhas que interrompem a execução
 
 `ProviderAbortError` e as subclasses `ProviderUsageLimitError` e `ProviderBuildError` não chegam a quem chama o `dataframeit()`. Quando uma linha recebe uma delas, a execução para de despachar linhas: a linha que recebeu o erro e as que ainda não tinham sido despachadas ficam sem status, e, no modo paralelo, as que já estavam em andamento terminam e ficam com status `'processed'`. O checkpoint, quando há um, é gravado, e um aviso diz quantas ficaram pendentes e como retomar. Rodar de novo com `resume=True` processa só as pendentes quando a chamada recebe o status da execução interrompida. Com entrada `pd.DataFrame`, isso vale para a mesma entrada, que é [modificada no lugar](api.md#entrada-modificada-no-lugar), e para a saída devolvida. Com entrada polars, vale só para a saída devolvida: a entrada não é alterada, e repetir a chamada sobre ela processa todas as linhas de novo. Com entrada que não é DataFrame, como `list`, a saída não traz o texto, e só o mesmo `checkpoint_path` permite retomar. Com `checkpoint_path`, repetir a chamada com a mesma entrada retoma do checkpoint, inclusive com polars e `list`; ver [Checkpoints em Execuções Longas](../guides/performance.md#checkpoints-em-execucoes-longas). Com `reprocess_columns`, as linhas já processadas que não chegaram a ser reprocessadas, inclusive a que recebeu o erro, ficam com status `'processed'` e os valores anteriores, marcadas em `_error_details`, a linha `'error'` com valor num campo do modelo, como a que guarda os valores de um reprocessamento que falhou, fica como estava, e `resume=True` sozinho não as refaz. Para refazê-las, repita a chamada com `reprocess_columns`, que processa de novo todas as linhas. Os casos do `codex` estão em [Provedores](../guides/providers.md#openai-codex-experimental).
