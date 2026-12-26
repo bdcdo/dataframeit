@@ -225,7 +225,7 @@ For caching to work, put `{texto}` at the **end** of the prompt, as dataframeit 
 
 On Anthropic, writing to the cache costs 1.25 times the input price, and reading, at most a tenth of it. With web search, the input costs slightly more when the agent does not search, or searches only once with a short text; otherwise, it costs less.
 
-On OpenAI, from GPT-5.6 on, writing also costs 1.25 times the input price, and reading, 0.1 or 0.05 times, depending on the model. The minimum is 1,024 tokens, counting the schema and the fixed part: below it, a call without search pays the regular input price. The `prompt_cache_options` you pass in `model_kwargs` prevails, and the mark on the fixed part stays: `ttl: "12h"`, only on the Responses API, keeps the cache longer and writes at 2.5 times the price. With web search, do not use `mode: "explicit"`, which takes the conversation between steps out of the cache.
+On OpenAI, from GPT-5.6 on, writing also costs 1.25 times the input price, and reading, 0.1 or 0.05 times, depending on the model. The minimum is 1,024 tokens, counting the schema and the fixed part: below it, a call without search pays the regular input price. The `prompt_cache_options` you pass in `model_kwargs` prevails, and the mark on the fixed part stays: `ttl: "12h"`, only on the Responses API (without web search, also pass `use_responses_api=True`), keeps the cache longer and writes at 2.5 times the price. With web search, do not use `mode: "explicit"`, which takes the conversation between steps out of the cache.
 
 The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `claude_code`, `codex` and `antigravity` providers, the runtime itself handles caching.
 

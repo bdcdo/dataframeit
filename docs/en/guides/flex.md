@@ -219,4 +219,4 @@ The normal tier is `'default'` on OpenAI and Azure and `'standard'` on Gemini. W
 
 ## Tokens and cost
 
-The token columns count the same in any tier, including `_cached_input_tokens` and `_reasoning_tokens`. To [estimate the cost](performance.md#calculating-costs), use the Flex prices. The prompt cache discount adds to it on OpenAI and Azure.
+The token columns count the same in any tier, including `_cached_input_tokens` and `_reasoning_tokens`. To [estimate the cost](performance.md#calculating-costs), use the Flex prices. The prompt cache discount adds to it on OpenAI and Azure; on Azure, caching the fixed part depends on you passing [`prompt_cache_options`](providers.md#prompt-cache-and-usage).
