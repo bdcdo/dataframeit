@@ -161,9 +161,10 @@ class LLMConfig:
 def prompt_cache_key(model: str | None, user_prompt: str, pydantic_model: type[BaseModel]) -> str:
     """Chave estável para o mesmo modelo, template e schema.
 
-    A OpenAI usa a chave para mandar ao mesmo servidor as chamadas com o mesmo
-    prefixo, o que aumenta o acerto do cache. Template e schema formam o prefixo
-    de toda linha, então a chave se repete entre linhas e entre execuções.
+    Antes do GPT-5.6, a OpenAI usa a chave para mandar ao mesmo servidor as
+    chamadas com o mesmo prefixo, o que aumenta o acerto do cache; do GPT-5.6 em
+    diante, ela só separa a contabilidade do cache. Template e schema formam o
+    prefixo de toda linha, então a chave se repete entre linhas e entre execuções.
     """
     digest = hashlib.sha256(
         "\0".join((model or "", user_prompt, pydantic_model.__qualname__)).encode()
@@ -339,15 +340,13 @@ def _with_azure_deployment_as_model(llm: BaseChatModel) -> BaseChatModel:
 def _with_openai_cache_key(llm: BaseChatModel, key: str) -> BaseChatModel:
     """O modelo com ``prompt_cache_key`` no corpo das chamadas à API da OpenAI.
 
-    O cache de prefixo da OpenAI é automático; a chave só melhora o roteamento.
+    A chave não liga o cache; ver ``prompt_cache_key`` para o efeito dela.
     Servidores compatíveis com a API da OpenAI, em outra base_url, podem
     recusar o parâmetro, e ficam sem ele. A chave que o usuário passa em
     ``model_kwargs`` prevalece.
     """
     model_kwargs = getattr(llm, "model_kwargs", None)
-    client = getattr(llm, "root_client", None)
-    host = getattr(getattr(client, "base_url", None), "host", None)
-    if not isinstance(model_kwargs, dict) or host != _OPENAI_API_HOST:
+    if not isinstance(model_kwargs, dict) or not _calls_openai_api(llm):
         return llm
     if "prompt_cache_key" in model_kwargs:
         return llm
@@ -357,6 +356,56 @@ def _with_openai_cache_key(llm: BaseChatModel, key: str) -> BaseChatModel:
 
 
 _OPENAI_API_HOST = "api.openai.com"
+
+
+def _calls_openai_api(llm: BaseChatModel) -> bool:
+    """Se o cliente do modelo aponta para a API da OpenAI, e não para outra base_url."""
+    client = getattr(llm, "root_client", None)
+    return getattr(getattr(client, "base_url", None), "host", None) == _OPENAI_API_HOST
+
+
+_CHAT_OPENAI = ("langchain_openai.chat_models.base", "BaseChatOpenAI")
+# Versão da família no ID do modelo: gpt-5.6-sol, gpt-6-luna.
+_GPT_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?(?:-|$)")
+_FIRST_GPT_WITH_BREAKPOINTS = (5, 6)
+
+
+def _has_cache_breakpoints(llm: BaseChatModel) -> bool:
+    """Se ``llm`` é um modelo da API da OpenAI com breakpoints de cache (GPT-5.6 em diante).
+
+    Só na API da OpenAI o nome diz o modelo. No Azure ele pode ser o do
+    deployment, e o modelo anterior ao GPT-5.6 responde 400 aos parâmetros.
+    """
+    if not _is_instance(llm, _CHAT_OPENAI) or not _calls_openai_api(llm):
+        return False
+    version = _GPT_VERSION.match(cast("Any", llm).model_name)
+    return (
+        version is not None
+        and (int(version[1]), int(version[2] or 0)) >= _FIRST_GPT_WITH_BREAKPOINTS
+    )
+
+
+def _has_user_cache_options(llm: BaseChatModel) -> bool:
+    """Se o usuário passou ``prompt_cache_options``, o que declara que o modelo aceita breakpoints."""
+    if not _is_instance(llm, _CHAT_OPENAI):
+        return False
+    model = cast("Any", llm)
+    return bool(model.prompt_cache_options) or "prompt_cache_options" in (model.extra_body or {})
+
+
+def _without_row_text_cache_write(llm: BaseChatModel) -> BaseChatModel:
+    """O modelo da chamada direta sem gravar no cache o texto da linha.
+
+    Do GPT-5.6 em diante, a OpenAI cobra 1,25 vez a entrada gravada, e o modo
+    padrão (``implicit``) grava até o fim da última mensagem, com o texto da
+    linha, que nenhuma outra lê. O modo ``explicit`` grava só até o breakpoint
+    de ``prompt_content``, e nada sem ele. O agente de busca fica no
+    ``implicit``: o passo seguinte dele lê a conversa gravada. As opções do
+    usuário prevalecem.
+    """
+    if not _has_cache_breakpoints(llm) or _has_user_cache_options(llm):
+        return llm
+    return llm.model_copy(update={"prompt_cache_options": {"mode": "explicit"}})
 
 
 def build_structured_llm(
@@ -375,6 +424,7 @@ def build_structured_llm(
     """
     if llm is None:
         llm = chat_model(config)
+    llm = _without_row_text_cache_write(llm)
     if native_structured_output(pydantic_model, llm):
         if settings := native_output_settings(pydantic_model, llm):
             from langchain_core.output_parsers import PydanticOutputParser  # noqa: PLC0415
@@ -584,7 +634,7 @@ def _has_transform_schema() -> bool:
     return True
 
 
-CacheMarker = Literal["cache_control", "cachePoint"]
+CacheMarker = Literal["cache_control", "cachePoint", "prompt_cache_breakpoint"]
 
 
 def prompt_cache_marker(llm: BaseChatModel) -> CacheMarker | None:
@@ -595,8 +645,13 @@ def prompt_cache_marker(llm: BaseChatModel) -> CacheMarker | None:
     do InvokeModel) mandam como recebem. O ChatBedrockConverse, e o ChatBedrock
     com ``beta_use_converse_api``, que delega a ele, descartam o
     ``cache_control`` e repassam o bloco ``cachePoint`` do Converse. Nos outros
-    modelos do Bedrock, vale o padrão de cada integração.
+    modelos do Bedrock, vale o padrão de cada integração. O
+    ``prompt_cache_breakpoint`` é da OpenAI, do GPT-5.6 em diante: vai na API
+    dela e, em outra URL, como a do Azure, só com o ``prompt_cache_options`` do
+    usuário.
     """
+    if _has_cache_breakpoints(llm) or _has_user_cache_options(llm):
+        return "prompt_cache_breakpoint"
     if _is_instance(llm, *_MESSAGES_API_CLASSES):
         return "cache_control"
     if not _is_claude(llm):
@@ -889,13 +944,16 @@ PromptContent = str | list[str | dict[Any, Any]]
 
 
 def prompt_content(user_prompt: str, text: str, *, cache: CacheMarker | None) -> PromptContent:
-    """O prompt da linha, com a parte fixa marcada para o cache do Claude.
+    """O prompt da linha, com a parte fixa marcada para o cache do Claude e da OpenAI.
 
     O cache de prompt dos providers casa o prefixo da chamada: schema (tools ou
     formato de resposta) e o template até ``{texto}`` se repetem em toda linha.
-    OpenAI e Google guardam esse prefixo sozinhos. O Claude só guarda até um
-    marcador, que aqui fecha a parte fixa: o ``cache_control`` no bloco dela, na
-    Messages API, ou o bloco ``cachePoint`` depois dela, no Converse do Bedrock.
+    O Google e a OpenAI antes do GPT-5.6 guardam esse prefixo sozinhos. O Claude
+    só guarda até um marcador, e a OpenAI do GPT-5.6 em diante, até um marcador
+    ou o fim de uma mensagem, que inclui o texto da linha. O marcador aqui fecha
+    a parte fixa: o ``cache_control``, na Messages API, ou o
+    ``prompt_cache_breakpoint``, na OpenAI, no bloco dela, ou o bloco
+    ``cachePoint`` depois dela, no Converse do Bedrock.
     O texto da linha vai em outro bloco, depois do marcador. Sem parte fixa
     antes de ``{texto}``, não há o que marcar. Prefixo abaixo do mínimo do
     modelo não entra no cache, sem erro. ``cache`` vem de ``prompt_cache_marker``.
@@ -907,8 +965,11 @@ def prompt_content(user_prompt: str, text: str, *, cache: CacheMarker | None) ->
     if not placeholder or not prefix.strip():
         return prompt
     fixed: dict[str, Any] = {"type": "text", "text": prefix}
+    blocks: list[str | dict[Any, Any]]
     if cache == "cachePoint":
-        blocks: list[str | dict[Any, Any]] = [fixed, {"cachePoint": {"type": "default"}}]
+        blocks = [fixed, {"cachePoint": {"type": "default"}}]
+    elif cache == "prompt_cache_breakpoint":
+        blocks = [{**fixed, "prompt_cache_breakpoint": {"mode": "explicit"}}]
     else:
         blocks = [{**fixed, "cache_control": _ANTHROPIC_CACHE_CONTROL}]
     # A Anthropic recusa bloco de texto vazio: com texto e sufixo vazios, o

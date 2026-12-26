@@ -220,12 +220,14 @@ Toda linha repete o mesmo começo de chamada: o schema do modelo Pydantic e o tr
 | Provider | O que o dataframeit faz |
 |---|---|
 | `anthropic` | Marca o fim da parte fixa do prompt com `cache_control`. O texto da linha vai num bloco seguinte, fora do cache. Com busca web, cada passo do agente também marca o fim da conversa, e o seguinte lê do cache o texto e as buscas anteriores; com `base_url` própria, essa segunda marca não é enviada. |
-| `openai` | O cache de prefixo é automático. O dataframeit envia `prompt_cache_key`, a mesma em todas as linhas, para que as chamadas caiam no mesmo servidor. Com `base_url` própria (servidor compatível com a API da OpenAI), a chave não é enviada. |
+| `openai` | Do GPT-5.6 em diante, marca o fim da parte fixa com `prompt_cache_breakpoint`. Sem busca web, manda também `prompt_cache_options` com `mode: "explicit"`, e o texto da linha não é gravado no cache; com busca, o modo padrão da OpenAI grava a conversa de cada passo, que o seguinte lê. Nos modelos anteriores, o cache de prefixo é automático e gravar não tem custo extra. Em todos, envia `prompt_cache_key`, a mesma em todas as linhas, que nos modelos anteriores ao GPT-5.6 ajuda as chamadas a cair no mesmo servidor. Com `base_url` própria (servidor compatível com a API da OpenAI, ou o Azure), nada disso é enviado sozinho; ver [Cache no Azure](providers.md#cache-de-prompt-e-uso). |
 | `google_genai` | O cache implícito dos modelos Gemini é automático; o prefixo já sai igual em todas as linhas. |
 
 Para o cache funcionar, coloque `{texto}` no **fim** do prompt, como o dataframeit já faz quando o template não tem `{texto}`. O que vem depois de `{texto}` muda com a linha e não é lido por outra. Prefixos curtos também ficam de fora: cada provider tem um tamanho mínimo, em geral entre 512 e 4096 tokens, conforme o modelo.
 
 Na Anthropic, gravar no cache custa 1,25 vez o preço da entrada, e ler, no máximo um décimo dele. Na busca web, a entrada sai um pouco mais cara quando o agente não busca, ou busca uma vez só com texto curto; nos demais casos, sai mais barata.
+
+Na OpenAI, do GPT-5.6 em diante, gravar também custa 1,25 vez o preço da entrada, e ler, 0,1 ou 0,05 vez, conforme o modelo. O mínimo é de 1.024 tokens, somados o schema e a parte fixa: abaixo dele, a linha paga a entrada comum. Para mudar o modo, passe `prompt_cache_options` em `model_kwargs`; o dataframeit usa as suas opções e mantém a marca da parte fixa.
 
 A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `claude_code`, `codex` e `antigravity`, o próprio runtime cuida do cache.
 

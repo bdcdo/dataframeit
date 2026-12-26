@@ -198,7 +198,7 @@ Estado-alvo:
 
 - A chamada direta e o agente de busca funcionam nos três caminhos, com chave de API e com o token do Microsoft Entra ID, e leem a resposta estruturada e o uso (tokens, tokens lidos do cache, de raciocínio e buscas).
 - Na Responses API do Azure OpenAI, o `model` do corpo leva o nome do deployment, e o `model` da configuração continua com o ID do modelo, de que dependem o perfil e a escolha entre Chat Completions e Responses API no langchain-openai.
-- Nenhum pedido ao Azure leva o `prompt_cache_key` (ver os limites).
+- Nenhum pedido ao Azure leva o `prompt_cache_key`, e o `prompt_cache_breakpoint` da parte fixa só vai com o `prompt_cache_options` do usuário (ver os limites).
 - A mensagem de pacote ausente e a de autenticação nomeiam o pacote e a credencial de cada provider.
 - A assinatura da retomada não muda de um processo a outro com o token do Entra ID em `model_kwargs`.
 
@@ -216,7 +216,7 @@ Definição de pronto:
 - [x] O endpoint v1 com `provider="openai"`, nos dois hosts, com chave e com a função do token em `api_key`, funciona na chamada direta e no agente, pela Chat Completions e pela Responses API.
 - [x] O modelo do Foundry fora da OpenAI, com o nome do deployment, funciona na chamada direta e no agente pela Chat Completions.
 - [x] O `azure_ai` com `endpoint` e chave funciona na chamada direta e no agente (teste com `pytest.importorskip`, que roda onde o langchain-azure-ai está instalado: `uv run --no-sync --with langchain-azure-ai pytest tests/test_azure.py`).
-- [x] Nenhum pedido ao Azure leva `prompt_cache_key`.
+- [x] Nenhum pedido ao Azure leva parâmetro de cache por conta própria; com o `prompt_cache_options` do usuário, a parte fixa sai com o `prompt_cache_breakpoint`, na Chat Completions e na Responses API, na chamada direta e no agente.
 - [x] A mensagem do `azure_ai` sem credencial pede o `endpoint` e a `credential`, e a de pacote ausente nomeia o `langchain-azure-ai`.
 - [x] A mensagem de autenticação do `azure_openai` e do endpoint v1 cobre a chave e o token do Entra ID; a de permissão aponta o papel da identidade e as regras de rede; o endpoint e a `api_version` ausentes e o deployment não encontrado têm mensagem própria, que diz o que passar.
 - [x] A assinatura da retomada é a mesma em dois processos com o token do Entra ID em `model_kwargs`, no `azure_openai` e no endpoint v1.
@@ -225,7 +225,8 @@ Definição de pronto:
 Limites conhecidos:
 
 - Nenhuma chamada real confirmou o Azure. O que os testes não cobrem vem da documentação da Microsoft: na Responses API, o `model` é o nome do deployment; o endpoint v1 dispensa o `api-version` e aceita a chave em `Authorization: Bearer`, como o cliente `OpenAI` a manda; e o token do Entra ID, com o escopo `https://ai.azure.com/.default`, vai no `api_key` do cliente `OpenAI`. A Microsoft mostra esse escopo só no endpoint v1; o guia usa no `azure_openai` o escopo de sempre do `AzureOpenAI`, `https://cognitiveservices.azure.com/.default`, sem confirmação de que o outro também serve.
-- O `prompt_cache_key` não vai ao Azure. A Microsoft o documenta para os modelos anteriores ao GPT-5.6 e não diz se os posteriores, como o GPT-6, o aceitam; o Azure responde 400 a parâmetros de cache que o modelo não aceita, como o `prompt_cache_breakpoint` antes do GPT-5.6. O cache de prefixo do Azure é automático, e os tokens lidos dele contam em `cached_input_tokens`. Quem quiser a chave a passa em `model_kwargs={"model_kwargs": {"prompt_cache_key": "..."}}`.
+- O cache do GPT-5.6 em diante no Azure depende do usuário. No modo padrão (`implicit`), a [documentação da Microsoft](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/prompt-caching) põe o breakpoint na última mensagem, que leva o texto da linha, e os modelos anteriores respondem 400 a `prompt_cache_options` e `prompt_cache_breakpoint`. O nome do deployment não prova o modelo, e em PTU só o GPT-6 em diante os aceita: o `dataframeit` só marca a parte fixa quando o usuário passa `prompt_cache_options` (`_has_user_cache_options`, em `llm.py`). Na API da OpenAI, o ID diz o modelo, e a marca e o modo `explicit` da chamada direta vão sozinhos (`_has_cache_breakpoints`). Nenhuma chamada real mediu a economia.
+- O `prompt_cache_key` não vai ao Azure. A Microsoft o recomenda para os modelos anteriores ao GPT-5.6 e, nos posteriores, só o mostra em exemplos. Os tokens lidos do cache contam em `cached_input_tokens`. Quem quiser a chave a passa em `model_kwargs={"model_kwargs": {"prompt_cache_key": "..."}}`.
 - O `azure_openai` com `api_version="v1"` não chega ao endpoint v1: o `AzureOpenAI` do SDK monta `/openai/deployments/<model>/...?api-version=v1`. A v1 vai pelo `provider="openai"` com a `base_url`.
 - A escolha entre Chat Completions e Responses API é do langchain-openai, pelo nome do modelo e pelos parâmetros (`use_responses_api`, `reasoning`, `include` e outros). Com o endpoint v1, o modelo fora da OpenAI que não aceita a Responses API responde 400 "Model not supported" quando a integração a escolhe; `use_responses_api=False` força a Chat Completions.
 - Não há confirmação de que cada modelo do Foundry fora da OpenAI aceita o `response_format` `json_schema` da chamada direta e a ferramenta forçada (`tool_choice` `required`) do agente. O modelo que os recusa falha com erro 400 em toda linha.

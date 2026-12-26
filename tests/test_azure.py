@@ -244,8 +244,8 @@ def test_chamada_direta_vai_ao_deployment_com_json_schema(servidor, credencial, 
     nome, valor = cabecalho
     assert cabecalhos[nome] == valor
     assert corpo["response_format"]["type"] == "json_schema"
-    # O Azure fica sem a chave de roteamento do cache (ver CONTRIBUTING).
-    assert "prompt_cache_key" not in corpo
+    # O Azure fica sem parâmetros de cache (ver CONTRIBUTING).
+    assert "prompt_cache" not in str(corpo)
 
 
 @CREDENCIAIS
@@ -273,7 +273,7 @@ def test_agente_vai_pela_responses_api_com_o_deployment_no_model(
         assert cabecalhos[nome] == valor
         assert corpo["model"] == "meu-deployment"
         assert corpo["tool_choice"] == "required"
-        assert "prompt_cache_key" not in corpo
+        assert "prompt_cache" not in str(corpo)
     assert [tool["name"] for tool in servidor.pedidos[0][2]["tools"]] == [
         "tavily_search",
         "Resposta",
@@ -292,6 +292,32 @@ def test_responses_api_pedida_na_chamada_direta_leva_o_deployment_e_o_extra_body
     assert corpo["text"]["format"]["type"] == "json_schema"
     assert corpo["store"] is False
     assert model_kwargs["extra_body"] == {"store": False}
+
+
+@pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
+@pytest.mark.parametrize("caminho", ["azure_openai", "v1"])
+def test_opcoes_de_cache_do_usuario_marcam_a_parte_fixa(servidor, com_busca, caminho, responses):
+    """O nome do deployment não diz o modelo: o breakpoint depende das opções do usuário."""
+    opcoes = {"mode": "implicit" if com_busca else "explicit"}
+    extra = {"use_responses_api": responses, "prompt_cache_options": opcoes}
+    if caminho == "azure_openai":
+        config = _config(
+            "azure_openai", "gpt-6-luna", _azure(servidor, CHAVE, **extra), busca=com_busca
+        )
+    else:
+        model_kwargs = {"base_url": V1, "http_client": servidor.cliente(), **extra}
+        config = _config("openai", "meu-deployment", model_kwargs, busca=com_busca, api_key="k")
+
+    assert _extrai(config)["data"] == DADOS
+
+    assert len(servidor.pedidos) == (2 if com_busca else 1)
+    for _, _, corpo in servidor.pedidos:
+        assert corpo["prompt_cache_options"] == opcoes
+        mensagem = corpo["input" if responses else "messages"][0]
+        fixo, texto = mensagem["content"]
+        assert fixo["prompt_cache_breakpoint"] == {"mode": "explicit"}
+        assert fixo["text"] + texto["text"] == TEMPLATE.replace("{texto}", "o texto")
+        assert "prompt_cache_breakpoint" not in texto
 
 
 def test_deployment_no_corpo_nao_muda_o_que_o_langchain_tira_pelo_modelo(servidor):
@@ -342,8 +368,8 @@ def test_endpoint_v1_com_chave_vai_sem_versao_e_com_bearer(servidor, com_busca, 
         assert url == V1 + caminho
         assert cabecalhos["authorization"] == "Bearer chave-azure"
         assert corpo["model"] == "gpt-6-luna"
-        # A chave de roteamento do cache só vai a api.openai.com.
-        assert "prompt_cache_key" not in corpo
+        # A chave e o breakpoint do cache só vão sozinhos a api.openai.com.
+        assert "prompt_cache" not in str(corpo)
 
 
 def test_endpoint_v1_com_token_do_entra_id_em_api_key(servidor):

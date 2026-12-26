@@ -1,5 +1,6 @@
 """Cache de prompt nos providers de API: prefixo fixo marcado e chave de roteamento."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
@@ -27,6 +28,7 @@ from dataframeit.llm import (
 TEMPLATE = "Instruções fixas.\n\nTexto a analisar:\n{texto}"
 PREFIXO = "Instruções fixas.\n\nTexto a analisar:\n"
 MARCA = {"type": "ephemeral"}
+SO_EXPLICITO = {"mode": "explicit"}
 SEM_CORRECAO = {"ai": None, "human": None}
 
 
@@ -63,7 +65,7 @@ def _corpo(config, mensagens):
 
 
 def test_sem_marcador_o_prompt_vai_em_texto():
-    """OpenAI e Google guardam o prefixo sozinhos; o prompt segue como antes."""
+    """O Google e a OpenAI antes do GPT-5.6 guardam o prefixo sozinhos."""
     assert prompt_content(TEMPLATE, "o texto", cache=None) == PREFIXO + "o texto"
 
 
@@ -101,6 +103,13 @@ def test_converse_fecha_a_parte_fixa_com_o_cache_point():
     assert prompt_content(TEMPLATE, "o texto", cache="cachePoint") == [
         {"type": "text", "text": PREFIXO},
         {"cachePoint": {"type": "default"}},
+        {"type": "text", "text": "o texto"},
+    ]
+
+
+def test_openai_marca_o_fim_da_parte_fixa():
+    assert prompt_content(TEMPLATE, "o texto", cache="prompt_cache_breakpoint") == [
+        {"type": "text", "text": PREFIXO, "prompt_cache_breakpoint": SO_EXPLICITO},
         {"type": "text", "text": "o texto"},
     ]
 
@@ -301,6 +310,125 @@ def test_cache_control_do_usuario_prevalece(parametros):
 def test_outro_provider_fica_sem_a_marca_do_historico():
     pytest.importorskip("langchain_openai")
     assert history_cache_settings(chat_model(_config("openai"))) == {}
+
+
+# =============================================================================
+# Breakpoint da parte fixa na OpenAI, do GPT-5.6 em diante
+# =============================================================================
+
+
+def _corpos_da_openai(
+    monkeypatch, model, *, busca=False, responses=False, template=TEMPLATE, **model_kwargs
+):
+    """Corpos das chamadas de uma linha, na chamada direta ou no agente que busca uma vez."""
+    base = pytest.importorskip("langchain_openai.chat_models.base")
+    pytest.importorskip("langchain_tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "chave-falsa")
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    corpos: list[dict[str, Any]] = []
+
+    def gerar(self, mensagens, stop=None, run_manager=None, **kwargs):
+        corpos.append(self._get_request_payload(mensagens, stop=stop, **kwargs))
+        if not busca:
+            # A integração põe em `parsed` a resposta que o SDK validou.
+            validada = {"parsed": Resposta(campo="ok")}
+            resposta = AIMessage(content='{"campo": "ok"}', additional_kwargs=validada)
+        elif len(corpos) == 1:
+            chamada = {"name": "tavily_search", "args": {"query": "q"}, "id": "t1"}
+            resposta = AIMessage(content="", tool_calls=[chamada])
+        else:
+            chamada = {"name": "Resposta", "args": {"campo": "ok"}, "id": "t2"}
+            resposta = AIMessage(content="", tool_calls=[chamada])
+        return ChatResult(generations=[ChatGeneration(message=resposta)])
+
+    monkeypatch.setattr(base.BaseChatOpenAI, "_generate", gerar)
+    monkeypatch.setattr(base.ChatOpenAI, "_generate", gerar)
+    monkeypatch.setattr(
+        "langchain_tavily.TavilySearch._run", lambda self, *args, **kwargs: {"results": ["achado"]}
+    )
+    config = replace(
+        _config(
+            "openai",
+            model_kwargs={"use_responses_api": responses, **model_kwargs},
+            search_config=SearchConfig(enabled=True) if busca else None,
+        ),
+        model=model,
+    )
+    chamada_da_linha = call_agent if busca else call_langchain
+    assert chamada_da_linha("o texto", Resposta, template, config)["data"] == {"campo": "ok"}
+    return corpos
+
+
+def _conteudo(corpo):
+    """O conteúdo da primeira mensagem, na Chat Completions ou na Responses API."""
+    return corpo.get("messages", corpo.get("input"))[0]["content"]
+
+
+GPT_COM_BREAKPOINT = ["gpt-5.6", "gpt-5.6-sol", "gpt-5.10", "gpt-6-luna", "gpt-6.3-astra"]
+GPT_SEM_BREAKPOINT = ["gpt-4o", "gpt-4.1-mini", "gpt-5", "gpt-5-codex", "gpt-5.5", "o3", "gpt-oss"]
+
+
+@pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
+@pytest.mark.parametrize("model", GPT_COM_BREAKPOINT)
+def test_openai_direta_grava_so_a_parte_fixa(monkeypatch, model, responses):
+    """O modo padrão gravaria também o texto da linha, a 1,25 vez o preço da entrada."""
+    (corpo,) = _corpos_da_openai(monkeypatch, model, responses=responses)
+    tipo = "input_text" if responses else "text"
+    assert corpo["prompt_cache_options"] == SO_EXPLICITO
+    assert _conteudo(corpo) == [
+        {"type": tipo, "text": PREFIXO, "prompt_cache_breakpoint": SO_EXPLICITO},
+        {"type": tipo, "text": "o texto"},
+    ]
+
+
+def test_openai_direta_sem_parte_fixa_nao_grava_nada(monkeypatch):
+    """Sem breakpoint, o modo explícito não usa o cache nem cobra escrita."""
+    (corpo,) = _corpos_da_openai(monkeypatch, "gpt-6-luna", template="{texto}\n\nResuma.")
+    assert corpo["prompt_cache_options"] == SO_EXPLICITO
+    assert "prompt_cache_breakpoint" not in str(corpo)
+
+
+@pytest.mark.parametrize("busca", [False, True], ids=["direta", "busca"])
+@pytest.mark.parametrize("model", GPT_SEM_BREAKPOINT)
+def test_openai_antes_do_gpt_5_6_fica_sem_parametros_de_cache(monkeypatch, model, busca):
+    """Os modelos anteriores não têm breakpoints explícitos."""
+    corpos = _corpos_da_openai(monkeypatch, model, busca=busca)
+    assert _conteudo(corpos[0]) == PREFIXO + "o texto"
+    assert all("prompt_cache" not in str(corpo) for corpo in corpos)
+
+
+@pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
+def test_agente_da_openai_marca_a_parte_fixa_e_mantem_o_cache_da_conversa(monkeypatch, responses):
+    """No modo implícito, o passo seguinte lê do cache o texto e as buscas que já foram."""
+    corpos = _corpos_da_openai(monkeypatch, "gpt-6-luna", busca=True, responses=responses)
+    assert len(corpos) == 2
+    for corpo in corpos:
+        assert "prompt_cache_options" not in corpo
+        assert _conteudo(corpo)[0]["prompt_cache_breakpoint"] == SO_EXPLICITO
+        assert str(corpo).count("prompt_cache_breakpoint") == 1
+
+
+@pytest.mark.parametrize("busca", [False, True], ids=["direta", "busca"])
+def test_openai_em_outra_base_url_fica_sem_o_breakpoint(monkeypatch, busca):
+    """O nome não prova o modelo, e o servidor pode recusar os parâmetros."""
+    corpos = _corpos_da_openai(
+        monkeypatch, "gpt-6-luna", busca=busca, base_url="http://localhost:8000/v1"
+    )
+    assert all("prompt_cache" not in str(corpo) for corpo in corpos)
+
+
+@pytest.mark.parametrize("base_url", ["https://api.openai.com/v1", "http://localhost:8000/v1"])
+@pytest.mark.parametrize("lugar", ["direto", "extra_body"])
+def test_opcoes_de_cache_do_usuario_prevalecem_e_ligam_o_breakpoint(monkeypatch, base_url, lugar):
+    """Quem passa ``prompt_cache_options`` declara que o modelo aceita breakpoints."""
+    opcoes = {"prompt_cache_options": {"mode": "implicit", "ttl": "30m"}}
+    model_kwargs = opcoes if lugar == "direto" else {"extra_body": opcoes}
+    (corpo,) = _corpos_da_openai(monkeypatch, "gpt-6-luna", base_url=base_url, **model_kwargs)
+    enviadas = corpo if lugar == "direto" else corpo["extra_body"]
+    assert enviadas["prompt_cache_options"] == opcoes["prompt_cache_options"]
+    assert str(corpo).count("prompt_cache_options") == 1
+    assert _conteudo(corpo)[0]["prompt_cache_breakpoint"] == SO_EXPLICITO
 
 
 # =============================================================================

@@ -218,12 +218,14 @@ Every row repeats the same start of the request: the Pydantic model's schema and
 | Provider | What dataframeit does |
 |---|---|
 | `anthropic` | Marks the end of the fixed part of the prompt with `cache_control`. The row's text goes in a following block, outside the cache. With web search, each agent step also marks the end of the conversation, and the next one reads the text and the previous searches from the cache; with a custom `base_url`, this second mark is not sent. |
-| `openai` | Prefix caching is automatic. dataframeit sends `prompt_cache_key`, the same for every row, so the requests reach the same server. With a custom `base_url` (a server compatible with the OpenAI API), the key is not sent. |
+| `openai` | From GPT-5.6 on, marks the end of the fixed part with `prompt_cache_breakpoint`. Without web search, it also sends `prompt_cache_options` with `mode: "explicit"`, and the row's text is not written to the cache; with search, OpenAI's default mode writes the conversation of each step, which the next one reads. On earlier models, prefix caching is automatic and writing has no extra cost. On all of them, it sends `prompt_cache_key`, the same for every row, which on models before GPT-5.6 helps the requests reach the same server. With a custom `base_url` (a server compatible with the OpenAI API, or Azure), none of this is sent on its own; see [Cache on Azure](providers.md#prompt-cache-and-usage). |
 | `google_genai` | Gemini's implicit caching is automatic; the prefix is already identical across rows. |
 
 For caching to work, put `{texto}` at the **end** of the prompt, as dataframeit already does when the template has no `{texto}`. Whatever comes after `{texto}` changes with each row and is not read by another one. Short prefixes stay out too: each provider has a minimum size, usually between 512 and 4096 tokens, depending on the model.
 
 On Anthropic, writing to the cache costs 1.25 times the input price, and reading, at most a tenth of it. With web search, the input costs slightly more when the agent does not search, or searches only once with a short text; otherwise, it costs less.
+
+On OpenAI, from GPT-5.6 on, writing also costs 1.25 times the input price, and reading, 0.1 or 0.05 times, depending on the model. The minimum is 1,024 tokens, counting the schema and the fixed part: below it, the row pays the regular input price. To change the mode, pass `prompt_cache_options` in `model_kwargs`; dataframeit uses your options and keeps the mark on the fixed part.
 
 The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `claude_code`, `codex` and `antigravity` providers, the runtime itself handles caching.
 
