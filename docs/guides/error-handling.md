@@ -122,7 +122,7 @@ resultado = dataframeit(
 # Se houver interrupção, carregue o checkpoint e continue
 from dataframeit import read_df
 
-df = read_df('parcial.xlsx', Model)
+df = read_df('parcial.csv', Model)
 resultado = dataframeit(df, Model, PROMPT, resume=True)
 resultado.to_excel('completo.xlsx', index=False)
 ```
