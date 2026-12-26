@@ -618,12 +618,13 @@ def history_cache_settings(llm: BaseChatModel) -> dict[str, Any]:
     muda o que o modelo lê. Vale na API da Anthropic, que a recebe no corpo, e
     nos derivados do ChatAnthropic no Bedrock, em que o langchain-anthropic a
     põe no último bloco. Em outra URL, como a de um gateway, o ``cache_control``
-    no corpo pode ser recusado, e a chamada fica sem ele. O que o usuário passa
-    em ``model_kwargs`` prevalece.
+    no corpo pode ser recusado, e a chamada fica sem ele. Com ``cache_control``
+    em ``model_kwargs``, as marcas do histórico ficam com o usuário.
     """
     if not _is_instance(llm, _CHAT_ANTHROPIC):
         return {}
-    if "cache_control" in (getattr(llm, "model_kwargs", None) or {}):
+    # Também dentro do `system` ou de outro parâmetro: a API aceita só 4 marcadores.
+    if "cache_control" in str(getattr(llm, "model_kwargs", None)):
         return {}
     if not _is_instance(llm, *_BEDROCK_ANTHROPIC):
         base_url = getattr(getattr(llm, "_client", None), "base_url", None)

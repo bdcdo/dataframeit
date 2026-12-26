@@ -225,7 +225,7 @@ Toda linha repete o mesmo começo de chamada: o schema do modelo Pydantic e o tr
 
 Para o cache funcionar, coloque `{texto}` no **fim** do prompt, como o dataframeit já faz quando o template não tem `{texto}`. O que vem depois de `{texto}` muda com a linha e não é lido por outra. Prefixos curtos também ficam de fora: cada provider tem um tamanho mínimo, em geral entre 512 e 4096 tokens, conforme o modelo.
 
-Na Anthropic, gravar no cache custa 1,25 vez o preço da entrada, e ler, no máximo um décimo dele. Na busca web, a marca do fim da conversa compensa quando o agente busca mais de uma vez em sequência ou o texto da linha é longo; com texto curto e uma busca só, a entrada pode sair um pouco mais cara.
+Na Anthropic, gravar no cache custa 1,25 vez o preço da entrada, e ler, no máximo um décimo dele. Na busca web, a marca do fim da conversa compensa quando o agente busca mais de uma vez em sequência, ou uma vez com texto longo; sem nenhuma busca, ou com texto curto e uma busca só, a entrada sai um pouco mais cara.
 
 A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `claude_code`, `codex` e `antigravity`, o próprio runtime cuida do cache.
 

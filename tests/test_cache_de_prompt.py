@@ -284,10 +284,17 @@ def test_marca_do_fim_da_conversa_nao_muda_o_resto_do_corpo(monkeypatch):
     assert marcados == no_gateway
 
 
-def test_cache_control_do_usuario_prevalece():
+@pytest.mark.parametrize(
+    "parametros",
+    [
+        {"cache_control": {"type": "ephemeral", "ttl": "1h"}},
+        {"system": [{"type": "text", "text": "s", "cache_control": MARCA}]},
+    ],
+)
+def test_cache_control_do_usuario_prevalece(parametros):
+    """A API recusa a chamada com mais de 4 marcadores, somados os do usuário."""
     pytest.importorskip("langchain_anthropic")
-    marca_do_usuario = {"cache_control": {"type": "ephemeral", "ttl": "1h"}}
-    config = _config("anthropic", model_kwargs={"model_kwargs": marca_do_usuario})
+    config = _config("anthropic", model_kwargs={"model_kwargs": parametros})
     assert history_cache_settings(chat_model(config)) == {}
 
 
