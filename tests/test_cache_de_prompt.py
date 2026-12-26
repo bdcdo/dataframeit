@@ -7,9 +7,10 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel
 
-from dataframeit.agent import _extract_trace, call_agent
+from dataframeit.agent import _extract_trace, build_search_agent, call_agent
 from dataframeit.core import DEFAULT_MODELS, dataframeit
 from dataframeit.llm import (
     LLMConfig,
@@ -18,6 +19,7 @@ from dataframeit.llm import (
     _with_openai_cache_key,
     call_langchain,
     chat_model,
+    history_cache_settings,
     prompt_cache_key,
     prompt_content,
 )
@@ -218,6 +220,80 @@ def test_corpo_da_anthropic_na_correcao_mantem_o_marcador():
         {"role": "assistant", "content": "{}"},
         {"role": "user", "content": "corrija"},
     ]
+
+
+# =============================================================================
+# Histórico do agente de busca
+# =============================================================================
+
+
+class ComDict(BaseModel):
+    """Fora da saída nativa: o agente só busca, e a resposta sai da chamada final."""
+
+    contagem: dict[str, int]
+
+
+def _corpos_do_agente(monkeypatch, modelo, base_url=None):
+    """Corpos das chamadas de um agente que busca uma vez e responde."""
+    chat_anthropic = pytest.importorskip("langchain_anthropic").ChatAnthropic
+    pytest.importorskip("langchain_tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "chave-falsa")
+    monkeypatch.delenv("ANTHROPIC_API_URL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    corpos: list[dict[str, Any]] = []
+
+    def gerar(self, mensagens, stop=None, run_manager=None, **kwargs):
+        corpos.append(self._get_request_payload(mensagens, stop=stop, **kwargs))
+        if len(corpos) == 1:
+            busca = {"name": "tavily_search", "args": {"query": "q"}, "id": "t1"}
+            resposta = AIMessage(content="", tool_calls=[busca])
+        else:
+            resposta = AIMessage(content='{"campo": "ok"}')
+        return ChatResult(generations=[ChatGeneration(message=resposta)])
+
+    monkeypatch.setattr(chat_anthropic, "_generate", gerar)
+    monkeypatch.setattr(
+        "langchain_tavily.TavilySearch._run", lambda self, *args, **kwargs: {"results": ["achado"]}
+    )
+    config = _config(
+        "anthropic",
+        model_kwargs={"base_url": base_url} if base_url else {},
+        search_config=SearchConfig(enabled=True),
+    )
+    agente = build_search_agent(modelo, config).agent
+    conteudo = prompt_content(TEMPLATE, "o texto", cache="cache_control")
+    agente.invoke({"messages": [{"role": "user", "content": conteudo}]})
+    return corpos
+
+
+@pytest.mark.parametrize("modelo", [Resposta, ComDict])
+def test_agente_marca_o_fim_da_conversa_em_todo_passo(monkeypatch, modelo):
+    """O passo seguinte lê do cache o texto da linha e as buscas que já foram."""
+    corpos = _corpos_do_agente(monkeypatch, modelo)
+    assert [corpo["cache_control"] for corpo in corpos] == [MARCA, MARCA]
+    assert len(corpos[1]["messages"]) == 3
+
+
+def test_marca_do_fim_da_conversa_nao_muda_o_resto_do_corpo(monkeypatch):
+    """Sem o cache_control do corpo, a chamada é a mesma de um gateway, que fica sem ele."""
+    marcados = _corpos_do_agente(monkeypatch, Resposta)
+    no_gateway = _corpos_do_agente(monkeypatch, Resposta, base_url="http://localhost:4000")
+    assert all("cache_control" not in corpo for corpo in no_gateway)
+    for corpo in marcados:
+        del corpo["cache_control"]
+    assert marcados == no_gateway
+
+
+def test_cache_control_do_usuario_prevalece():
+    pytest.importorskip("langchain_anthropic")
+    marca_do_usuario = {"cache_control": {"type": "ephemeral", "ttl": "1h"}}
+    config = _config("anthropic", model_kwargs={"model_kwargs": marca_do_usuario})
+    assert history_cache_settings(chat_model(config)) == {}
+
+
+def test_outro_provider_fica_sem_a_marca_do_historico():
+    pytest.importorskip("langchain_openai")
+    assert history_cache_settings(chat_model(_config("openai"))) == {}
 
 
 # =============================================================================
