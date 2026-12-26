@@ -242,6 +242,19 @@ _TOKEN_KEYS = (
 _USAGE_COUNTERS = (*_TOKEN_KEYS, "search_credits", "search_count")
 
 
+# O langchain-openai prefixa com o tier os detalhes da resposta atendida nele
+# (`flex_cache_read`, `priority_reasoning`).
+_TIER_PREFIXES = ("", "flex_", "priority_")
+
+
+def _detail_tokens(details: object, name: str) -> int:
+    """Tokens do detalhe ``name`` do uso, em qualquer tier de processamento."""
+    names = [prefix + name for prefix in _TIER_PREFIXES]
+    if isinstance(details, dict):
+        return sum(details.get(key) or 0 for key in names)
+    return sum(getattr(details, key, None) or 0 for key in names)
+
+
 def _parse_usage_metadata(meta: object) -> Usage:
     """Extrai tokens de um usage_metadata dict ou objeto.
 
@@ -261,22 +274,12 @@ def _parse_usage_metadata(meta: object) -> Usage:
         output_details = getattr(meta, "output_token_details", None) or {}
         input_details = getattr(meta, "input_token_details", None) or {}
 
-    if isinstance(output_details, dict):
-        reasoning_tokens = output_details.get("reasoning", 0)
-    else:
-        reasoning_tokens = getattr(output_details, "reasoning", 0)
-
-    if isinstance(input_details, dict):
-        cached_input_tokens = input_details.get("cache_read", 0)
-    else:
-        cached_input_tokens = getattr(input_details, "cache_read", 0)
-
     return {
         "input_tokens": input_tokens,
-        "cached_input_tokens": cached_input_tokens,
+        "cached_input_tokens": _detail_tokens(input_details, "cache_read"),
         "output_tokens": output_tokens,
         "total_tokens": total_tokens,
-        "reasoning_tokens": reasoning_tokens,
+        "reasoning_tokens": _detail_tokens(output_details, "reasoning"),
     }
 
 
@@ -370,27 +373,24 @@ _GPT_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?")
 _FIRST_GPT_WITH_BREAKPOINTS = (5, 6)
 
 
-def _has_cache_breakpoints(llm: BaseChatModel) -> bool:
-    """Se ``llm`` é um modelo da API da OpenAI com breakpoints de cache (GPT-5.6 em diante).
+def _takes_cache_breakpoints(llm: BaseChatModel) -> bool:
+    """Se ``llm`` aceita os breakpoints de cache da OpenAI, do GPT-5.6 em diante.
 
     Só na API da OpenAI o nome diz o modelo. No Azure ele pode ser o do
-    deployment, e o modelo anterior ao GPT-5.6 responde 400 aos parâmetros.
+    deployment, e o modelo anterior ao GPT-5.6 responde 400 aos parâmetros. Em
+    qualquer URL, o ``prompt_cache_options`` do usuário declara que ele os aceita.
     """
-    if not _is_instance(llm, _CHAT_OPENAI) or not _calls_openai_api(llm):
-        return False
-    version = _GPT_VERSION.match(cast("Any", llm).model_name)
-    return (
-        version is not None
-        and (int(version[1]), int(version[2] or 0)) >= _FIRST_GPT_WITH_BREAKPOINTS
-    )
-
-
-def _has_user_cache_options(llm: BaseChatModel) -> bool:
-    """Se o usuário passou ``prompt_cache_options``, o que declara que o modelo aceita breakpoints."""
     if not _is_instance(llm, _CHAT_OPENAI):
         return False
     model = cast("Any", llm)
-    return bool(model.prompt_cache_options) or "prompt_cache_options" in (model.extra_body or {})
+    if model.prompt_cache_options or "prompt_cache_options" in (model.extra_body or {}):
+        return True
+    version = _GPT_VERSION.match(model.model_name)
+    return (
+        _calls_openai_api(llm)
+        and version is not None
+        and (int(version[1]), int(version[2] or 0)) >= _FIRST_GPT_WITH_BREAKPOINTS
+    )
 
 
 def _without_row_text_cache_write(llm: BaseChatModel) -> BaseChatModel:
@@ -404,7 +404,7 @@ def _without_row_text_cache_write(llm: BaseChatModel) -> BaseChatModel:
     conversa gravada. O ``mode`` do usuário prevalece, e as opções em
     ``extra_body`` vão como ele as escreveu.
     """
-    if prompt_cache_marker(llm) != "prompt_cache_breakpoint":
+    if not _takes_cache_breakpoints(llm):
         return llm
     model = cast("Any", llm)
     if "prompt_cache_options" in (model.extra_body or {}):
@@ -655,7 +655,7 @@ def prompt_cache_marker(llm: BaseChatModel) -> CacheMarker | None:
     dela e, em outra URL, como a do Azure, só com o ``prompt_cache_options`` do
     usuário.
     """
-    if _has_cache_breakpoints(llm) or _has_user_cache_options(llm):
+    if _takes_cache_breakpoints(llm):
         return "prompt_cache_breakpoint"
     if _is_instance(llm, *_MESSAGES_API_CLASSES):
         return "cache_control"

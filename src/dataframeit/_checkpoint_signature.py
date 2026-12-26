@@ -34,12 +34,15 @@ if TYPE_CHECKING:
 
     from .llm import SearchConfig
 
-# Chaves de model_kwargs que não mudam a resposta da linha. O prazo do turno e
-# as tentativas do SDK ficam de fora porque o caso típico de mudá-los é retomar
-# uma execução que travou ou entrou em throttling, e com eles na assinatura o
+# Chaves de model_kwargs que não mudam a resposta da linha. O prazo do turno, as
+# tentativas do SDK e o tier de processamento (preço e latência) ficam de fora
+# porque o caso típico de mudá-los é retomar uma execução que travou, entrou em
+# throttling ou ficou sem capacidade no Flex, e com eles na assinatura o
 # checkpoint seria recusado. As opções do cache de prompt da OpenAI mudam só a
 # cobrança.
-_UNSIGNED_MODEL_KWARGS = frozenset({"timeout", "max_retries", "retries", "prompt_cache_options"})
+_UNSIGNED_MODEL_KWARGS = frozenset(
+    {"timeout", "max_retries", "retries", "service_tier", "prompt_cache_options"}
+)
 
 
 def _run_signature(  # noqa: PLR0913 (cada parâmetro muda o que a execução responde)

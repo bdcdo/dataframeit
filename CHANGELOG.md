@@ -16,6 +16,17 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 - A suíte roda mais rápido com os mesmos testes: o coletor de lixo não percorre de novo os objetos que a coleta dos testes deixou na memória, os testes de recursos do Antigravity e de fechamento do app-server do Codex esperam menos por processos que nunca respondem, e o job `codex-windows` conta os caminhos da descarga numa sessão só do pytest, no lugar de 20. (#471)
 - O job `repeat` do CI, que reprova o teste que deixa estado para trás, roda em três passadas paralelas no lugar de uma em série: a suíte na ordem dos arquivos, na ordem inversa, e cada arquivo duas vezes seguidas no mesmo worker. (#472)
 - Um push novo num PR cancela o CI do push anterior. Os runs da `main` continuam até o fim. (#473)
+- `service_tier` de `model_kwargs` sai da assinatura do checkpoint, e a execução iniciada num tier pode ser retomada em outro. O checkpoint gravado com `service_tier` por uma versão anterior não é retomado. (#474)
+- O erro 400 que recusa o `service_tier` ganha caixa própria, que manda conferir se o modelo, a versão e a região têm o tier, no lugar da genérica, que mandava verificar credenciais. (#474)
+- Os extras `google` e `all` pedem o `langchain-google-genai` 4.6 ou posterior, o primeiro que manda o `service_tier` ao Gemini. Antes dele, o pedido de Flex saía no preço normal, só com um aviso do LangChain. (#474)
+
+### Adicionado
+
+- Guia do processamento Flex, com o passo a passo no Azure, os modelos que o têm, os parâmetros de espera e como conferir o tier que atendeu. (#474)
+
+### Corrigido
+
+- Com `service_tier` `flex` ou `priority` na OpenAI e no Azure, `_cached_input_tokens` e `_reasoning_tokens` saíam zerados. (#474)
 
 ## [0.15.0] - 2026-12-24
 
