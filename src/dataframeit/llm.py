@@ -606,6 +606,31 @@ def prompt_cache_marker(llm: BaseChatModel) -> CacheMarker | None:
     return "cache_control"
 
 
+_ANTHROPIC_API_HOST = "api.anthropic.com"
+
+
+def history_cache_settings(llm: BaseChatModel) -> dict[str, Any]:
+    """Os parâmetros que marcam para o cache o fim da conversa do agente de busca; vazio sem marca.
+
+    Cada passo do agente reenvia o texto da linha e as buscas anteriores, e o
+    passo seguinte lê do cache até a marca. Ela vai no corpo, na API da
+    Anthropic, ou no último bloco, onde o langchain-anthropic a põe no Bedrock.
+    Em outra URL, o ``cache_control`` no corpo pode ser recusado. Com
+    ``cache_control`` em qualquer ponto de ``model_kwargs``, valem só os
+    marcadores do usuário: a API aceita 4 no total.
+    """
+    if not _is_instance(llm, _CHAT_ANTHROPIC):
+        return {}
+    if "cache_control" in str(getattr(llm, "model_kwargs", None)):
+        return {}
+    if (
+        _is_instance(llm, *_BEDROCK_ANTHROPIC)
+        or cast("Any", llm)._client.base_url.host == _ANTHROPIC_API_HOST  # noqa: SLF001 (a URL em uso)
+    ):
+        return {"cache_control": _ANTHROPIC_CACHE_CONTROL}
+    return {}
+
+
 # Tetos da saída estruturada nativa, somados no esquema inteiro: campos fora de
 # `required` e uniões (anyOf, oneOf ou lista de tipos). Acima deles, a API
 # recusa a chamada com erro 400. O Bedrock aceita só 12 campos opcionais em

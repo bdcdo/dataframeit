@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 import pytest
 from auxiliares_de_execucao import falha_sempre
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel, Field
 
@@ -288,6 +288,21 @@ def test_agente_usa_a_saida_nativa(monkeypatch, provider):
     esquema = _saida_nativa(corpo)
     assert esquema["properties"]["nota"]["type"] == "integer"
     assert _sem_restricoes_de_valor(esquema)
+
+
+@pytest.mark.parametrize("provider", ["anthropic_bedrock", "bedrock_mantle_anthropic"])
+def test_agente_no_bedrock_marca_o_ultimo_bloco(monkeypatch, provider):
+    """O bedrock-runtime recusa o cache_control no corpo: a marca vai no último bloco."""
+    pytest.importorskip("langchain_tavily")
+    config = _config(provider, "us.anthropic.claude-opus-5-5", search=True)
+    built = build_search_agent(Restrito, config)
+    busca = AIMessage("", tool_calls=[{"name": "tavily_search", "args": {"query": "q"}, "id": "t"}])
+    conversa = [HumanMessage("oi"), busca, ToolMessage("achado", tool_call_id="t")]
+    corpo = _corpo(monkeypatch, built.agent, {"messages": conversa})
+
+    assert "cache_control" not in corpo
+    assert corpo["messages"][0]["content"] == "oi"
+    assert corpo["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
 
 
 def _sem_restricoes_de_valor(esquema):
@@ -573,8 +588,6 @@ def test_converse_sem_a_ferramenta_volta_ao_modelo_com_o_pedido_de_correcao(monk
 
 def test_converse_tira_o_raciocinio_do_historico_da_chamada_final(monkeypatch):
     """O Converse guarda o raciocínio do Claude em blocos ``reasoning_content``, com assinatura."""
-    from langchain_core.messages import HumanMessage, ToolMessage  # noqa: PLC0415
-
     from dataframeit.agent import _without_thinking  # noqa: PLC0415
 
     config = _config("bedrock_converse", "us.anthropic.claude-opus-5-5")

@@ -253,6 +253,8 @@ O Claude também chega pela AWS e pelo Google Cloud, e a saída estruturada segu
 | `bedrock` | `ChatBedrock`, do `langchain-aws` | Não: a resposta vem por tool calling | Sim |
 | `google_anthropic_vertex` | `ChatAnthropicVertex`, do `langchain-google-vertexai` | Não: a resposta vem por tool calling | Sim |
 
+No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, a busca web também guarda no cache a conversa de cada passo do agente ([Cache de Prompt](performance.md#cache-de-prompt)).
+
 Fora da saída nativa, a ferramenta da resposta não é forçada, como acima. No `bedrock_converse` e no `bedrock`, o Claude é reconhecido pelo fornecedor do ID (`global.anthropic.claude-opus-5-5`); com um perfil de inferência de aplicação (ARN), passe `provider='anthropic'` em `model_kwargs`, que o `langchain-aws` exige. No `anthropic_bedrock` e no `bedrock_mantle_anthropic`, o ARN não tem perfil no `langchain-aws`, e a resposta vem pela ferramenta; no `bedrock_converse`, o perfil vem do `base_model_id`. O Bedrock aceita na saída nativa só 12 campos opcionais, e não 24; acima disso, a resposta vem pela ferramenta. O `provider='google_vertexai'` serve só o Gemini.
 
 ```python

@@ -57,6 +57,7 @@ from .llm import (
     building,
     chat_model,
     forces_tool_choice,
+    history_cache_settings,
     native_output_settings,
     native_structured_output,
     prompt_cache_marker,
@@ -567,6 +568,8 @@ def build_search_agent(pydantic_model: type[BaseModel], config: LLMConfig) -> Se
                 pydantic_model.model_json_schema(), ensure_ascii=False, separators=(",", ":")
             )
         )
+    if cache_settings := history_cache_settings(llm):
+        middleware.append(_with_model_settings(cache_settings))
     agent = create_agent(
         model=llm,
         tools=[search_tool],
