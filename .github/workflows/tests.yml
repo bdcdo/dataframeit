@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# O push novo num PR cancela o CI do push anterior, que disputaria os runners.
+# Fora de PR, o run_id dá um grupo a cada run, e nenhum é cancelado.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 # Os comandos uv run instalam as versões do uv.lock e reprovam se ele não
 # acompanha o pyproject.toml: uma versão nova de dependência só chega ao PR
 # pelo lock, e não derruba o CI de quem não mexeu nela. O job lowest-direct
@@ -126,15 +132,25 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  # A suíte roda duas vezes no mesmo processo e reprova o teste que só passa na
-  # primeira execução, porque depende de estado que um teste anterior, ou ele
-  # mesmo, deixou para trás: atributo de classe, logger global, variável de
-  # módulo. Instala todos os extras, para que nenhum teste fique pulado, e roda
-  # sem cobertura, que o job coverage já mede. Roda sem -n: com o xdist, a
-  # segunda execução de um teste pode cair noutro worker, que não viu a
-  # primeira.
+  # Reprova o teste que depende de estado que outro teste, ou ele mesmo, deixou
+  # para trás: atributo de classe, logger global, variável de módulo. Três
+  # execuções em paralelo põem cada teste, no mesmo processo, depois de cada um
+  # dos outros e dele mesmo:
+  # - ordem: a suíte uma vez, cada arquivo depois dos anteriores;
+  # - inversa: os arquivos de trás para a frente, cada um depois dos seguintes;
+  # - por-arquivo: cada arquivo duas vezes seguidas, inteiro no mesmo worker
+  #   (loadfile), cada teste depois dos outros do arquivo e dele mesmo.
+  # Escapa delas o defeito que precisa, ao mesmo tempo, do estado de um arquivo
+  # anterior e de um seguinte, ou do estado do próprio arquivo e de outro; a
+  # suíte duas vezes em série, no CONTRIBUTING.md, o acha. Instala todos os
+  # extras, para que nenhum teste fique pulado, e roda sem cobertura, que o job
+  # coverage já mede.
   repeat:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        passada: [ordem, inversa, por-arquivo]
     env:
       EXTRAS: --extra dev --extra all --extra search-all --extra polars --extra excel --extra codex
     steps:
@@ -152,10 +168,20 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Run tests twice in one session
-        run: >-
-          uv run --python 3.13 $EXTRAS
-          pytest --count=2 --repeat-scope=session --durations=20 --durations-min=1.0
+      # O LC_ALL=C dá ao ls a ordem do pytest, que compara os nomes byte a byte.
+      # O --no-loadscope-reorder mantém a ordem dos arquivos: sem ele, o xdist
+      # deixa para o fim os que têm poucos testes, como o do runtime do Codex, o
+      # mais demorado.
+      - name: Run tests after every other test
+        env:
+          PASSADA: ${{ matrix.passada }}
+        run: |
+          case "$PASSADA" in
+            ordem) args=(tests) ;;
+            inversa) mapfile -t args < <(LC_ALL=C ls -r tests/test_*.py) ;;
+            por-arquivo) args=(-n auto --dist=loadfile --no-loadscope-reorder --count=2 --repeat-scope=session) ;;
+          esac
+          uv run --python 3.13 $EXTRAS pytest "${args[@]}" --durations=20 --durations-min=1.0
 
   # Instala cada dependência direta na menor versão que o pyproject.toml aceita,
   # resolvendo cada conjunto de extras à parte: num lock universal, um extra
