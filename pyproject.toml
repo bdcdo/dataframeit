@@ -69,11 +69,9 @@ dependencies = [
 
 [project.optional-dependencies]
 google = [
-    # A primeira versão sobre o SDK google-genai: aceita o Vertex AI
-    # (vertexai=True, o provider google_vertexai) e põe o max_retries do modelo
-    # nas tentativas do SDK. Antes dela, o cliente gRPC repetia o 503 por conta
-    # própria, fora do max_retries.
-    "langchain-google-genai>=4.0",
+    # A primeira versão que manda o service_tier ao Gemini: antes dela, o pedido
+    # de Flex saía no preço normal, só com um aviso do LangChain.
+    "langchain-google-genai>=4.6",
 ]
 openai = [
     # A primeira versão que aceita o openai 3.
@@ -121,7 +119,7 @@ search-all = [
     "exa-py>=2.0.2",
 ]
 all = [
-    "langchain-google-genai>=4.0",
+    "langchain-google-genai>=4.6",
     "langchain-openai>=1.5",
     "langchain-anthropic>=1.7.13",
     "langchain-groq>=1.0.0",

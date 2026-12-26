@@ -241,6 +241,19 @@ _TOKEN_KEYS = (
 _USAGE_COUNTERS = (*_TOKEN_KEYS, "search_credits", "search_count")
 
 
+# O langchain-openai prefixa com o tier os detalhes da resposta atendida nele
+# (`flex_cache_read`, `priority_reasoning`).
+_TIER_PREFIXES = ("", "flex_", "priority_")
+
+
+def _detail_tokens(details: object, name: str) -> int:
+    """Tokens do detalhe ``name`` do uso, em qualquer tier de processamento."""
+    names = [prefix + name for prefix in _TIER_PREFIXES]
+    if isinstance(details, dict):
+        return sum(details.get(key) or 0 for key in names)
+    return sum(getattr(details, key, None) or 0 for key in names)
+
+
 def _parse_usage_metadata(meta: object) -> Usage:
     """Extrai tokens de um usage_metadata dict ou objeto.
 
@@ -260,22 +273,12 @@ def _parse_usage_metadata(meta: object) -> Usage:
         output_details = getattr(meta, "output_token_details", None) or {}
         input_details = getattr(meta, "input_token_details", None) or {}
 
-    if isinstance(output_details, dict):
-        reasoning_tokens = output_details.get("reasoning", 0)
-    else:
-        reasoning_tokens = getattr(output_details, "reasoning", 0)
-
-    if isinstance(input_details, dict):
-        cached_input_tokens = input_details.get("cache_read", 0)
-    else:
-        cached_input_tokens = getattr(input_details, "cache_read", 0)
-
     return {
         "input_tokens": input_tokens,
-        "cached_input_tokens": cached_input_tokens,
+        "cached_input_tokens": _detail_tokens(input_details, "cache_read"),
         "output_tokens": output_tokens,
         "total_tokens": total_tokens,
-        "reasoning_tokens": reasoning_tokens,
+        "reasoning_tokens": _detail_tokens(output_details, "reasoning"),
     }
 
 

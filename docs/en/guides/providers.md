@@ -453,6 +453,10 @@ With an Entra ID credential (such as `DefaultAzureCredential()`), with `project_
 
 Azure caches the repeated prefix of the calls on its own, and the tokens read from the cache go into `cached_input_tokens`, as with OpenAI. `dataframeit` does not send Azure the `prompt_cache_key`, which Microsoft documents only for models before GPT-5.6.
 
+### Flex processing
+
+With `service_tier='flex'` in `model_kwargs`, Azure charges half the price for a slower response with no capacity guarantee. The step-by-step setup, the models and the wait parameters are in [Flex Processing](flex.md#azure).
+
 ## Brazilian region (São Paulo)
 
 The providers above use global public endpoints. To serve from Brazil, for latency, data residency or regulatory reasons, use one of the three options below. In all of them, `dataframeit` forwards `model_kwargs` straight to LangChain. Azure is in [Microsoft Azure](#microsoft-azure), and Claude on Azure in [Claude on Microsoft Foundry](#claude-on-microsoft-foundry-azure).
@@ -534,5 +538,6 @@ result = dataframeit(
 | `temperature` | Creativity. dataframeit sends no default value | Model-dependent: several current models reject it (e.g. Claude Sonnet 5, OpenAI GPT-6 with reasoning and o-series) |
 | `top_p` | Nucleus sampling | Model-dependent, like `temperature` |
 | `max_tokens` | Output limit | Providers via LangChain |
+| `service_tier` | Processing tier; `flex` charges half the price ([Flex Processing](flex.md)) | `openai`, `azure_openai`, `google_genai`, `google_vertexai` |
 
 The `claude_code`, `codex` and `antigravity` providers do not use these parameters: `codex` and `antigravity` accept only `effort` and `timeout` and reject the other keys before starting; `claude_code` reads only `max_turns`, `max_budget_usd` and `effort` and ignores the rest.

@@ -1023,6 +1023,18 @@ _INVALID_KEY_MARKERS = (
 )
 
 
+def _refuses_service_tier(error: Exception, error_str: str) -> bool:
+    """Se o 400 recusa o service_tier: pelo parâmetro que o SDK informa ou, sem ele, pelo texto.
+
+    O `param` vem primeiro porque o texto de um esquema recusado pode citar um
+    campo do modelo Pydantic com esse nome.
+    """
+    param = getattr(error, "param", None)
+    if isinstance(param, str):
+        return param == "service_tier"
+    return re.search(r"service[ _]?tier", error_str) is not None
+
+
 def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por categoria de erro)
     error: Exception, provider: str | None = None
 ) -> str:
@@ -1282,6 +1294,23 @@ def get_friendly_error_message(  # noqa: C901, PLR0911, PLR0912 (uma saída por 
     # que mostra a mensagem.
     if azure is not None and status == _HTTP_NOT_FOUND:
         return _azure_not_found_box(azure, provider_name, error)
+
+    # === TIER DE PROCESSAMENTO RECUSADO ===
+    if status == _HTTP_BAD_REQUEST and _refuses_service_tier(error, error_str):
+        return _provider_box(
+            "TIER DE PROCESSAMENTO RECUSADO",
+            provider_name,
+            error,
+            [
+                "O provider recusou o service_tier de model_kwargs.",
+                "",
+                "COMO RESOLVER:",
+                "1. Confira na documentação do provider se o modelo, a versão e a região",
+                "   têm esse tier. No Azure, o Flex pede um deployment Global Standard",
+                "2. Para o preço normal, passe 'default' (OpenAI e Azure) ou 'standard'",
+                "   (Gemini) em service_tier: o checkpoint continua valendo",
+            ],
+        )
 
     # === ERROS DE TIMEOUT ===
     # A caixa sai só para o erro que is_recoverable_error classifica como
@@ -1728,6 +1757,7 @@ def _wrap_display(text: str, width: int, max_lines: int) -> list[str]:
 # Status HTTP 4xx que indicam falha transitória; os demais 4xx são definitivos.
 _RECOVERABLE_CLIENT_STATUSES = frozenset({408, 409, 429})
 _HTTP_ERROR_MIN = 400
+_HTTP_BAD_REQUEST = 400
 _HTTP_NOT_FOUND = 404
 _HTTP_SERVER_ERROR_MIN = 500
 _HTTP_ERROR_MAX = 599
