@@ -451,7 +451,29 @@ Com uma credencial do Entra ID (como a `DefaultAzureCredential()`), com `project
 
 ### Cache de prompt e uso
 
-O Azure guarda sozinho o prefixo repetido das chamadas, e os tokens lidos do cache entram em `cached_input_tokens`, como na OpenAI. O `dataframeit` não manda ao Azure o `prompt_cache_key`, que a Microsoft documenta só para os modelos anteriores ao GPT-5.6.
+Nos modelos anteriores ao GPT-5.6, o Azure guarda sozinho o prefixo repetido das chamadas, sem cobrar a gravação. Do GPT-5.6 em diante, ele grava por padrão até o fim da mensagem, com o texto da linha: a partir de 1.024 tokens, a gravação pode ser cobrada em toda linha, e nenhuma outra a aproveita.
+
+O nome do deployment pode não dizer o modelo, e o Azure responde 400 às opções de cache nos modelos anteriores ao GPT-5.6. Por isso o `dataframeit` não as manda sozinho. Se o seu deployment é do GPT-5.6 em diante, passe `prompt_cache_options`, e o `dataframeit` marca também o fim da parte fixa do prompt:
+
+```python
+resultado = dataframeit(
+    df, Model, PROMPT,
+    provider='azure_openai',
+    model='gpt-6-luna',
+    model_kwargs={
+        'azure_deployment': '<nome-do-deployment>',
+        'prompt_cache_options': {'mode': 'explicit'},  # com use_search=True, 'implicit'
+    },
+)
+```
+
+- Sem busca web, use `'explicit'`: só a parte fixa vai para o cache, se ela e o schema somarem 1.024 tokens ou mais.
+- Com busca web, use `'implicit'`: cada passo do agente lê do cache o texto e as buscas anteriores.
+- No [endpoint v1](#endpoint-v1), a opção é a mesma, em `model_kwargs`.
+- Em deployment provisionado (PTU), só o GPT-6 em diante aceita as opções; não as passe com o GPT-5.6.
+- Rode uma amostra antes do dataset inteiro: a Microsoft não diz quais versões de `api_version` aceitam as opções. Acrescentá-las não invalida um checkpoint já gravado.
+
+Os tokens lidos do cache entram em `cached_input_tokens`, como na OpenAI. O `dataframeit` não manda ao Azure o `prompt_cache_key`, que a Microsoft recomenda só para os modelos anteriores ao GPT-5.6.
 
 ### Processamento Flex
 

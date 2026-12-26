@@ -219,4 +219,4 @@ O tier normal é `'default'` na OpenAI e no Azure e `'standard'` no Gemini. Sem 
 
 ## Tokens e custo
 
-As colunas de tokens contam o mesmo em qualquer tier, inclusive `_cached_input_tokens` e `_reasoning_tokens`. Para [estimar o custo](performance.md#calculando-custos), use os preços do Flex. O desconto do cache de prompt se soma ao dele na OpenAI e no Azure.
+As colunas de tokens contam o mesmo em qualquer tier, inclusive `_cached_input_tokens` e `_reasoning_tokens`. Para [estimar o custo](performance.md#calculando-custos), use os preços do Flex. O desconto do cache de prompt se soma ao dele na OpenAI e no Azure; no Azure, o cache da parte fixa depende de você passar [`prompt_cache_options`](providers.md#cache-de-prompt-e-uso).
