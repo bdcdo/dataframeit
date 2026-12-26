@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import BaseModel
 
+from dataframeit._checkpoint_signature import _run_signature
 from dataframeit.agent import _extract_trace, build_search_agent, call_agent
 from dataframeit.core import DEFAULT_MODELS, dataframeit
 from dataframeit.llm import (
@@ -366,7 +367,16 @@ def _conteudo(corpo):
 
 
 GPT_COM_BREAKPOINT = ["gpt-5.6", "gpt-5.6-sol", "gpt-5.10", "gpt-6-luna", "gpt-6.3-astra"]
-GPT_SEM_BREAKPOINT = ["gpt-4o", "gpt-4.1-mini", "gpt-5", "gpt-5-codex", "gpt-5.5", "o3", "gpt-oss"]
+GPT_SEM_BREAKPOINT = [
+    "gpt-4o",
+    "gpt-4.1-mini",
+    "gpt-5",
+    "gpt-5-codex",
+    "gpt-5.5",
+    "o3",
+    "gpt-oss",
+    "ft:gpt-5.6-sol:x",
+]
 
 
 @pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
@@ -429,6 +439,17 @@ def test_opcoes_de_cache_do_usuario_prevalecem_e_ligam_o_breakpoint(monkeypatch,
     assert enviadas["prompt_cache_options"] == opcoes["prompt_cache_options"]
     assert str(corpo).count("prompt_cache_options") == 1
     assert _conteudo(corpo)[0]["prompt_cache_breakpoint"] == SO_EXPLICITO
+
+
+@pytest.mark.parametrize("base_url", ["https://api.openai.com/v1", "http://localhost:8000/v1"])
+def test_ttl_do_usuario_sem_modo_nao_grava_o_texto_da_linha(monkeypatch, base_url):
+    """Sem ``mode``, a OpenAI usaria o implícito, que grava o texto da linha com o ``ttl`` pedido."""
+    opcoes = {"ttl": "12h"}
+    (corpo,) = _corpos_da_openai(
+        monkeypatch, "gpt-6-luna", responses=True, base_url=base_url, prompt_cache_options=opcoes
+    )
+    assert corpo["prompt_cache_options"] == {"mode": "explicit", "ttl": "12h"}
+    assert opcoes == {"ttl": "12h"}
 
 
 # =============================================================================
@@ -536,3 +557,22 @@ def test_execucao_usa_a_chave_do_template_e_do_schema(use_search):
         dataframeit(pd.DataFrame({"texto": ["a", "b"]}), Resposta, TEMPLATE, use_search=use_search)
 
     assert chaves == [prompt_cache_key(DEFAULT_MODELS["openai"], TEMPLATE, Resposta)]
+
+
+def test_opcoes_de_cache_nao_invalidam_o_checkpoint():
+    """Elas mudam a cobrança, e não a resposta: ligá-las não refaz as linhas prontas."""
+
+    def assinatura(**model_kwargs):
+        return _run_signature(
+            Resposta,
+            TEMPLATE,
+            provider="azure_openai",
+            model="gpt-6-luna",
+            model_kwargs=model_kwargs,
+            search_config=None,
+            text_column="texto",
+            status_col="status",
+        )
+
+    assert assinatura(prompt_cache_options=SO_EXPLICITO) == assinatura()
+    assert assinatura(temperature=0) != assinatura()

@@ -227,7 +227,7 @@ Para o cache funcionar, coloque `{texto}` no **fim** do prompt, como o dataframe
 
 Na Anthropic, gravar no cache custa 1,25 vez o preço da entrada, e ler, no máximo um décimo dele. Na busca web, a entrada sai um pouco mais cara quando o agente não busca, ou busca uma vez só com texto curto; nos demais casos, sai mais barata.
 
-Na OpenAI, do GPT-5.6 em diante, gravar também custa 1,25 vez o preço da entrada, e ler, 0,1 ou 0,05 vez, conforme o modelo. O mínimo é de 1.024 tokens, somados o schema e a parte fixa: abaixo dele, a linha paga a entrada comum. Para mudar o modo, passe `prompt_cache_options` em `model_kwargs`; o dataframeit usa as suas opções e mantém a marca da parte fixa.
+Na OpenAI, do GPT-5.6 em diante, gravar também custa 1,25 vez o preço da entrada, e ler, 0,1 ou 0,05 vez, conforme o modelo. O mínimo é de 1.024 tokens, somados o schema e a parte fixa: abaixo dele, a chamada sem busca paga a entrada comum. O `prompt_cache_options` que você passar em `model_kwargs` prevalece, com a marca da parte fixa mantida: `ttl: "12h"`, só na Responses API, guarda por mais tempo e grava a 2,5 vez. Com busca web, não use `mode: "explicit"`, que tira do cache a conversa entre os passos.
 
 A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `claude_code`, `codex` e `antigravity`, o próprio runtime cuida do cache.
 

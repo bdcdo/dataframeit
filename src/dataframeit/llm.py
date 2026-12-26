@@ -366,7 +366,7 @@ def _calls_openai_api(llm: BaseChatModel) -> bool:
 
 _CHAT_OPENAI = ("langchain_openai.chat_models.base", "BaseChatOpenAI")
 # Versão da família no ID do modelo: gpt-5.6-sol, gpt-6-luna.
-_GPT_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?(?:-|$)")
+_GPT_VERSION = re.compile(r"gpt-(\d+)(?:\.(\d+))?")
 _FIRST_GPT_WITH_BREAKPOINTS = (5, 6)
 
 
@@ -396,16 +396,21 @@ def _has_user_cache_options(llm: BaseChatModel) -> bool:
 def _without_row_text_cache_write(llm: BaseChatModel) -> BaseChatModel:
     """O modelo da chamada direta sem gravar no cache o texto da linha.
 
-    Do GPT-5.6 em diante, a OpenAI cobra 1,25 vez a entrada gravada, e o modo
-    padrão (``implicit``) grava até o fim da última mensagem, com o texto da
-    linha, que nenhuma outra lê. O modo ``explicit`` grava só até o breakpoint
-    de ``prompt_content``, e nada sem ele. O agente de busca fica no
-    ``implicit``: o passo seguinte dele lê a conversa gravada. As opções do
-    usuário prevalecem.
+    Do GPT-5.6 em diante, a OpenAI cobra 1,25 vez a entrada gravada (2,5 com o
+    ``ttl`` de 12 horas), e o modo padrão (``implicit``) grava até o fim da
+    última mensagem, com o texto da linha, que nenhuma outra lê. O modo
+    ``explicit`` grava só até o breakpoint de ``prompt_content``, e nada sem
+    ele. O agente de busca fica no ``implicit``: o passo seguinte dele lê a
+    conversa gravada. O ``mode`` do usuário prevalece, e as opções em
+    ``extra_body`` vão como ele as escreveu.
     """
-    if not _has_cache_breakpoints(llm) or _has_user_cache_options(llm):
+    if prompt_cache_marker(llm) != "prompt_cache_breakpoint":
         return llm
-    return llm.model_copy(update={"prompt_cache_options": {"mode": "explicit"}})
+    model = cast("Any", llm)
+    if "prompt_cache_options" in (model.extra_body or {}):
+        return llm
+    options = {"mode": "explicit", **(model.prompt_cache_options or {})}
+    return llm.model_copy(update={"prompt_cache_options": options})
 
 
 def build_structured_llm(

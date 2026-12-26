@@ -451,7 +451,7 @@ With an Entra ID credential (such as `DefaultAzureCredential()`), with `project_
 
 ### Prompt cache and usage
 
-On models before GPT-5.6, Azure caches the repeated prefix of the calls on its own, with no charge for writing. From GPT-5.6 on, by default it writes up to the end of the message, including the row's text: the write is billed on every row and no other row benefits from it.
+On models before GPT-5.6, Azure caches the repeated prefix of the calls on its own, with no charge for writing. From GPT-5.6 on, by default it writes up to the end of the message, including the row's text: from 1,024 tokens on, the write may be billed on every row, and no other row benefits from it.
 
 The deployment name may not tell which model it runs, and Azure answers 400 to the cache options on models before GPT-5.6. That is why `dataframeit` does not send them on its own. If your deployment runs GPT-5.6 or later, pass `prompt_cache_options`, and `dataframeit` also marks the end of the prompt's fixed part:
 
@@ -470,7 +470,8 @@ result = dataframeit(
 - Without web search, use `'explicit'`: only the fixed part goes to the cache, if it and the schema add up to 1,024 tokens or more.
 - With web search, use `'implicit'`: each agent step reads the text and the previous searches from the cache.
 - On the [v1 endpoint](#v1-endpoint), the option is the same, in `model_kwargs`.
-- On provisioned deployments (PTU), only GPT-6 and later accept the options.
+- On provisioned deployments (PTU), only GPT-6 and later accept the options; do not pass them with GPT-5.6.
+- Run a sample before the full dataset: Microsoft does not say which `api_version` values accept the options. Adding them does not invalidate an existing checkpoint.
 
 The tokens read from the cache go into `cached_input_tokens`, as with OpenAI. `dataframeit` does not send Azure the `prompt_cache_key`, which Microsoft recommends only for models before GPT-5.6.
 
