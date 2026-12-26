@@ -17,12 +17,11 @@ import tempfile
 import time
 import warnings
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import pandas as pd
-from tqdm import tqdm
 
 from ._exceptions import (
     BatchError,
@@ -31,8 +30,8 @@ from ._exceptions import (
     ProviderUsageLimitError,
     shown_error_text,
 )
-from .core import ProviderBackend, _is_missing_text, batch_hook, dataframeit
-from .errors import _AZURE_HOST_SUFFIXES, _is_recoverable_http_status
+from .core import ProviderBackend, _ProgressBar, batch_hook, dataframeit
+from .errors import _AZURE_HOST_SUFFIXES, _is_recoverable_http_status, _own_http_status
 from .llm import LLMConfig, building, chat_model
 from .utils import _batch_state_path, _file_hash, _read_checkpoint_signature
 
@@ -57,10 +56,7 @@ _MAX_BYTES = 200_000_000
 _POLL_SECONDS = 60
 _MAX_POLL_FAILURES = 30
 
-_CLIENT_ERROR_MIN = 400
-_SERVER_ERROR_MIN = 500
-# O pedido que recebeu um destes pode ter sido atendido.
-_AMBIGUOUS_CLIENT_STATUSES = frozenset({408, 409})
+_HTTP_TOO_MANY_REQUESTS = 429
 
 # `model_kwargs` que levam a chamada a um cliente pronto, fora do que não vai à rede.
 _CLIENT_KWARGS = frozenset({"client", "async_client", "root_client", "root_async_client"})
@@ -144,15 +140,15 @@ class BatchJob:
             BatchError: O Azure recusou o lote inteiro, ou o estado gravado ao
                 lado do checkpoint é de outro lote.
         """
-        state_path = _batch_state_path(self._run.checkpoint)
+        state_path = self._run.state_path
         state = _read_state(state_path)
-        answers: dict[str, dict[str, Any]] = {}
+        answers: dict[str, bytes] = {}
         reasons = ""
         if state is not None:
-            if self.id is None or state["batch_id"] != self.id:
+            if self.id is None or state.batch_id != self.id:
                 msg = (
                     f"Este job é do lote {self.id}, e o estado em {state_path} é do lote "
-                    f"{state['batch_id']}. Repita o submit_batch com os argumentos do lote "
+                    f"{state.batch_id}. Repita o submit_batch com os argumentos do lote "
                     "que quer recolher."
                 )
                 raise BatchError(msg)
@@ -261,7 +257,7 @@ def submit_batch(  # noqa: PLR0913 (os argumentos de dataframeit que decidem o p
         run.execute(_Submit(run))
     except _Submitted as submitted:
         return BatchJob(submitted.batch_id, run)
-    _forget_collected(run.checkpoint)
+    _forget_collected(run)
     return BatchJob(None, run)
 
 
@@ -279,6 +275,10 @@ class _Run:
     status_column: str | None
     api_key: str | None
     model_kwargs: dict[str, Any]
+
+    @property
+    def state_path(self) -> Path:
+        return _batch_state_path(self.checkpoint)
 
     def execute(
         self,
@@ -347,6 +347,20 @@ class _Run:
         return kwargs.get("azure_deployment") or kwargs.get("deployment_name") or self.model
 
 
+@dataclass(frozen=True)
+class _State:
+    """O que fica ao lado do checkpoint do envio ao recolhimento, num arquivo JSON."""
+
+    signature: str
+    texts: str
+    created_at: str
+    # Quantas linhas o lote levou.
+    rows: int
+    input_file_id: str
+    # None enquanto a criação do lote não é confirmada.
+    batch_id: str | None
+
+
 class _Submitted(Exception):  # noqa: N818 (encerra a execução, não é erro)
     """Encerra a execução antes da primeira linha, com o lote já enviado."""
 
@@ -387,7 +401,7 @@ class _ReplayTransport:
         return http.Response(self.answer["status_code"], json=self.answer["body"], request=request)
 
 
-def _offline_config(config: LLMConfig, run: _Run, transport: object) -> LLMConfig:
+def _offline_config(config: LLMConfig, transport: object) -> LLMConfig:
     import openai  # noqa: PLC0415 (extra openai opcional)
 
     # Credencial fictícia: o SDK pediria um token novo a cada linha, e a falha desse
@@ -396,7 +410,8 @@ def _offline_config(config: LLMConfig, run: _Run, transport: object) -> LLMConfi
         config,
         api_key="sem-rede",
         model_kwargs={
-            **{key: value for key, value in run.model_kwargs.items() if key not in _ACCESS_KWARGS},
+            # Sem as chaves de _ACCESS_KWARGS, que `execute` já tirou.
+            **config.model_kwargs,
             "http_client": openai.DefaultHttpxClient(transport=cast("Any", transport)),
             # O langchain-openai recusa proxy junto de http_client, também o do ambiente.
             "openai_proxy": None,
@@ -412,30 +427,27 @@ class _Submit:
 
     def __init__(self, run: _Run) -> None:
         self._run = run
-        self._state_path = _batch_state_path(run.checkpoint)
         # Lido antes da retomada: se mudar até o envio, outro processo recolheu
         # as linhas que este tomou por pendentes.
         self._checkpoint_hash = _hash_or_none(run.checkpoint)
 
     def offline(self, config: LLMConfig) -> LLMConfig:
-        return _offline_config(config, self._run, _CaptureTransport())
+        return _offline_config(config, _CaptureTransport())
 
     def plan(self, rows: PendingRows) -> tuple[ProviderBackend, list[bool]]:
         client = self._run.client()
-        state = _read_state(self._state_path)
+        state = _read_state(self._run.state_path)
         if state is not None:
-            _check_state(state, rows, self._state_path)
-            raise _Submitted(state["batch_id"] or self._find_batch(client, state))
+            _check_state(state, rows, self._run.state_path)
+            raise _Submitted(state.batch_id or self._find_batch(client, state))
 
         pending = list(_rows_with_text(rows))
         if not pending:
             return rows.backend, [False] * len(rows.to_process)
-        if len(pending) > _MAX_REQUESTS:
-            msg = (
-                f"São {len(pending)} linhas pendentes, e um lote leva até {_MAX_REQUESTS}. "
-                "Divida a base e use um checkpoint_path para cada parte."
-            )
-            raise ValueError(msg)
+        # O arquivo é maior que os textos: a base que já passa aqui é recusada sem
+        # montar os pedidos, que leva minutos.
+        if len(pending) > _MAX_REQUESTS or sum(len(text) for _, text in pending) > _MAX_BYTES:
+            _raise_too_large(len(pending))
         with tempfile.TemporaryDirectory(prefix="dataframeit-") as folder:
             path = Path(folder, "dataframeit.jsonl")
             self._write_requests(path, rows.backend, pending)
@@ -450,8 +462,11 @@ class _Submit:
     ) -> None:
         deployment = self._run.deployment()
         size = 0
-        with path.open("wb") as file:
-            for position, text in tqdm(pending, desc="Montando o lote"):
+        with (
+            path.open("wb") as file,
+            _ProgressBar(total=len(pending), desc="Montando o lote") as pbar,
+        ):
+            for position, text in pending:
                 request = _captured_request(backend, text)
                 body = json.loads(request.content)
                 if body.get("stream"):
@@ -470,12 +485,8 @@ class _Submit:
                 )
                 size += file.write(line.translate(_LINE_BREAKS).encode() + b"\n")
                 if size > _MAX_BYTES:
-                    msg = (
-                        f"O arquivo do lote passou de {_MAX_BYTES // 10**6} MB na linha "
-                        f"{position} da base. Divida a base e use um checkpoint_path para "
-                        "cada parte."
-                    )
-                    raise ValueError(msg)
+                    _raise_too_large(len(pending))
+                pbar.update()
 
     def _create(self, client: OpenAI, rows: PendingRows, sent: int, input_file_id: str) -> str:
         """Cria o lote uma vez só, com o estado em disco antes do pedido.
@@ -486,26 +497,26 @@ class _Submit:
         """
         import openai  # noqa: PLC0415 (extra openai opcional)
 
-        state = {
-            "signature": rows.signature,
-            "texts": _texts_digest(rows.texts),
-            "created_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-            "rows": sent,
-            "input_file_id": input_file_id,
-            "batch_id": None,
-        }
+        state = _State(
+            signature=rows.signature,
+            texts=_texts_digest(rows.texts),
+            created_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            rows=sent,
+            input_file_id=input_file_id,
+            batch_id=None,
+        )
         try:
-            with self._state_path.open("x", encoding="utf-8") as file:
-                json.dump(state, file)
+            with self._run.state_path.open("x", encoding="utf-8") as file:
+                json.dump(asdict(state), file)
         except FileExistsError:
             _delete_file(client, input_file_id)
             msg = (
-                f"Outro processo está enviando o lote deste checkpoint ({self._state_path}). "
+                f"Outro processo está enviando o lote deste checkpoint ({self._run.state_path}). "
                 "Nada foi enviado por este; repita o submit_batch para reencontrar aquele lote."
             )
             raise BatchError(msg) from None
         if _hash_or_none(self._run.checkpoint) != self._checkpoint_hash:
-            self._state_path.unlink()
+            self._run.state_path.unlink()
             _delete_file(client, input_file_id)
             msg = (
                 f"O checkpoint {self._run.checkpoint} mudou durante o envio, e nada foi "
@@ -523,13 +534,13 @@ class _Submit:
                 completion_window="24h",
             )
         except openai.APIError as error:
-            status = getattr(error, "status_code", None)
-            if (
-                status is not None
-                and _CLIENT_ERROR_MIN <= status < _SERVER_ERROR_MIN
-                and status not in _AMBIGUOUS_CLIENT_STATUSES
+            status = _own_http_status(error)
+            # O 429 e o erro definitivo recusam a criação. Nos demais, como o 408 e o
+            # 500, e sem status, o lote pode existir.
+            if status is not None and (
+                status == _HTTP_TOO_MANY_REQUESTS or not _is_recoverable_http_status(status)
             ):
-                self._state_path.unlink()
+                self._run.state_path.unlink()
                 _delete_file(client, input_file_id)
                 # Há versão do SDK que deixa o código fora do texto do erro.
                 _raise_refused(None, f"{error.code}: {shown_error_text(error)}", error)
@@ -542,24 +553,24 @@ class _Submit:
         self._record(state, batch.id)
         return batch.id
 
-    def _find_batch(self, client: OpenAI, state: dict[str, Any]) -> str:
+    def _find_batch(self, client: OpenAI, state: _State) -> str:
         """Acha o lote cuja criação não foi confirmada; sem achar, para sem reenviar."""
         for batch in client.batches.list(limit=100):
-            if batch.input_file_id == state["input_file_id"]:
+            if batch.input_file_id == state.input_file_id:
                 self._record(state, batch.id)
                 return batch.id
         msg = (
-            f"Um envio de {state['created_at']} não foi confirmado, e a lista de lotes do Azure "
-            f"não traz nenhum com o arquivo de entrada {state['input_file_id']}. Nada foi "
+            f"Um envio de {state.created_at} não foi confirmado, e a lista de lotes do Azure "
+            f"não traz nenhum com o arquivo de entrada {state.input_file_id}. Nada foi "
             "reenviado. Espere alguns minutos e repita; se o portal do Foundry também não "
-            f"mostrar o lote, apague {self._state_path} para enviar de novo."
+            f"mostrar o lote, apague {self._run.state_path} para enviar de novo."
         )
         raise BatchError(msg)
 
-    def _record(self, state: dict[str, Any], batch_id: str) -> None:
-        tmp = Path(f"{self._state_path}.tmp")
-        tmp.write_text(json.dumps({**state, "batch_id": batch_id}), encoding="utf-8")
-        tmp.replace(self._state_path)
+    def _record(self, state: _State, batch_id: str) -> None:
+        tmp = Path(f"{self._run.state_path}.tmp")
+        tmp.write_text(json.dumps(asdict(replace(state, batch_id=batch_id))), encoding="utf-8")
+        tmp.replace(self._run.state_path)
 
 
 class _Collect:
@@ -568,11 +579,10 @@ class _Collect:
     def __init__(
         self,
         run: _Run,
-        state: dict[str, Any] | None,
-        answers: dict[str, dict[str, Any]],
+        state: _State | None,
+        answers: dict[str, bytes],
     ) -> None:
         self._run = run
-        self._state_path = _batch_state_path(run.checkpoint)
         self._state = state
         self._answers = answers
         self._rows: PendingRows | None = None
@@ -580,19 +590,19 @@ class _Collect:
         self.unanswered = 0
 
     def offline(self, config: LLMConfig) -> LLMConfig:
-        return _offline_config(config, self._run, self._transport)
+        return _offline_config(config, self._transport)
 
     def plan(self, rows: PendingRows) -> tuple[ProviderBackend, list[bool]]:
         self._rows = rows
-        pending = dict(_rows_with_text(rows))
+        pending = [position for position, _ in _rows_with_text(rows)]
         if self._state is not None:
-            _check_state(self._state, rows, self._state_path)
-            if len(pending) > self._state["rows"]:
+            _check_state(self._state, rows, self._run.state_path)
+            if len(pending) > self._state.rows:
                 # Há linha pendente que o lote não levou: o checkpoint que a trazia
                 # respondida não foi retomado, e gravar por cima a perderia.
                 msg = (
                     f"O checkpoint {self._run.checkpoint} mudou depois do envio do lote "
-                    f"{self._state['batch_id']}, que levou {self._state['rows']} linha(s), e já "
+                    f"{self._state.batch_id}, que levou {self._state.rows} linha(s), e já "
                     "não pode ser retomado. O arquivo não foi alterado, e as respostas nele "
                     "podem ser lidas com read_df. Restaure o arquivo original, com o "
                     ".dataframeit.json ao lado, e recolha de novo."
@@ -607,24 +617,22 @@ class _Collect:
             )
             raise BatchError(msg)
 
-        # As linhas são processadas na ordem da base, e o backend recebe só o
-        # texto: a fila traz a resposta de cada uma na mesma ordem.
-        queue: list[dict[str, Any]] = []
+        answered = [position for position in pending if _custom_id(position) in self._answers]
+        self.unanswered = len(pending) - len(answered)
         to_process = list(rows.to_process)
-        for position in pending:
-            answer = self._answers.get(_custom_id(position))
-            if answer is None:
-                to_process[position] = False
-                self.unanswered += 1
-            else:
-                queue.append(answer)
-        remaining = iter(queue)
+        for position in set(pending).difference(answered):
+            to_process[position] = False
+        # As linhas são processadas na ordem da base, e o backend recebe só o
+        # texto: as respostas saem na mesma ordem.
+        remaining = iter(answered)
 
         def invoke(text: str) -> dict[str, Any]:
-            answer = next(remaining)
-            if "failure" in answer:
-                raise ProviderError(answer["failure"])
-            self._transport.answer = answer
+            row = json.loads(self._answers.pop(_custom_id(next(remaining))))
+            if not _has_response(row):
+                error = row.get("error") or {}
+                msg = f"O lote não trouxe resposta: {error.get('code')}: {error.get('message')}"
+                raise ProviderError(msg)
+            self._transport.answer = row["response"]
             try:
                 return rows.backend.invoke(text)
             except ProviderUsageLimitError as error:
@@ -640,14 +648,15 @@ class _Collect:
         # A falha ao gravar só a assinatura deixa um checkpoint que não se retoma.
         rows = cast("PendingRows", self._rows)
         if self._state is not None and _is_saved_run(self._run.checkpoint, rows):
-            _remove_state(self._state_path, self._state["batch_id"])
+            _remove_state(self._run.state_path, self._state.batch_id)
 
 
 def _rows_with_text(rows: PendingRows) -> Iterator[tuple[int, str]]:
     """Posição e texto de cada linha pendente; a sem texto a execução registra sozinha."""
-    texts = rows.df[rows.text_column]
-    for position, (text, chosen) in enumerate(zip(texts, rows.to_process, strict=True)):
-        if chosen and not _is_missing_text(text):
+    # O hash da linha sem texto é None.
+    texts = zip(rows.df[rows.text_column], rows.texts, rows.to_process, strict=True)
+    for position, (text, digest, chosen) in enumerate(texts):
+        if chosen and digest is not None:
             yield position, str(text)
 
 
@@ -664,9 +673,19 @@ def _captured_request(backend: ProviderBackend, text: str) -> _Captured:
     raise BatchError(msg)
 
 
+def _raise_too_large(rows: int) -> NoReturn:
+    msg = (
+        f"As {rows} linhas pendentes passam do limite de um lote, de {_MAX_REQUESTS} linhas e "
+        f"{_MAX_BYTES // 10**6} MB. Divida a base e use um checkpoint_path para cada parte."
+    )
+    raise ValueError(msg)
+
+
 def _upload(client: OpenAI, path: Path) -> str:
     """Sobe o arquivo de entrada e espera o Azure processá-lo."""
-    file = client.files.create(file=path, purpose="batch")
+    # Com o arquivo aberto, o SDK o envia em partes; com o caminho, o lê inteiro.
+    with path.open("rb") as content:
+        file = client.files.create(file=content, purpose="batch")
     for _ in range(_MAX_FILE_POLLS):
         if str(file.status) not in {"pending", "running"}:
             break
@@ -685,16 +704,19 @@ def _is_saved_run(checkpoint: Path, rows: PendingRows) -> bool:
     )
 
 
-def _answers(client: OpenAI, batch: Batch, state_path: Path) -> dict[str, dict[str, Any]]:
-    """As respostas definitivas do lote, por `custom_id`.
+def _answers(client: OpenAI, batch: Batch, state_path: Path) -> dict[str, bytes]:
+    """As linhas definitivas dos arquivos de resultado, cruas, por `custom_id`.
+
+    Decodificadas, as respostas de um lote inteiro ocupariam várias vezes o arquivo.
 
     Ficam de fora as falhas que valem novo envio: a transitória e a do pedido que
     o lote expirado ou cancelado não chegou a atender.
     """
     import openai  # noqa: PLC0415 (extra openai opcional)
 
-    answers: dict[str, dict[str, Any]] = {}
-    for file_id in _result_files(batch):
+    answers: dict[str, bytes] = {}
+    # O Azure devolve ora null, ora "", no arquivo que não existe.
+    for file_id in filter(None, (batch.error_file_id, batch.output_file_id)):
         try:
             content = client.files.content(file_id).content
         except openai.NotFoundError as error:
@@ -708,33 +730,30 @@ def _answers(client: OpenAI, batch: Batch, state_path: Path) -> dict[str, dict[s
             if not line.strip():
                 continue
             row = json.loads(line)
-            response = row.get("response")
-            error = row.get("error") or {}
-            if response and response.get("status_code"):
-                if not _is_recoverable_http_status(response["status_code"]):
-                    answers[row["custom_id"]] = response
-            elif not str(error.get("code")).startswith("batch_"):
-                answers[row["custom_id"]] = {
-                    "failure": f"O lote não trouxe resposta: {error.get('code')}: "
-                    f"{error.get('message')}"
-                }
+            if _has_response(row):
+                retry = _is_recoverable_http_status(row["response"]["status_code"])
+            else:
+                retry = str((row.get("error") or {}).get("code")).startswith("batch_")
+            if not retry:
+                answers[row["custom_id"]] = line
     return answers
 
 
-def _result_files(batch: Batch) -> list[str]:
-    """Os arquivos de resultado; o Azure devolve ora null, ora "", no que não existe."""
-    return [file_id for file_id in (batch.error_file_id, batch.output_file_id) if bool(file_id)]
+def _has_response(row: dict[str, Any]) -> bool:
+    return bool((row.get("response") or {}).get("status_code"))
 
 
 def _status_of(batch: Batch) -> BatchStatus:
-    counts = batch.request_counts
+    # A contagem e os campos dela podem vir nulos enquanto o lote é validado.
+    total, completed, failed = (
+        getattr(batch.request_counts, name, None) or 0 for name in ("total", "completed", "failed")
+    )
     state = str(batch.status).lower()
     return BatchStatus(
         "cancelled" if state == "canceled" else state,
-        # A contagem pode vir nula enquanto o lote é validado.
-        (counts.total or 0) if counts else 0,
-        (counts.completed or 0) if counts else 0,
-        (counts.failed or 0) if counts else 0,
+        total,
+        completed,
+        failed,
     )
 
 
@@ -801,55 +820,50 @@ def _hash_or_none(path: Path) -> str | None:
     return _file_hash(path) if path.exists() else None
 
 
-def _read_state(path: Path) -> dict[str, Any] | None:
+def _read_state(path: Path) -> _State | None:
     try:
         content = path.read_bytes()
     except FileNotFoundError:
         return None
     try:
-        state = json.loads(content)
-        # As chaves que o envio e o recolhimento leem.
-        _ = (state["signature"], state["texts"], state["created_at"], state["input_file_id"])
-        _ = (state["rows"], state["batch_id"])
-    except (ValueError, KeyError, TypeError):
+        return _State(**json.loads(content))
+    except (ValueError, TypeError):
         msg = (
             f"O estado do lote em {path} está ilegível, e um lote pode ter sido enviado. "
             "Confira no portal do Foundry; se não houver lote, apague o arquivo."
         )
         raise BatchError(msg) from None
-    return state
 
 
-def _check_state(state: dict[str, Any], rows: PendingRows, path: Path) -> None:
-    if state["signature"] != rows.signature:
+def _check_state(state: _State, rows: PendingRows, path: Path) -> None:
+    if state.signature != rows.signature:
         changed = "outra configuração (prompt, modelo, model_kwargs ou schema)"
-    elif state["texts"] != _texts_digest(rows.texts):
+    elif state.texts != _texts_digest(rows.texts):
         changed = "outros textos"
     else:
         return
     msg = (
         f"Há um lote por recolher neste checkpoint, enviado com {changed}: "
-        f"{state['batch_id'] or 'não confirmado'} ({path}). Recolha-o com os argumentos com que "
+        f"{state.batch_id or 'não confirmado'} ({path}). Recolha-o com os argumentos com que "
         "foi enviado, use outro checkpoint_path ou apague o arquivo para abandoná-lo."
     )
     raise BatchError(msg)
 
 
-def _remove_state(path: Path, batch_id: str) -> None:
+def _remove_state(path: Path, batch_id: str | None) -> None:
     """Esquece o lote recolhido, sem tocar no estado de outro enviado depois dele."""
     state = _read_state(path)
-    if state is not None and state["batch_id"] == batch_id:
+    if state is not None and state.batch_id == batch_id:
         path.unlink()
 
 
-def _forget_collected(checkpoint: Path) -> None:
+def _forget_collected(run: _Run) -> None:
     """Apaga o estado que sobrou de um recolhimento interrompido depois da gravação."""
-    path = _batch_state_path(checkpoint)
-    state = _read_state(path)
-    saved = _read_checkpoint_signature(checkpoint) or {}
-    if (
-        state is not None
-        and state["signature"] == saved.get("signature")
-        and state["texts"] == _texts_digest(saved.get("texts", []))
+    state = _read_state(run.state_path)
+    if state is None:
+        return
+    saved = _read_checkpoint_signature(run.checkpoint) or {}
+    if state.signature == saved.get("signature") and state.texts == _texts_digest(
+        saved.get("texts", [])
     ):
-        path.unlink()
+        run.state_path.unlink()

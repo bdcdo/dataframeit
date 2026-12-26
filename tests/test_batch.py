@@ -11,6 +11,7 @@ import threading
 import warnings
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -546,7 +547,9 @@ def test_morte_do_processo_durante_a_criacao(azure, envia):
     assert len(azure.criacoes()) == 1
 
 
-def test_envios_simultaneos_criam_um_lote_so(azure, envia):
+def test_envios_simultaneos_criam_um_lote_so(azure, envia, monkeypatch):
+    # O tqdm do piso não suporta duas barras criadas ao mesmo tempo em threads.
+    monkeypatch.setattr("dataframeit.core.tqdm", MagicMock())
     barreira = threading.Barrier(2)
     azure.ao_subir = lambda: barreira.wait(timeout=30)
     resultados = []
@@ -636,6 +639,16 @@ def test_lote_de_outra_configuracao_ou_outros_textos_e_recusado(azure, envia):
     with pytest.raises(BatchError, match="outros textos"):
         envia(pd.DataFrame({"texto": ["texto 9"]}))
     assert len(azure.criacoes()) == 1
+
+
+def test_voltar_ao_prompt_ja_recolhido_nao_esquece_o_lote_do_novo(azure, envia, estado):
+    envia()
+    azure.termina()
+    envia().collect()
+    with pytest.warns(UserWarning, match="começa do zero"):
+        novo = envia(prompt="Outro prompt.\n{texto}")
+    assert envia().id is None
+    assert json.loads(estado.read_text())["batch_id"] == novo.id
 
 
 def test_job_antigo_nao_recolhe_o_lote_seguinte(azure, envia):
@@ -920,11 +933,17 @@ def test_modelo_que_nao_monta_levanta_no_envio(envia):
 
 
 @pytest.mark.parametrize(
-    ("limite", "mensagem"), [("_MAX_REQUESTS", "um lote leva até"), ("_MAX_BYTES", "passou de")]
+    ("limite", "valor"),
+    [
+        pytest.param("_MAX_REQUESTS", 3, id="linhas"),
+        pytest.param("_MAX_BYTES", 3, id="textos"),
+        # Os textos cabem, e o arquivo com o prompt e o schema, não.
+        pytest.param("_MAX_BYTES", 100, id="arquivo"),
+    ],
 )
-def test_base_maior_que_o_lote(azure, envia, monkeypatch, limite, mensagem):
-    monkeypatch.setattr(modulo, limite, 3)
-    with pytest.raises(ValueError, match=mensagem):
+def test_base_maior_que_o_lote(azure, envia, monkeypatch, limite, valor):
+    monkeypatch.setattr(modulo, limite, valor)
+    with pytest.raises(ValueError, match="passam do limite de um lote"):
         envia()
     assert not azure.pedidos
 

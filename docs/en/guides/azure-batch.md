@@ -83,7 +83,9 @@ Do not edit the checkpoint file or delete the `.batch.json` while a batch is run
 | Azure does not confirm the batch creation (network drop) | `BatchError`; nothing is sent again | Repeat `submit_batch()`, which looks for the batch on Azure. If it does not show up, the message says how to check the portal and allow a new submission |
 | Prompt, model, schema or texts changed while the batch is running | `BatchError` | Collect with the original arguments or use another `checkpoint_path` |
 
-The batch makes one attempt per row and never calls another deployment on its own. To redo the rows with errors, clear their status and use a regular deployment, at full price:
+### Redo the rows with errors
+
+The batch makes one attempt per row and never calls another deployment on its own, because that call costs full price. Redoing them is your decision. To redo the rows with errors, clear their status and use a regular deployment, at full price:
 
 ```python
 from dataframeit import dataframeit
@@ -103,10 +105,29 @@ if '_dataframeit_status' in result.columns:
     )
 ```
 
+## Files on Azure
+
+The input file, with the texts, and the result files, with the responses, stay on Azure with no expiration. `dataframeit` does not request one, nor does it delete them after collecting. If the data is sensitive, delete the files in the portal or with the OpenAI SDK, **after** `collect()`: without the result file, the responses are lost.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url='https://<your-resource>.openai.azure.com/openai/v1/',
+    api_key='your-key',
+)
+batch = client.batches.retrieve(job.id)
+for file_id in (batch.input_file_id, batch.output_file_id, batch.error_file_id):
+    if file_id:
+        client.files.delete(file_id)
+```
+
+`job` is the one from the submission. If the notebook was reopened after collecting, `job.id` is `None`: get the batch ID in the portal.
+
 ## Limits
 
 - Up to 100,000 rows and 200 MB per batch. Above that, split the data, with one `checkpoint_path` per part.
-- A resource holds up to 500 batch input files. The input and output files, with the texts and the responses, stay on Azure until you delete them.
+- A resource holds up to 500 batch input files ([how to delete them](#files-on-azure)).
 - No web search, `reprocess_columns` or streaming. The input cannot carry the status column.
 - To cancel a batch, use the Foundry portal. Work already done is charged, and `collect()` brings it.
 - Only Azure OpenAI is accepted. The OpenAI API (`api.openai.com`) and `azure_ai` are refused.

@@ -83,7 +83,9 @@ Não edite o arquivo do checkpoint nem apague o `.batch.json` com um lote em and
 | O Azure não confirma a criação do lote (queda de rede) | `BatchError`; nada é reenviado | Repetir o `submit_batch()`, que procura o lote no Azure. Se ele não aparecer, a mensagem diz como conferir no portal e liberar o envio |
 | Prompt, modelo, schema ou textos mudaram com o lote em andamento | `BatchError` | Recolher com os argumentos originais ou usar outro `checkpoint_path` |
 
-O lote faz uma tentativa por linha e não chama outro deployment por conta própria. Para refazer as linhas com erro, limpe o status delas e use um deployment comum, a preço cheio:
+### Refazer as linhas com erro
+
+O lote faz uma tentativa por linha e nunca chama outro deployment por conta própria, porque essa chamada custa o preço cheio. A decisão de refazer é sua. Para refazer as linhas com erro, limpe o status delas e use um deployment comum, a preço cheio:
 
 ```python
 from dataframeit import dataframeit
@@ -103,10 +105,29 @@ if '_dataframeit_status' in resultado.columns:
     )
 ```
 
+## Arquivos no Azure
+
+O arquivo de entrada, com os textos, e os de resultado, com as respostas, ficam no Azure sem prazo. O `dataframeit` não pede expiração nem os apaga depois do recolhimento. Se os dados forem sensíveis, apague os arquivos no portal ou com o SDK da OpenAI, **depois** do `collect()`: sem o arquivo de resultado, as respostas se perdem.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url='https://<seu-recurso>.openai.azure.com/openai/v1/',
+    api_key='sua-chave',
+)
+lote = client.batches.retrieve(job.id)
+for arquivo in (lote.input_file_id, lote.output_file_id, lote.error_file_id):
+    if arquivo:
+        client.files.delete(arquivo)
+```
+
+O `job` é o do envio. Se o notebook foi reaberto depois do recolhimento, `job.id` é `None`: pegue o ID do lote no portal.
+
 ## Limites
 
 - Até 100.000 linhas e 200 MB por lote. Acima disso, divida a base, com um `checkpoint_path` para cada parte.
-- Um recurso guarda até 500 arquivos de entrada de lote. Os arquivos de entrada e de saída, com os textos e as respostas, ficam no Azure até você apagá-los.
+- Um recurso guarda até 500 arquivos de entrada de lote ([como apagar](#arquivos-no-azure)).
 - Sem busca web, `reprocess_columns` nem streaming. A entrada não pode trazer a coluna de status.
 - Para cancelar um lote, use o portal do Foundry. O trabalho já feito é cobrado, e `collect()` o traz.
 - Só o Azure OpenAI é aceito. A API da OpenAI (`api.openai.com`) e o `azure_ai` são recusados.
