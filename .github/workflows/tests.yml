@@ -341,12 +341,10 @@ jobs:
       - name: Count drain paths of the aborted row
         shell: bash
         run: |
-          for i in $(seq 1 20); do
-            uv run --python 3.13 --extra dev --extra codex pytest -q -p no:cacheprovider \
-              -o junit_family=xunit1 --junitxml="descarga/$i.xml" \
-              tests/test_codex_runtime.py::test_app_server_que_morre_no_turno_devolve_as_linhas_processadas
-          done
-          grep -ho 'name="caminho_da_descarga" value="[^"]*"' descarga/*.xml | sort | uniq -c
+          uv run --python 3.13 --extra dev --extra codex pytest -q -p no:cacheprovider \
+            --count=20 -o junit_family=xunit1 --junitxml=descarga.xml \
+            tests/test_codex_runtime.py::test_app_server_que_morre_no_turno_devolve_as_linhas_processadas
+          grep -o 'name="caminho_da_descarga" value="[^"]*"' descarga.xml | sort | uniq -c
 
   docs:
     if: github.event_name == 'pull_request'
