@@ -287,7 +287,7 @@ Limites conhecidos:
 
 A nova tentativa de uma linha que falhou fica em `retry_with_backoff` (`src/dataframeit/errors.py`), que `call_langchain` (`llm.py`), `call_agent` (`agent.py`) e os backends `claude_code`, `codex` e `antigravity` chamam com o `max_retries` do `dataframeit()` (total de tentativas da linha, contando a primeira; padrão 3). É ela que converte a cota esgotada em `ProviderUsageLimitError`, conta as tentativas no `_error_details` e, quando a linha falha por rate limit, reduz os workers. Os SDKs dos providers têm laço de tentativas próprio, que roda dentro de cada tentativa do dataframeit.
 
-Levantamento do laço de cada SDK no código instalado: nas versões do `uv.lock` (langchain-openai 1.8.10 com openai 3.69, langchain-anthropic 1.9.1 com anthropic 2.20, langchain-groq 1.2.1 com groq 1.7, langchain-google-genai 4.6 com google-genai 3.9, langchain-aws 1.10.3 com botocore 1.45 e langchain-google-vertexai 3.3, do `ChatAnthropicVertex`) e, fora do lock, langchain-mistralai 1.2.1, langchain-cohere 0.6 com cohere 5.21 e langchain-azure-ai 1.4.3:
+Levantamento do laço de cada SDK no código instalado: nas versões do `uv.lock` (langchain-openai 1.8.11 com openai 3.69, langchain-anthropic 1.9.1 com anthropic 2.20, langchain-groq 1.2.1 com groq 1.7, langchain-google-genai 4.6 com google-genai 3.9, langchain-aws 1.10.3 com botocore 1.45 e langchain-google-vertexai 3.3, do `ChatAnthropicVertex`) e, fora do lock, langchain-mistralai 1.2.1, langchain-cohere 0.6 com cohere 5.21 e langchain-azure-ai 1.4.3:
 
 | Provider | Classe e SDK | Chamadas por tentativa do dataframeit, no padrão | Erros repetidos pelo SDK | Como limitar a 1 chamada |
 |---|---|---|---|---|
