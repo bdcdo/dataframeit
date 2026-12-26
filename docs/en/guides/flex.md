@@ -34,6 +34,7 @@ result = dataframeit(
         'base_url': 'https://<your-resource>.openai.azure.com/openai/v1/',
         'service_tier': 'flex',
         'timeout': 900,           # seconds per call
+        'prompt_cache_options': {'mode': 'explicit'},  # with use_search=True, 'implicit'
     },
     max_retries=6,
     base_delay=10,
@@ -53,6 +54,7 @@ model_kwargs={
     'api_key': get_bearer_token_provider(DefaultAzureCredential(), 'https://ai.azure.com/.default'),
     'service_tier': 'flex',
     'timeout': 900,
+    'prompt_cache_options': {'mode': 'explicit'},  # with use_search=True, 'implicit'
 }
 ```
 
@@ -70,6 +72,7 @@ result = dataframeit(
         'api_version': '<api-version>',
         'service_tier': 'flex',
         'timeout': 900,
+        'prompt_cache_options': {'mode': 'explicit'},  # with use_search=True, 'implicit'
     },
     max_retries=6,
     base_delay=10,
@@ -219,4 +222,4 @@ The normal tier is `'default'` on OpenAI and Azure and `'standard'` on Gemini. W
 
 ## Tokens and cost
 
-The token columns count the same in any tier, including `_cached_input_tokens` and `_reasoning_tokens`. To [estimate the cost](performance.md#calculating-costs), use the Flex prices. The prompt cache discount adds to it on OpenAI and Azure; on Azure, caching the fixed part depends on you passing [`prompt_cache_options`](providers.md#prompt-cache-and-usage).
+The token columns count the same in any tier, including `_cached_input_tokens` and `_reasoning_tokens`. To [estimate the cost](performance.md#calculating-costs), use the Flex prices. The prompt cache discount adds to it on OpenAI and Azure; on Azure, caching the fixed part depends on `prompt_cache_options`, as in the examples above ([which option to use](performance.md#which-cache-option-to-use)).

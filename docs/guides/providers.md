@@ -453,7 +453,7 @@ Com uma credencial do Entra ID (como a `DefaultAzureCredential()`), com `project
 
 Nos modelos anteriores ao GPT-5.6, o Azure guarda sozinho o prefixo repetido das chamadas, sem cobrar a gravação. Do GPT-5.6 em diante, ele grava por padrão até o fim da mensagem, com o texto da linha: a partir de 1.024 tokens, a gravação pode ser cobrada em toda linha, e nenhuma outra a aproveita.
 
-O nome do deployment pode não dizer o modelo, e o Azure responde 400 às opções de cache nos modelos anteriores ao GPT-5.6. Por isso o `dataframeit` não as manda sozinho. Se o seu deployment é do GPT-5.6 em diante, passe `prompt_cache_options`, e o `dataframeit` marca também o fim da parte fixa do prompt:
+O nome do deployment pode não dizer o modelo, e o Azure responde 400 às opções de cache nos modelos anteriores ao GPT-5.6. Por isso o `dataframeit` não as manda sozinho. Se o seu deployment é do GPT-5.6 em diante, passe `prompt_cache_options`, e o `dataframeit` marca também o fim da parte fixa do prompt (a tabela com todos os casos está em [Qual opção de cache usar](performance.md#qual-opcao-de-cache-usar)):
 
 ```python
 resultado = dataframeit(

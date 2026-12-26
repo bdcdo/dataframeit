@@ -227,6 +227,25 @@ On Anthropic, writing to the cache costs 1.25 times the input price, and reading
 
 On OpenAI, from GPT-5.6 on, writing also costs 1.25 times the input price, and reading, 0.1 or 0.05 times, depending on the model. The minimum is 1,024 tokens, counting the schema and the fixed part: below it, a call without search pays the regular input price. The `prompt_cache_options` you pass in `model_kwargs` prevails, and the mark on the fixed part stays: `ttl: "12h"`, only on the Responses API (without web search, also pass `use_responses_api=True`), keeps the cache longer and writes at 2.5 times the price. With web search, do not use `mode: "explicit"`, which takes the conversation between steps out of the cache.
 
+### Which cache option to use
+
+GPT-5.6 and later, on Azure or on an OpenAI regional host, needs an option from you, `prompt_cache_options`, inside `model_kwargs`:
+
+| Where the model runs | Without web search | With `use_search=True` |
+|---|---|---|
+| OpenAI (`api.openai.com`), any model | Nothing to pass | Nothing to pass |
+| OpenAI on a regional host (`base_url` with `eu.api.openai.com`, for example), GPT-5.6 and later | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 and later, pay-as-you-go (including `service_tier='flex'`) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-6 and later, provisioned (PTU) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 provisioned (PTU) | Do not pass it | Do not pass it |
+| Azure, models before GPT-5.6 | Do not pass it: error 400 on every row | Do not pass it: error 400 on every row |
+| Other Foundry models (DeepSeek, Grok, Llama, Mistral) | Do not pass it | Do not pass it |
+| `anthropic`, `google_genai`, `codex`, `claude_code`, `antigravity` | Do not pass it: the option is OpenAI's | Do not pass it: the option is OpenAI's |
+
+On Azure, what counts is the model the deployment runs, not the deployment's name. If you do not know which one it is, do not pass the option: extraction works the same, it just costs more. The full example is in [Cache on Azure](providers.md#prompt-cache-and-usage).
+
+To check, run about 5 rows with `parallel_requests=1`: with 1,024 tokens or more of schema and fixed part, `_cached_input_tokens` should be above zero from the second row on.
+
 The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `claude_code`, `codex` and `antigravity` providers, the runtime itself handles caching.
 
 ## Throughput Metrics

@@ -240,6 +240,35 @@ resultado = dataframeit(
 )
 ```
 
+### Cache de prompt
+
+Ponha as instruções antes de `{texto}`, e `{texto}` no fim: só o que vem antes dele é reaproveitado entre as linhas. Na OpenAI, na Anthropic e no Gemini, não passe nada. No Azure com GPT-5.6 em diante, passe `prompt_cache_options`; sem ele, a gravação do texto pode ser cobrada em toda linha.
+
+```python
+resultado = dataframeit(
+    df, Model, PROMPT,
+    provider='azure_openai',
+    model='gpt-6-luna',  # o ID do modelo que está no deployment
+    model_kwargs={
+        'azure_deployment': '<nome-do-deployment>',
+        'prompt_cache_options': {'mode': 'explicit'},  # com use_search=True, 'implicit'
+    },
+)
+```
+
+| Onde o modelo roda | Sem busca web | Com `use_search=True` |
+|---|---|---|
+| OpenAI (`api.openai.com`), qualquer modelo | Nada a passar | Nada a passar |
+| OpenAI em host regional (`base_url` com `eu.api.openai.com`, por exemplo), GPT-5.6 em diante | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 em diante, pago por uso (inclusive com `service_tier='flex'`) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-6 em diante, provisionado (PTU) | `{'mode': 'explicit'}` | `{'mode': 'implicit'}` |
+| Azure, GPT-5.6 provisionado (PTU) | Não passe | Não passe |
+| Azure, modelos anteriores ao GPT-5.6 | Não passe: erro 400 em toda linha | Não passe: erro 400 em toda linha |
+| Outros modelos do Foundry (DeepSeek, Grok, Llama, Mistral) | Não passe | Não passe |
+| `anthropic`, `google_genai`, `codex`, `claude_code`, `antigravity` | Não passe: a opção é da OpenAI | Não passe: a opção é da OpenAI |
+
+Ao escrever o código para alguém, não deduza o modelo do nome do deployment: pergunte. Sem a resposta, deixe a opção de fora. Detalhes em [Cache de Prompt](../guides/performance.md#cache-de-prompt).
+
 ---
 
 ## Tratamento de Erros

@@ -1715,6 +1715,10 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
             nesse logger o silencia e mantém as colunas.
         model_kwargs: Parâmetros extras do modelo (ex: temperature, reasoning_effort).
             Com provider='codex' ou 'antigravity', aceita somente effort e timeout.
+            No Azure, com o GPT-5.6 em diante, passe prompt_cache_options com
+            {'mode': 'explicit'}, ou {'mode': 'implicit'} com use_search=True, para
+            não pagar a gravação do texto da linha no cache; nos modelos
+            anteriores, o Azure o recusa com erro 400.
         parallel_requests: Número de requisições paralelas (padrão: 1 = sequencial).
             Se > 1, processa múltiplas linhas simultaneamente.
             Quando uma linha falha depois de todas as tentativas com erro de rate limit,

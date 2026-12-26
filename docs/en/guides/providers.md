@@ -453,7 +453,7 @@ With an Entra ID credential (such as `DefaultAzureCredential()`), with `project_
 
 On models before GPT-5.6, Azure caches the repeated prefix of the calls on its own, with no charge for writing. From GPT-5.6 on, by default it writes up to the end of the message, including the row's text: from 1,024 tokens on, the write may be billed on every row, and no other row benefits from it.
 
-The deployment name may not tell which model it runs, and Azure answers 400 to the cache options on models before GPT-5.6. That is why `dataframeit` does not send them on its own. If your deployment runs GPT-5.6 or later, pass `prompt_cache_options`, and `dataframeit` also marks the end of the prompt's fixed part:
+The deployment name may not tell which model it runs, and Azure answers 400 to the cache options on models before GPT-5.6. That is why `dataframeit` does not send them on its own. If your deployment runs GPT-5.6 or later, pass `prompt_cache_options`, and `dataframeit` also marks the end of the prompt's fixed part (the table with every case is in [Which cache option to use](performance.md#which-cache-option-to-use)):
 
 ```python
 result = dataframeit(
