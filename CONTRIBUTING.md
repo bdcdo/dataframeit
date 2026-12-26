@@ -46,7 +46,7 @@ Os jobs `unit`, `repeat`, `codex-provider` e `lowest-direct` do `tests.yml` pass
 | `lowest-direct` (base / com extras) | ~20–45 s |
 | `claude-cloud` (`--count=2`) | ~40–50 s |
 | `coverage` | ~15–20 s (job inteiro) |
-| `codex-windows` | ~110–130 s (dois passos) |
+| `codex-windows` | ~55–65 s (dois passos) |
 
 Regras para manter o `repeat` e o CI curtos:
 

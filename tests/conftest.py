@@ -30,8 +30,8 @@ def pytest_configure() -> None:
 def pytest_collection_finish() -> None:
     """Tira do coletor de lixo o que a coleta deixou na memória, vivo até o fim da sessão.
 
-    Os itens dos testes e os módulos importados na coleta somam perto de um
-    milhão de objetos, que cada coleta completa percorreria de novo. O
+    Os itens dos testes e os módulos importados na coleta somam centenas de
+    milhares de objetos, que cada coleta completa percorreria de novo. O
     `gc.freeze` só alcança o que existe antes do primeiro teste: o que os testes
     criam segue sendo coletado.
     """

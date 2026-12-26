@@ -683,7 +683,7 @@ def _interrompe_os_waits(processo, interrompidos):
     temporizador atrasasse, e o `KeyboardInterrupt` derrubaria a sessão do
     pytest. Os demais `wait` são os do processo. Os 2 s que o SDK dá ao processo
     viram 0,2 s: só chega a esperá-los o processo parado com `SIGSTOP`, que não
-    sairia em prazo nenhum. Devolve o `timeout` de cada chamada, na ordem.
+    sairia em prazo nenhum. Os outros prazos ficam como estão. Devolve o `timeout` de cada chamada, na ordem.
     """
     espera = processo.wait
     chamadas = []
@@ -692,7 +692,7 @@ def _interrompe_os_waits(processo, interrompidos):
         chamadas.append(timeout)
         if len(chamadas) in interrompidos:
             raise KeyboardInterrupt
-        return espera(None if timeout is None else min(timeout, 0.2))
+        return espera(0.2 if timeout == 2 else timeout)
 
     processo.wait = interrompe
     return chamadas
