@@ -32,7 +32,6 @@ class _Written(NamedTuple):
 
     file: tuple[int, int, int]
     columns: list[pd.Series]
-    names: list[object]
     # Posição do primeiro byte de cada bloco e, no fim, o tamanho do arquivo.
     offsets: list[int]
 
@@ -46,11 +45,11 @@ class CsvPatcher:
     arquivo. Da terceira em diante, os blocos com alguma célula trocada são
     refeitos, e os demais, copiados do arquivo anterior.
 
-    A gravação volta a ser a do pandas quando a anterior não chegou ao fim
-    (`confirm`) ou quando as colunas mudam. Ela fica com a do pandas até o fim
-    da execução quando o texto de uma célula pode depender do resto da coluna
-    (`_independent_cells`), quando mais da metade dos blocos mudou, caso em
-    que copiar não compensa, e quando o arquivo anterior não se lê ou não é
+    Depois de uma gravação que não chegou ao fim (`confirm`), as posições são
+    tiradas de novo. A execução fica com a gravação do pandas até o fim quando
+    as colunas mudam, quando o texto de uma célula pode depender do resto da
+    coluna (`_independent_cells`), quando mais da metade dos blocos mudou, caso
+    em que copiar não compensa, e quando o arquivo anterior não se lê ou não é
     mais o que está no caminho.
 
     A célula de objetos conta como trocada quando guarda outro objeto: a lista
@@ -82,12 +81,11 @@ class CsvPatcher:
         last, self._last, self._unconfirmed = self._last, None, None
         if last is not None:
             try:
-                digest = self._patch(last, df, path, tmp, render)
-            except _CannotPatchError:
+                return self._patch(last, df, path, tmp, render)
+            # O texto que o UTF-8 recusa levanta de novo na gravação inteira, com
+            # a posição dele no arquivo.
+            except (_CannotPatchError, UnicodeEncodeError):
                 self._usable = False
-            else:
-                if digest is not None:
-                    return digest
         frame = render(df)
         frame.to_csv(tmp, index=False)
         if self._usable and self._written_once:
@@ -110,9 +108,7 @@ class CsvPatcher:
         with tmp.open("rb") as file:
             if hashlib.file_digest(file, "sha256").digest() != digest.digest():
                 return False
-        self._unconfirmed = _Written(
-            _identity(tmp.stat()), _snapshot(df), list(df.columns), offsets
-        )
+        self._unconfirmed = _Written(_identity(tmp.stat()), _snapshot(df), offsets)
         return True
 
     def _patch(
@@ -122,13 +118,13 @@ class CsvPatcher:
         path: Path,
         tmp: Path,
         render: Callable[[pd.DataFrame], pd.DataFrame],
-    ) -> str | None:
-        """Grava `tmp` a partir do arquivo anterior e devolve o sha256, ou None se as colunas mudaram."""
+    ) -> str:
+        """Grava `tmp` a partir do arquivo anterior e devolve o sha256."""
         columns = _snapshot(df)
-        if list(df.columns) != last.names or [column.dtype for column in columns] != [
-            column.dtype for column in last.columns
+        if [(column.name, column.dtype) for column in columns] != [
+            (column.name, column.dtype) for column in last.columns
         ]:
-            return None
+            raise _CannotPatchError
         changed = np.zeros(len(df), dtype=bool)
         for new, old in zip(columns, last.columns, strict=True):
             rows = _changed(new, old)
@@ -136,40 +132,27 @@ class CsvPatcher:
             if new.dtype.kind in "mM" and rows.any():
                 raise _CannotPatchError
             changed |= rows
-        dirty = np.unique(np.flatnonzero(changed) // _BLOCK_ROWS).tolist()
+        dirty = np.unique(np.flatnonzero(changed) // _BLOCK_ROWS)
         if 2 * len(dirty) >= len(last.offsets):
             raise _CannotPatchError
-        blocks: dict[int, bytes] = {}
-        if dirty:
-            rows = np.isin(np.arange(len(df)) // _BLOCK_ROWS, dirty)
-            part = df[rows]
-            try:
-                frame = render(part)
-                blocks = {
-                    block: _block_bytes(frame, position * _BLOCK_ROWS)
-                    for position, block in enumerate(dirty)
-                }
-            except UnicodeEncodeError as error:
-                # A gravação inteira levanta o mesmo erro, com a posição no arquivo dela.
-                raise _CannotPatchError from error
-            if not _independent_cells(part, frame):
-                raise _CannotPatchError
+        part = df[np.isin(np.arange(len(df)) // _BLOCK_ROWS, dirty)]
+        frame = render(part)
+        if not _independent_cells(part, frame):
+            raise _CannotPatchError
 
         digest = hashlib.sha256()
-        offsets = [last.offsets[0]]
+        sizes = np.diff(last.offsets, prepend=0)  # o cabeçalho e cada bloco
+        copied = 0  # até onde do arquivo anterior já está em `target`
         with _open_previous(path, last.file) as source, tmp.open("wb") as target:
-            copied = 0  # até onde do arquivo anterior já está em `target`
-            for block in range(len(last.offsets) - 1):
-                start, end = last.offsets[block], last.offsets[block + 1]
-                content = blocks.get(block)
-                if content is not None:
-                    _copy(source, target, digest, copied, start)
-                    target.write(content)
-                    digest.update(content)
-                    copied = end
-                offsets.append(offsets[-1] + (end - start if content is None else len(content)))
+            for position, block in enumerate(dirty.tolist()):
+                content = _block_bytes(frame, position * _BLOCK_ROWS)
+                _copy(source, target, digest, copied, last.offsets[block])
+                target.write(content)
+                digest.update(content)
+                copied = last.offsets[block + 1]
+                sizes[block + 1] = len(content)
             _copy(source, target, digest, copied, last.offsets[-1])
-        self._unconfirmed = _Written(_identity(tmp.stat()), columns, last.names, offsets)
+        self._unconfirmed = _Written(_identity(tmp.stat()), columns, np.cumsum(sizes).tolist())
         return digest.hexdigest()
 
 

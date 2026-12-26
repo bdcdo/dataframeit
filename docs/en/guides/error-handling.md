@@ -116,7 +116,7 @@ For large datasets, save checkpoints during the run and continue from where you 
 result = dataframeit(
     df, Model, PROMPT,
     batch_size=100,
-    checkpoint_path='partial.xlsx',
+    checkpoint_path='partial.csv',
 )
 
 # If interrupted, load the checkpoint and continue

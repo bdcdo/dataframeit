@@ -223,15 +223,24 @@ def test_coluna_que_deixa_de_ser_so_de_datas_muda_o_texto_das_ja_gravadas(tmp_pa
         assert not gravador.grava(df)
 
 
-def test_coluna_nova_ou_de_outro_tipo_regrava_inteiro(tmp_path: Path) -> None:
+def _coluna_nova(df: pd.DataFrame) -> None:
+    df["_trace_a"] = None
+
+
+def _outro_tipo(df: pd.DataFrame) -> None:
+    df["n"] = df["n"].astype(float)
+
+
+@pytest.mark.parametrize("muda", [_coluna_nova, _outro_tipo])
+def test_coluna_nova_ou_de_outro_tipo_volta_a_gravacao_do_pandas(
+    tmp_path: Path, muda: Callable[[pd.DataFrame], None]
+) -> None:
     df = _entrada()
     gravador = _Gravador(tmp_path)
     gravador.prepara(df)
-    df["_trace_a"] = None
-    assert [gravador.grava(df), gravador.grava(df)] == [False, True]
+    muda(df)
 
-    df["n"] = df["n"].astype(float)
-    assert [gravador.grava(df), gravador.grava(df)] == [False, True]
+    assert not any(gravador.grava(df) for _ in range(3))
 
 
 @pytest.mark.parametrize(
