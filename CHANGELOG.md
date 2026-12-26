@@ -7,6 +7,10 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- O checkpoint CSV serializa só os blocos de linhas que mudaram desde a gravação anterior e copia os demais do próprio arquivo, a partir da terceira gravação da execução. O conteúdo do arquivo e da assinatura, a frequência e a troca atômica são os mesmos.
+
 ## [0.15.0] - 2026-12-24
 
 ### Alterado
