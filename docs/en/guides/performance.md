@@ -220,6 +220,7 @@ Every row repeats the same start of the request: the Pydantic model's schema and
 | `anthropic` | Marks the end of the fixed part of the prompt with `cache_control`. The row's text goes in a following block, outside the cache. With web search, each agent step also marks the end of the conversation, and the next one reads the text and the previous searches from the cache; with a custom `base_url`, this second mark is not sent. |
 | `openai` | From GPT-5.6 on, marks the end of the fixed part with `prompt_cache_breakpoint`. Without web search, it also sends `prompt_cache_options` with `mode: "explicit"`, and the row's text is not written to the cache; with search, OpenAI's default mode writes the conversation of each step, which the next one reads. On earlier models, prefix caching is automatic and writing has no extra cost. On all of them, it sends `prompt_cache_key`, the same for every row, which on models before GPT-5.6 helps the requests reach the same server. With a custom `base_url` (a server compatible with the OpenAI API, or Azure), none of this is sent on its own; see [Cache on Azure](providers.md#prompt-cache-and-usage). |
 | `google_genai` | Gemini's implicit caching is automatic; the prefix is already identical across rows. |
+| `claude_code` | Marks the end of the fixed part of the prompt with `cache_control`, up to before the last word that precedes `{texto}`. The CLI marks the schema and the end of the request, with a 5-minute lifetime. `DISABLE_PROMPT_CACHING=1` in the environment turns both off. |
 
 For caching to work, put `{texto}` at the **end** of the prompt, as dataframeit already does when the template has no `{texto}`. Whatever comes after `{texto}` changes with each row and is not read by another one. Short prefixes stay out too: each provider has a minimum size, usually between 512 and 4096 tokens, depending on the model.
 
@@ -246,7 +247,7 @@ On Azure, what counts is the model the deployment runs, not the deployment's nam
 
 To check, run about 5 rows with `parallel_requests=1`: with 1,024 tokens or more of schema and fixed part, `_cached_input_tokens` should be above zero from the second row on.
 
-The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `claude_code`, `codex` and `antigravity` providers, the runtime itself handles caching.
+The `_cached_input_tokens` column (with `track_tokens=True`) shows how many input tokens came from the cache in each row. With the `codex` and `antigravity` providers, the runtime itself handles caching.
 
 ## Throughput Metrics
 

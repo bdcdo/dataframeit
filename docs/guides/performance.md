@@ -222,6 +222,7 @@ Toda linha repete o mesmo começo de chamada: o schema do modelo Pydantic e o tr
 | `anthropic` | Marca o fim da parte fixa do prompt com `cache_control`. O texto da linha vai num bloco seguinte, fora do cache. Com busca web, cada passo do agente também marca o fim da conversa, e o seguinte lê do cache o texto e as buscas anteriores; com `base_url` própria, essa segunda marca não é enviada. |
 | `openai` | Do GPT-5.6 em diante, marca o fim da parte fixa com `prompt_cache_breakpoint`. Sem busca web, manda também `prompt_cache_options` com `mode: "explicit"`, e o texto da linha não é gravado no cache; com busca, o modo padrão da OpenAI grava a conversa de cada passo, que o seguinte lê. Nos modelos anteriores, o cache de prefixo é automático e gravar não tem custo extra. Em todos, envia `prompt_cache_key`, a mesma em todas as linhas, que nos modelos anteriores ao GPT-5.6 ajuda as chamadas a cair no mesmo servidor. Com `base_url` própria (servidor compatível com a API da OpenAI, ou o Azure), nada disso é enviado sozinho; ver [Cache no Azure](providers.md#cache-de-prompt-e-uso). |
 | `google_genai` | O cache implícito dos modelos Gemini é automático; o prefixo já sai igual em todas as linhas. |
+| `claude_code` | Marca o fim da parte fixa do prompt com `cache_control`, até antes da última palavra que precede `{texto}`. O CLI marca o schema e o fim do pedido, com validade de 5 minutos. `DISABLE_PROMPT_CACHING=1` no ambiente desliga os dois. |
 
 Para o cache funcionar, coloque `{texto}` no **fim** do prompt, como o dataframeit já faz quando o template não tem `{texto}`. O que vem depois de `{texto}` muda com a linha e não é lido por outra. Prefixos curtos também ficam de fora: cada provider tem um tamanho mínimo, em geral entre 512 e 4096 tokens, conforme o modelo.
 
@@ -248,7 +249,7 @@ No Azure, vale o modelo que está no deployment, e não o nome dele. Sem saber q
 
 Para conferir, rode umas 5 linhas com `parallel_requests=1`: com 1.024 tokens ou mais de schema e parte fixa, `_cached_input_tokens` deve ficar acima de zero da segunda linha em diante.
 
-A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `claude_code`, `codex` e `antigravity`, o próprio runtime cuida do cache.
+A coluna `_cached_input_tokens` (com `track_tokens=True`) mostra quantos tokens de entrada vieram do cache em cada linha. Nos providers `codex` e `antigravity`, o próprio runtime cuida do cache.
 
 ## Métricas de Throughput
 
