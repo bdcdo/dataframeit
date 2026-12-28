@@ -155,13 +155,12 @@ def test_primeira_data_regrava_a_planilha_inteira(tmp_path: Path) -> None:
     gravador = _Gravador(tmp_path)
     _preenche(df, "a", {0: "x"})
     gravador.grava(df)
-    # O primeiro valor da coluna é texto, e a data não se antecipa ao bloco.
     _preenche(df, "a", {40: dt.date(2026, 1, 1)})
     assert not gravador.grava(df)
     _preenche(df, "a", {41: dt.date(2026, 1, 2)})
     assert gravador.grava(df)
     _preenche(df, "a", {80: "bloco sem data"})
-    assert not gravador.grava(df)
+    assert gravador.grava(df)
 
 
 @pytest.mark.parametrize(

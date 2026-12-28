@@ -124,7 +124,7 @@ def _patch(
 
 
 def _first_dated_rows(df: pd.DataFrame) -> list[int]:
-    """As linhas que trazem o primeiro valor de cada coluna cujo primeiro valor é data ou duração.
+    """As linhas que trazem a primeira data ou duração de cada coluna.
 
     O openpyxl numera os formatos na ordem em que aparecem na planilha, e entre
     essas linhas está a primeira de cada formato.
@@ -132,6 +132,15 @@ def _first_dated_rows(df: pd.DataFrame) -> list[int]:
     rows = set()
     for position in range(df.shape[1]):
         column = df.iloc[:, position]
+        if is_object_dtype(column.dtype):
+            # Sem o isna, que no pandas 2 acusa o Decimal NaN sinalizador. O NaT é um datetime.
+            dated = (
+                row
+                for row, value in enumerate(column)
+                if isinstance(value, (dt.date, dt.timedelta)) and value is not pd.NaT
+            )
+            rows.update(itertools.islice(dated, 1))
+            continue
         first = np.flatnonzero(column.notna())[:1].tolist()
         if first and isinstance(column.iloc[first[0]], (dt.date, dt.timedelta)):
             rows.update(first)
