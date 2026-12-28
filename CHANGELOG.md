@@ -9,7 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Alterado
 
-- O checkpoint XLSX refaz e comprime, da segunda gravação da execução em diante, só os blocos de linhas que mudaram, e os demais vão ao arquivo como estavam. O conteúdo da planilha, a frequência e a troca atômica são os mesmos. (#PRNUM)
+- O checkpoint XLSX refaz e comprime, da segunda gravação da execução em diante, só os blocos de linhas que mudaram, e os demais vão ao arquivo como estavam. O conteúdo da planilha, a frequência e a troca atômica são os mesmos. (#480)
 
 ### Corrigido
 
