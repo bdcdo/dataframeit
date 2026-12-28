@@ -82,20 +82,29 @@ def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
     )
 
 
+def _cache_disabled(model: str | None) -> bool:
+    """Se o usuário desligou no ambiente o cache do CLI para este modelo.
+
+    ``DISABLE_PROMPT_CACHING`` vale para todos, e a variante com o nome da
+    família, como ``DISABLE_PROMPT_CACHING_HAIKU``, só para ela. As variáveis
+    tiram os marcadores do CLI, e não o de ``_user_message``.
+    """
+    return any(
+        name.startswith("DISABLE_PROMPT_CACHING")
+        and value.strip().lower() in {"1", "true", "yes", "on"}
+        and name.removeprefix("DISABLE_PROMPT_CACHING").strip("_").lower() in (model or "").lower()
+        for name, value in os.environ.items()
+    )
+
+
 def _fixed_prefix(user_prompt: str) -> str:
     """A parte do template que se repete em toda linha e vai no bloco com cache.
 
     Vai até antes da última palavra que precede ``{texto}``. Essa palavra abre o
     bloco da linha porque o CLI anterior ao 2.1.248 lê como comando o bloco que
     começa com ``/``, e o texto da linha pode começar assim. Devolve ``""`` quando
-    não há parte fixa a separar ou o usuário desligou o cache no ambiente: a
-    variável tira os marcadores do CLI, e não o nosso.
+    não há parte fixa a separar.
     """
-    if any(
-        name.startswith("DISABLE_PROMPT_CACHING") and value not in {"", "0", "false"}
-        for name, value in os.environ.items()
-    ):
-        return ""
     prefix, placeholder, _ = user_prompt.partition("{texto}")
     last_word = _LAST_WORD.search(prefix)
     if not placeholder or last_word is None:
@@ -298,7 +307,7 @@ def call_claude_code(
 
     # Construir prompt e schema
     prompt = build_prompt(user_prompt, text)
-    fixed_prefix = _fixed_prefix(user_prompt)
+    fixed_prefix = "" if _cache_disabled(config.model) else _fixed_prefix(user_prompt)
     json_schema = pydantic_model.model_json_schema()
     system_prompt = _build_json_system_prompt(json_schema)
 

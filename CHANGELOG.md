@@ -14,7 +14,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- No `claude_code`, um `@caminho` no texto da linha anexava ao prompt o conteúdo do arquivo local, e a barra no começo do prompt virava comando do CLI. O texto vai como veio, com o CLI 2.1.248 ou posterior, que o SDK atual já traz. (#481)
+- No `claude_code`, um `@caminho` no texto da linha anexava ao prompt o conteúdo do arquivo local, e a barra no começo do prompt virava comando do CLI. O prompt vai como veio, inclusive o `@caminho` escrito no template, com o CLI 2.1.248 ou posterior, que o SDK atual já traz. (#481)
 
 - A credencial em `model_kwargs`, como `api_key` ou `azure_ad_token`, sai da assinatura do checkpoint, e a execução pode ser retomada com o token renovado ou outra chave. O checkpoint gravado com credencial em `model_kwargs` por uma versão anterior não é retomado. (#479)
 

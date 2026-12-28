@@ -50,9 +50,9 @@ result = dataframeit(
 )
 ```
 
-In `model_kwargs`, the provider reads `max_turns` (default 1), `max_budget_usd` (default 0.50) and `effort`; other keys are ignored. `max_budget_usd` caps the spending of each attempt: since an empty or off-schema answer is retried with the correction request, a row can spend up to `max_retries` times that value. The CLI runs with `CLAUDE_CODE_MAX_RETRIES=0`, and retries are left to the row's `max_retries`; a variable with a non-empty value in the environment takes precedence. Each attempt is a single API request, without the one the CLI would make to title the session, and the fixed part of the prompt is marked for the [cache](performance.md#prompt-caching). `use_search=True` is not supported.
+In `model_kwargs`, the provider reads `max_turns` (default 1), `max_budget_usd` (default 0.50) and `effort`; other keys are ignored. `max_budget_usd` caps the spending of each attempt: since an empty or off-schema answer is retried with the correction request, a row can spend up to `max_retries` times that value. The CLI runs with `CLAUDE_CODE_MAX_RETRIES=0`, and retries are left to the row's `max_retries`; a variable with a non-empty value in the environment takes precedence. The CLI skips the extra request that would title the session, and the fixed part of the prompt is marked for the [cache](performance.md#prompt-caching). `use_search=True` is not supported.
 
-Row text is treated as untrusted content. The run has no tools, no user or project settings and uses `--strict-mcp-config`, so MCP servers and `permissions.allow` rules configured in Claude Code do not reach it. An `@path` or a `/command` in the text goes to the model as text, with CLI 2.1.248 or later. A row that exceeds `max_budget_usd` or `max_turns` ends in a final error, with no retry.
+Row text is treated as untrusted content. The run has no tools, no user or project settings and uses `--strict-mcp-config`, so MCP servers and `permissions.allow` rules configured in Claude Code do not reach it. An `@path` or a `/command`, in the text or in the prompt template, goes to the model as text, with CLI 2.1.248 or later. A row that exceeds `max_budget_usd` or `max_turns` ends in a final error, with no retry.
 
 With `track_tokens=True`, the summary at the end of the run shows the cost reported by the SDK, including retried attempts and rows that failed.
 

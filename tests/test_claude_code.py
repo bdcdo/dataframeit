@@ -4,6 +4,7 @@ import _thread
 import asyncio
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -228,6 +229,12 @@ class TestTentativasDoCli:
 class TestParteFixaNoCache:
     """A parte fixa do prompt vai num bloco com cache, e o texto da linha, no seguinte."""
 
+    @pytest.fixture(autouse=True)
+    def _sem_variavel_de_cache(self, monkeypatch):
+        for variavel in list(os.environ):
+            if variavel.startswith("DISABLE_PROMPT_CACHING"):
+                monkeypatch.delenv(variavel)
+
     @staticmethod
     def _conteudo(sdk_falso, template, texto="texto da linha"):
         call_claude_code(texto, SampleModel, template, _config_claude_code())
@@ -266,6 +273,9 @@ class TestParteFixaNoCache:
         [
             ("DISABLE_PROMPT_CACHING", "1", False),
             ("DISABLE_PROMPT_CACHING_HAIKU", "1", False),
+            ("DISABLE_PROMPT_CACHING", " True ", False),
+            ("DISABLE_PROMPT_CACHING_SONNET", "1", True),
+            ("DISABLE_PROMPT_CACHING", "off", True),
             ("DISABLE_PROMPT_CACHING", "0", True),
             ("DISABLE_PROMPT_CACHING", "", True),
         ],
