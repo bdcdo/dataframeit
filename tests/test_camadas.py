@@ -19,7 +19,7 @@ _PACOTE = Path(__file__).resolve().parent.parent / "src" / "dataframeit"
 # camada, de quem não o importa de volta. O pacote leva o nome da pasta, e o do
 # topo, `__init__`. Módulo novo entra aqui antes de ser escrito.
 _CAMADAS = (
-    {"_checkpoint_csv", "_exceptions", "_worker_pool", "utils"},
+    {"_checkpoint_csv", "_checkpoint_xlsx", "_exceptions", "_worker_pool", "utils"},
     {"search", "search.base", "search.exa_provider", "search.tavily_provider"},
     {"errors"},
     {"conditional", "llm"},

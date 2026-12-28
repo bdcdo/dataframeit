@@ -1,0 +1,234 @@
+"""Regravação do checkpoint XLSX que só refaz e comprime de novo os blocos de linhas que mudaram."""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import time
+import zlib
+from contextlib import suppress
+from decimal import Decimal
+from io import BytesIO
+from typing import TYPE_CHECKING, NamedTuple
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+import numpy as np
+import pandas as pd
+from pandas.api.types import is_object_dtype
+
+from ._checkpoint_csv import (
+    BLOCK_ROWS,
+    CELL_TYPES,
+    CannotPatchError,
+    comparable,
+    dirty_blocks,
+    independent_cells,
+    snapshot,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+_SHEET = "xl/worksheets/sheet1.xml"
+_STYLES = "xl/styles.xml"
+# O fim do deflate: um bloco final vazio, depois dos trechos comprimidos à parte.
+_DEFLATE_END = b"\x03\x00"
+
+# O Decimal fora de coluna que `render` põe em texto sai como número ou como
+# texto conforme haja um NaN na coluna inteira.
+_CELL_TYPES = CELL_TYPES - {Decimal}
+
+
+class _Piece(NamedTuple):
+    """Um trecho do XML da planilha, comprimido sem depender dos anteriores."""
+
+    deflated: bytes
+    size: int
+    # O CRC do trecho combinado com o de zeros do mesmo tamanho (ver `_sheet_crc`).
+    crc: int
+
+
+class _Written(NamedTuple):
+    """A última planilha gravada: colunas, arquivos do zip e trechos do XML das linhas."""
+
+    columns: list[pd.Series]
+    members: dict[str, bytes]
+    # O começo do XML, cada bloco de linhas e o fim.
+    pieces: list[_Piece]
+
+
+class XlsxPatcher:
+    """Grava as versões seguidas do checkpoint XLSX de uma execução.
+
+    A primeira gravação é a do pandas com o openpyxl, e os trechos comprimidos
+    dela ficam na memória. Da segunda em diante, o openpyxl só escreve os
+    blocos com alguma célula trocada, e os demais vão ao arquivo como estão. O
+    XML da planilha é o mesmo da gravação inteira. Ela volta a ser feita quando
+    as colunas mudam, quando mais da metade dos blocos mudou, quando a célula
+    pode depender do resto da coluna (`independent_cells`) e quando aparece um
+    formato de data que a planilha ainda não tem.
+    """
+
+    def __init__(self) -> None:
+        self._last: _Written | None = None
+
+    def write(
+        self, df: pd.DataFrame, tmp: Path, render: Callable[[pd.DataFrame], pd.DataFrame]
+    ) -> None:
+        """Grava `df` em `tmp`; `render` dá as células como o XLSX as guarda."""
+        last, self._last = self._last, None
+        written = None
+        if last is not None:
+            with suppress(CannotPatchError):
+                written = _patch(last, df, render)
+        if written is None:
+            members = _workbook(render(df))
+            written = _Written(snapshot(df), members, _pieces(members[_SHEET], len(df)))
+            members[_SHEET] = b""
+        _write_zip(tmp, written)
+        if all(map(comparable, df.dtypes)):
+            self._last = written
+
+
+def _patch(
+    last: _Written, df: pd.DataFrame, render: Callable[[pd.DataFrame], pd.DataFrame]
+) -> _Written:
+    """A planilha de `df` a partir da anterior, com os blocos trocados refeitos."""
+    columns = snapshot(df)
+    pieces = last.pieces.copy()
+    dated = _first_dated_rows(df)
+    for block in dirty_blocks(columns, last.columns):
+        start = block * BLOCK_ROWS
+        stop = min(start + BLOCK_ROWS, len(df))
+        # As linhas de `dated`, na ordem da tabela, dão aos formatos de data o
+        # número que eles têm na planilha inteira.
+        before = [row for row in dated if row < start]
+        after = [row for row in dated if row >= stop]
+        part = df.iloc[[*before, *range(start, stop), *after]]
+        frame = render(part)
+        if _holds_decimal_nan(part) or not independent_cells(part, frame, _CELL_TYPES):
+            raise CannotPatchError
+        members = _workbook(frame, start - len(before))
+        if members[_STYLES] != last.members[_STYLES]:
+            raise CannotPatchError
+        sheet = members[_SHEET]
+        end = _row_at(sheet, stop) if after else _rows_end(sheet)
+        pieces[block + 1] = _piece(sheet[_row_at(sheet, start) : end])
+    return _Written(columns, last.members, pieces)
+
+
+def _first_dated_rows(df: pd.DataFrame) -> list[int]:
+    """As linhas que trazem o primeiro valor de cada coluna cujo primeiro valor é data ou duração.
+
+    O openpyxl numera os formatos na ordem em que aparecem na planilha, e entre
+    essas linhas está a primeira de cada formato.
+    """
+    rows = set()
+    for position in range(df.shape[1]):
+        column = df.iloc[:, position]
+        first = np.flatnonzero(column.notna())[:1].tolist()
+        if first and isinstance(column.iloc[first[0]], (dt.date, dt.timedelta)):
+            rows.update(first)
+    return sorted(rows)
+
+
+def _holds_decimal_nan(part: pd.DataFrame) -> bool:
+    """Se há um Decimal NaN, que leva a texto os Decimal da coluna inteira."""
+    return any(
+        isinstance(value, Decimal) and value.is_nan()
+        for position, dtype in enumerate(part.dtypes)
+        if is_object_dtype(dtype)
+        for value in part.iloc[:, position]
+    )
+
+
+def _workbook(frame: pd.DataFrame, start: int = 0) -> dict[str, bytes]:
+    """Os arquivos do XLSX de `frame`, com a primeira linha no lugar da linha `start` da tabela.
+
+    O openpyxl toma por fórmula todo texto que começa com "=", e o leitor do
+    pandas devolve vazia a célula de fórmula, que nunca foi calculada. O
+    checkpoint não grava fórmula: toda célula que o openpyxl marcou assim é
+    texto da execução ou da entrada, e volta a ser texto.
+    """
+    from openpyxl.writer.excel import ExcelWriter  # noqa: PLC0415 (dependência opcional)
+
+    # O writer do pandas só monta a planilha: fechá-lo a gravaria comprimida, e a
+    # compressão é feita por trecho.
+    writer = pd.ExcelWriter(BytesIO(), engine="openpyxl")
+    frame.to_excel(writer, index=False, startrow=start)
+    for row in next(iter(writer.sheets.values())).iter_rows(min_row=start + 1):
+        for cell in row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
+    buffer = BytesIO()
+    ExcelWriter(writer.book, ZipFile(buffer, "w", ZIP_STORED)).save()
+    with ZipFile(buffer) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+def _row_at(sheet: bytes, row: int, begin: int = 0) -> int:
+    """Onde começa a linha `row` da tabela, que vem depois do cabeçalho.
+
+    O texto das células tem o "<" escapado, e a marca só aparece no XML.
+    """
+    return sheet.index(b'<row r="%d"' % (row + 2), begin)
+
+
+def _rows_end(sheet: bytes) -> int:
+    return sheet.rindex(b"</sheetData>")
+
+
+def _pieces(sheet: bytes, rows: int) -> list[_Piece]:
+    """O XML da planilha em trechos: o começo, cada bloco de linhas e o fim."""
+    cuts = [0]
+    for start in range(0, rows, BLOCK_ROWS):
+        cuts.append(_row_at(sheet, start, cuts[-1]))
+    cuts += [_rows_end(sheet), len(sheet)]
+    return [_piece(sheet[begin:end]) for begin, end in itertools.pairwise(cuts)]
+
+
+def _piece(xml: bytes) -> _Piece:
+    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    # O FULL_FLUSH fecha o trecho num byte inteiro e zera o dicionário.
+    deflated = compressor.compress(xml) + compressor.flush(zlib.Z_FULL_FLUSH)
+    return _Piece(deflated, len(xml), zlib.crc32(xml) ^ zlib.crc32(bytes(len(xml))))
+
+
+def _sheet_crc(pieces: list[_Piece]) -> int:
+    """O CRC do XML inteiro, a partir do CRC de cada trecho.
+
+    O CRC é linear: o de A seguido de B é o de B combinado, por ou exclusivo,
+    com o de A continuado sobre zeros do tamanho de B e com o desses zeros.
+    """
+    zeros = memoryview(bytes(max(piece.size for piece in pieces)))
+    crc = 0
+    for piece in pieces:
+        crc = zlib.crc32(zeros[: piece.size], crc) ^ piece.crc
+    return crc
+
+
+def _write_zip(path: Path, written: _Written) -> None:
+    """Grava o XLSX, com os trechos da planilha já comprimidos.
+
+    O zipfile não recebe dado já comprimido: a planilha vai direto ao arquivo e
+    entra na lista de que ele tira o índice do zip.
+    """
+    with path.open("wb") as target, ZipFile(target, "w", ZIP_DEFLATED) as archive:
+        for name, content in written.members.items():
+            if name != _SHEET:
+                archive.writestr(name, content)
+                continue
+            deflated = b"".join([*(piece.deflated for piece in written.pieces), _DEFLATE_END])
+            info = ZipInfo(name, time.localtime()[:6])
+            info.compress_type = ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            info.CRC = _sheet_crc(written.pieces)
+            info.compress_size = len(deflated)
+            info.file_size = sum(piece.size for piece in written.pieces)
+            info.header_offset = target.tell()
+            target.write(info.FileHeader())
+            target.write(deflated)
+            archive.start_dir = target.tell()
+            archive.filelist.append(info)
+            archive.NameToInfo[name] = info

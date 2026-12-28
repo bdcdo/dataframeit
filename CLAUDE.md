@@ -82,7 +82,7 @@ Siga o [Versionamento Semântico](https://semver.org/lang/pt-BR/):
 src/dataframeit/    # Código fonte: core.py (função dataframeit), batch.py (lote do Azure), llm.py, conditional.py,
                     # agent.py, codex.py, claude_code.py e antigravity.py (backends),
                     # errors.py (mensagens e tentativas), search/ (Tavily, Exa), utils.py,
-                    # _checkpoint_csv.py, _checkpoint_signature.py, _exceptions.py e _worker_pool.py
+                    # _checkpoint_csv.py, _checkpoint_signature.py, _checkpoint_xlsx.py, _exceptions.py e _worker_pool.py
 tests/              # Testes (pytest)
 example/            # Notebooks e script de exemplo; ruff.toml próprio
 docs/               # Documentação fonte (markdown) em português; docs/en/ em inglês

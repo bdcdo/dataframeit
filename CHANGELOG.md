@@ -7,6 +7,10 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Unreleased]
 
+### Alterado
+
+- O checkpoint XLSX refaz e comprime, da segunda gravação da execução em diante, só os blocos de linhas que mudaram, e os demais vão ao arquivo como estavam. O conteúdo da planilha, a frequência e a troca atômica são os mesmos. (#PRNUM)
+
 ### Corrigido
 
 - A credencial em `model_kwargs`, como `api_key` ou `azure_ad_token`, sai da assinatura do checkpoint, e a execução pode ser retomada com o token renovado ou outra chave. O checkpoint gravado com credencial em `model_kwargs` por uma versão anterior não é retomado. (#479)
