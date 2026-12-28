@@ -195,6 +195,16 @@ def test_decimal_nan_leva_a_texto_os_decimais_dos_outros_blocos(tmp_path: Path) 
     assert not gravador.grava(df)
 
 
+def test_saida_do_ultimo_decimal_nan_devolve_os_decimais_a_forma_de_antes(tmp_path: Path) -> None:
+    df = _entrada()
+    _preenche(df, "a", {0: Decimal("NaN"), _N - 1: Decimal("1.10")})
+    gravador = _Gravador(tmp_path)
+    gravador.grava(df)
+    _preenche(df, "a", {0: 7})
+
+    assert not gravador.grava(df)
+
+
 def test_mudanca_grande_ou_de_colunas_regrava_e_volta_a_reaproveitar(tmp_path: Path) -> None:
     df = _entrada()
     gravador = _Gravador(tmp_path)

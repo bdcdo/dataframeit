@@ -9,6 +9,7 @@ import zlib
 from contextlib import suppress
 from decimal import Decimal
 from io import BytesIO
+from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, NamedTuple
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
@@ -68,6 +69,8 @@ class XlsxPatcher:
     as colunas mudam, quando mais da metade dos blocos mudou, quando a célula
     pode depender do resto da coluna (`independent_cells`) e quando aparece um
     formato de data que a planilha ainda não tem.
+
+    Como no `CsvPatcher`, a lista alterada no lugar depois de gravada não é vista.
     """
 
     def __init__(self) -> None:
@@ -107,7 +110,9 @@ def _patch(
         after = [row for row in dated if row >= stop]
         part = df.iloc[[*before, *range(start, stop), *after]]
         frame = render(part)
-        if _holds_decimal_nan(part) or not independent_cells(part, frame, _CELL_TYPES):
+        previous = [column.iloc[start:stop] for column in last.columns]
+        now = [part.iloc[:, position] for position in range(part.shape[1])]
+        if _holds_decimal_nan(previous + now) or not independent_cells(part, frame, _CELL_TYPES):
             raise CannotPatchError
         members = _workbook(frame, start - len(before))
         if members[_STYLES] != last.members[_STYLES]:
@@ -133,13 +138,13 @@ def _first_dated_rows(df: pd.DataFrame) -> list[int]:
     return sorted(rows)
 
 
-def _holds_decimal_nan(part: pd.DataFrame) -> bool:
-    """Se há um Decimal NaN, que leva a texto os Decimal da coluna inteira."""
+def _holds_decimal_nan(columns: list[pd.Series]) -> bool:
+    """Se há um Decimal NaN, cuja entrada ou saída muda a forma dos Decimal da coluna inteira."""
     return any(
         isinstance(value, Decimal) and value.is_nan()
-        for position, dtype in enumerate(part.dtypes)
-        if is_object_dtype(dtype)
-        for value in part.iloc[:, position]
+        for column in columns
+        if is_object_dtype(column.dtype)
+        for value in column
     )
 
 
@@ -161,10 +166,11 @@ def _workbook(frame: pd.DataFrame, start: int = 0) -> dict[str, bytes]:
         for cell in row:
             if cell.data_type == "f":
                 cell.data_type = "s"
-    buffer = BytesIO()
-    ExcelWriter(writer.book, ZipFile(buffer, "w", ZIP_STORED)).save()
-    with ZipFile(buffer) as archive:
-        return {name: archive.read(name) for name in archive.namelist()}
+    # Em arquivo, o XML sem compressão não fica duas vezes na memória.
+    with TemporaryFile() as file:
+        ExcelWriter(writer.book, ZipFile(file, "w", ZIP_STORED)).save()
+        with ZipFile(file) as archive:
+            return {name: archive.read(name) for name in archive.namelist()}
 
 
 def _row_at(sheet: bytes, row: int, begin: int = 0) -> int:
