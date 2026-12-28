@@ -207,14 +207,14 @@ class TestTentativasDoCli:
 
         _chamar()
 
-        assert sdk_falso["opcoes"][0].kwargs["env"] == {"CLAUDE_CODE_MAX_RETRIES": "0"}
+        assert sdk_falso["opcoes"][0].kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
 
     def test_variavel_definida_pelo_usuario_prevalece(self, sdk_falso, monkeypatch):
         monkeypatch.setenv("CLAUDE_CODE_MAX_RETRIES", "3")
 
         _chamar()
 
-        assert "env" not in sdk_falso["opcoes"][0].kwargs
+        assert "CLAUDE_CODE_MAX_RETRIES" not in sdk_falso["opcoes"][0].kwargs["env"]
 
 
 class TestOpcoesSemFerramentas:

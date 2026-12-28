@@ -50,6 +50,10 @@ T = TypeVar("T")
 # Variável do CLI do Claude Code com o número de novas tentativas do pedido à API.
 _MAX_RETRIES_ENV = "CLAUDE_CODE_MAX_RETRIES"
 
+# Variáveis do CLI que valem em toda linha. Sem esta, o CLI manda o prompt inteiro
+# num segundo pedido, só para dar título a uma sessão que ninguém reabre.
+_ROW_ENV = {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1"}
+
 
 def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
     """Gera system prompt com instruções para output JSON estruturado.
@@ -273,8 +277,9 @@ def call_claude_code(
     # padrão) dentro de cada tentativa da linha; com 0, a única camada de nova
     # tentativa é o retry_with_backoff. A variável que o usuário já definiu no
     # ambiente prevalece; vazia, o CLI a trata como ausente.
+    options_kwargs["env"] = dict(_ROW_ENV)
     if os.environ.get(_MAX_RETRIES_ENV, "") == "":
-        options_kwargs["env"] = {_MAX_RETRIES_ENV: "0"}
+        options_kwargs["env"][_MAX_RETRIES_ENV] = "0"
 
     options = ClaudeAgentOptions(**options_kwargs)
 
