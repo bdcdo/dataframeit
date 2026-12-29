@@ -58,8 +58,8 @@ _MAX_RETRIES_ENV = "CLAUDE_CODE_MAX_RETRIES"
 # marcador de 5 minutos antes de um de 1 hora.
 _ROW_ENV = {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1", "FORCE_PROMPT_CACHING_5M": "1"}
 
-# Última palavra da parte fixa do prompt, com o espaço que a segue.
-_LAST_WORD = re.compile(r"(?<!\S)[^\s/]\S*\s*\Z")
+# O começo do template até antes da última palavra, que não pode abrir com barra.
+_UP_TO_LAST_WORD = re.compile(r"(.*\S\s+)[^\s/]\S*\s*", re.DOTALL)
 
 
 def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
@@ -82,35 +82,20 @@ def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
     )
 
 
-def _cache_disabled(model: str | None) -> bool:
-    """Se o usuário desligou no ambiente o cache do CLI para este modelo.
-
-    ``DISABLE_PROMPT_CACHING`` vale para todos, e a variante com o nome da
-    família, como ``DISABLE_PROMPT_CACHING_HAIKU``, só para ela. As variáveis
-    tiram os marcadores do CLI, e não o de ``_user_message``.
-    """
-    return any(
-        name.startswith("DISABLE_PROMPT_CACHING")
-        and value.strip().lower() in {"1", "true", "yes", "on"}
-        and name.removeprefix("DISABLE_PROMPT_CACHING").strip("_").lower() in (model or "").lower()
-        for name, value in os.environ.items()
-    )
-
-
 def _fixed_prefix(user_prompt: str) -> str:
     """A parte do template que se repete em toda linha e vai no bloco com cache.
 
     Vai até antes da última palavra que precede ``{texto}``. Essa palavra abre o
     bloco da linha porque o CLI anterior ao 2.1.248 lê como comando o bloco que
     começa com ``/``, e o texto da linha pode começar assim. Devolve ``""`` quando
-    não há parte fixa a separar.
+    não há parte fixa a separar ou quando ``DISABLE_PROMPT_CACHING``, que só tira
+    os marcadores do CLI, está ligada.
     """
-    prefix, placeholder, _ = user_prompt.partition("{texto}")
-    last_word = _LAST_WORD.search(prefix)
-    if not placeholder or last_word is None:
+    if os.environ.get("DISABLE_PROMPT_CACHING", "").lower() in {"1", "true", "yes", "on"}:
         return ""
-    fixed = prefix[: last_word.start()]
-    return fixed if fixed.strip() else ""
+    prefix, placeholder, _ = user_prompt.partition("{texto}")
+    fixed = _UP_TO_LAST_WORD.fullmatch(prefix)
+    return fixed[1] if placeholder and fixed else ""
 
 
 async def _user_message(prompt: str, fixed_prefix: str) -> AsyncIterator[dict[str, Any]]:
@@ -307,7 +292,7 @@ def call_claude_code(
 
     # Construir prompt e schema
     prompt = build_prompt(user_prompt, text)
-    fixed_prefix = "" if _cache_disabled(config.model) else _fixed_prefix(user_prompt)
+    fixed_prefix = _fixed_prefix(user_prompt)
     json_schema = pydantic_model.model_json_schema()
     system_prompt = _build_json_system_prompt(json_schema)
 

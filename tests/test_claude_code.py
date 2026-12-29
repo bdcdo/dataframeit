@@ -4,7 +4,6 @@ import _thread
 import asyncio
 import json
 import logging
-import os
 import signal
 import sys
 import threading
@@ -231,9 +230,7 @@ class TestParteFixaNoCache:
 
     @pytest.fixture(autouse=True)
     def _sem_variavel_de_cache(self, monkeypatch):
-        for variavel in list(os.environ):
-            if variavel.startswith("DISABLE_PROMPT_CACHING"):
-                monkeypatch.delenv(variavel)
+        monkeypatch.delenv("DISABLE_PROMPT_CACHING", raising=False)
 
     @staticmethod
     def _conteudo(sdk_falso, template, texto="texto da linha"):
@@ -269,21 +266,12 @@ class TestParteFixaNoCache:
         assert sdk_falso["prompts"] == [template.replace("{texto}", "/help")]
 
     @pytest.mark.parametrize(
-        ("variavel", "valor", "marca"),
-        [
-            ("DISABLE_PROMPT_CACHING", "1", False),
-            ("DISABLE_PROMPT_CACHING_HAIKU", "1", False),
-            ("DISABLE_PROMPT_CACHING", " True ", False),
-            ("DISABLE_PROMPT_CACHING_SONNET", "1", True),
-            ("DISABLE_PROMPT_CACHING", "off", True),
-            ("DISABLE_PROMPT_CACHING", "0", True),
-            ("DISABLE_PROMPT_CACHING", "", True),
-        ],
+        ("valor", "marca"), [("1", False), ("True", False), ("0", True), ("off", True), ("", True)]
     )
     def test_cache_desligado_no_ambiente_tira_o_marcador(
-        self, sdk_falso, monkeypatch, variavel, valor, marca
+        self, sdk_falso, monkeypatch, valor, marca
     ):
-        monkeypatch.setenv(variavel, valor)
+        monkeypatch.setenv("DISABLE_PROMPT_CACHING", valor)
 
         conteudo = self._conteudo(sdk_falso, "Classifique o texto: {texto}")
 
