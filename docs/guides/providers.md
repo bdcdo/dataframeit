@@ -50,9 +50,9 @@ resultado = dataframeit(
 )
 ```
 
-Em `model_kwargs`, o provider lê `max_turns` (padrão 1), `max_budget_usd` (padrão 0.50) e `effort`; outras chaves são ignoradas. `max_budget_usd` é o teto de gasto de cada tentativa: como uma resposta vazia ou fora do schema é tentada de novo, com o pedido de correção, uma linha pode gastar até `max_retries` vezes esse valor. O CLI roda com `CLAUDE_CODE_MAX_RETRIES=0`, e a nova tentativa fica com o `max_retries` da linha; a variável com valor no ambiente prevalece. `use_search=True` não é suportado.
+Em `model_kwargs`, o provider lê `max_turns` (padrão 1), `max_budget_usd` (padrão 0.50) e `effort`; outras chaves são ignoradas. `max_budget_usd` é o teto de gasto de cada tentativa: como uma resposta vazia ou fora do schema é tentada de novo, com o pedido de correção, uma linha pode gastar até `max_retries` vezes esse valor. O CLI roda com `CLAUDE_CODE_MAX_RETRIES=0`, e a nova tentativa fica com o `max_retries` da linha; a variável com valor no ambiente prevalece. O CLI não faz o pedido extra que daria título à sessão, e a parte fixa do prompt vai marcada para o [cache](performance.md#cache-de-prompt). `use_search=True` não é suportado.
 
-O texto das linhas é tratado como conteúdo não confiável. A execução roda sem ferramentas, sem os settings de usuário e de projeto e com `--strict-mcp-config`, de modo que servidores MCP e regras `permissions.allow` configurados no Claude Code não chegam a ela. Uma linha que estoura `max_budget_usd` ou `max_turns` termina em erro definitivo, sem nova tentativa.
+O texto das linhas é tratado como conteúdo não confiável. A execução roda sem ferramentas, sem os settings de usuário e de projeto e com `--strict-mcp-config`, de modo que servidores MCP e regras `permissions.allow` configurados no Claude Code não chegam a ela. Um `@caminho` ou um `/comando`, no texto ou no template do prompt, vai ao modelo como texto, com o CLI 2.1.248 ou posterior. Uma linha que estoura `max_budget_usd` ou `max_turns` termina em erro definitivo, sem nova tentativa.
 
 Com `track_tokens=True`, o resumo ao fim da execução mostra o custo informado pelo SDK, somando as tentativas re-tentadas e as linhas que falharam.
 
