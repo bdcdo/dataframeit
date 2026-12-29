@@ -6,7 +6,7 @@ import datetime as dt
 from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import numpy as np
@@ -169,9 +169,8 @@ def test_primeira_data_regrava_a_planilha_inteira(tmp_path: Path) -> None:
         (Decimal("1.10"), {"decimal_fields": {"a"}}, True),
         (Decimal("NaN"), {"decimal_fields": {"a"}}, False),
         (Decimal("1.10"), {}, False),
-        (dt.datetime(2026, 1, 2, 3, 4), {}, False),  # noqa: DTZ001 (o XLSX não tem fuso)
     ],
-    ids=["decimal-em-texto", "decimal-nan", "decimal-em-numero", "datetime"],
+    ids=["decimal-em-texto", "decimal-nan", "decimal-em-numero"],
 )
 def test_valor_que_depende_do_resto_da_coluna(
     tmp_path: Path, valor: object, campos: dict[str, Any], *, reusa: bool
@@ -251,6 +250,28 @@ def test_tamanhos_na_borda_do_bloco(tmp_path: Path, n: int) -> None:
     assert gravador.grava(df)
 
 
+@pytest.mark.parametrize(
+    "valor",
+    [
+        dt.datetime(2026, 1, 2, 3, 4),  # noqa: DTZ001 (o XLSX não tem fuso)
+        pd.Timestamp("2026-01-02 03:04"),
+        dt.timedelta(hours=3),
+        pd.Timedelta("3h"),
+    ],
+    ids=lambda valor: type(valor).__name__,
+)
+def test_data_com_hora_e_duracao_nas_respostas(tmp_path: Path, valor: object) -> None:
+    """O formato novo pede a gravação inteira, e os blocos seguintes o reaproveitam."""
+    df = _entrada()
+    gravador = _Gravador(tmp_path)
+    gravador.grava(df)
+
+    _preenche(df, "a", {0: pd.NaT, 3: valor})
+    gravador.grava(df)
+    _preenche(df, "a", {80: valor, 81: pd.NaT})
+    assert gravador.grava(df)
+
+
 class _Resposta(BaseModel):
     tema: str
     data: dt.date | None
@@ -264,14 +285,11 @@ def test_execucao_reaproveita_os_blocos_e_a_retomada_le_o_arquivo(
     entrada = pd.DataFrame({"texto": [f"=decisão {i}" for i in range(_N)]})
     ckpt = tmp_path / "ckpt.xlsx"
 
-    def responde(texto: str) -> dict[str, Any]:
+    def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
         numero = int(texto.rsplit(" ", 1)[1])
         data = None if numero % 5 == 0 else dt.date(2026, 1, 1 + numero % 28)
-        return {"data": {"tema": f"t{numero}", "data": data, "itens": [str(numero)]}, "usage": {}}
+        return {"data": {"tema": f"t{numero}", "data": data, "itens": [str(numero)]}, "usage": None}
 
-    backend = core.ProviderBackend(label="falso", invoke=responde)
-    contexto = MagicMock()
-    contexto.__enter__.return_value = backend
     executa: Callable[[], pd.DataFrame] = partial(
         dataframeit,
         entrada,
@@ -283,7 +301,7 @@ def test_execucao_reaproveita_os_blocos_e_a_retomada_le_o_arquivo(
         parallel_requests=workers,
     )
     with (
-        patch.object(core, "_provider_backend", return_value=contexto),
+        patch("dataframeit.core.call_langchain", side_effect=responde),
         patch.object(_checkpoint_xlsx, "_pieces", wraps=_checkpoint_xlsx._pieces) as inteira,
     ):
         saida = executa()

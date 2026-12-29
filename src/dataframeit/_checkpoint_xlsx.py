@@ -36,9 +36,17 @@ _STYLES = "xl/styles.xml"
 # O fim do deflate: um bloco final vazio, depois dos trechos comprimidos à parte.
 _DEFLATE_END = b"\x03\x00"
 
+_DATED = (dt.date, dt.timedelta)
 # O Decimal fora de coluna que `render` põe em texto sai como número ou como
-# texto conforme haja um NaN na coluna inteira.
-_CELL_TYPES = CELL_TYPES - {Decimal}
+# texto conforme haja um NaN na coluna inteira. A data com hora e a duração, ao
+# contrário do CSV, são formatadas célula a célula.
+_CELL_TYPES = (CELL_TYPES - {Decimal}) | {
+    dt.datetime,
+    dt.timedelta,
+    pd.Timestamp,
+    pd.Timedelta,
+    type(pd.NaT),
+}
 
 
 class _Piece(NamedTuple):
@@ -86,8 +94,9 @@ class XlsxPatcher:
             with suppress(CannotPatchError):
                 written = _patch(last, df, render)
         if written is None:
+            columns = snapshot(df)
             members = _workbook(render(df))
-            written = _Written(snapshot(df), members, _pieces(members[_SHEET], len(df)))
+            written = _Written(columns, members, _pieces(members[_SHEET], len(df)))
             members[_SHEET] = b""
         _write_zip(tmp, written)
         if all(map(comparable, df.dtypes)):
@@ -134,15 +143,14 @@ def _first_dated_rows(df: pd.DataFrame) -> list[int]:
         column = df.iloc[:, position]
         if is_object_dtype(column.dtype):
             # Sem o isna, que no pandas 2 acusa o Decimal NaN sinalizador. O NaT é um datetime.
-            dated = (
-                row
-                for row, value in enumerate(column)
-                if isinstance(value, (dt.date, dt.timedelta)) and value is not pd.NaT
-            )
-            rows.update(itertools.islice(dated, 1))
+            values = column.tolist()
+            kinds = {kind for kind in set(map(type, values)) if issubclass(kind, _DATED)}
+            kinds.discard(type(pd.NaT))
+            if kinds:
+                rows.add(next(row for row, value in enumerate(values) if type(value) in kinds))
             continue
         first = np.flatnonzero(column.notna())[:1].tolist()
-        if first and isinstance(column.iloc[first[0]], (dt.date, dt.timedelta)):
+        if first and isinstance(column.iloc[first[0]], _DATED):
             rows.update(first)
     return sorted(rows)
 
@@ -246,4 +254,3 @@ def _write_zip(path: Path, written: _Written) -> None:
             target.write(deflated)
             archive.start_dir = target.tell()
             archive.filelist.append(info)
-            archive.NameToInfo[name] = info
