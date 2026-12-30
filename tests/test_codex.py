@@ -1001,6 +1001,7 @@ class TestBackendLifecycle:
         ):
             params = client._client.thread_start.call_args.args[0]
             assert isinstance(params, generated.ThreadStartParams)
+            assert params.base_instructions == ""
             assert params.ephemeral is True
             assert params.cwd == str(backend._workspace)
             return backend, params, client

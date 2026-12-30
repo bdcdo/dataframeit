@@ -499,8 +499,22 @@ def _assert_only_reviewed_tools(raw, slug):
     assert b"spawn_agent" not in raw, slug
 
 
-def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, bundled_slug):
-    """O request de uma linha oferece ao modelo só as ferramentas revisadas.
+def _assert_only_provider_text(raw, slug):
+    """O modelo lê só a instrução do provider e o prompt da linha."""
+    request = json.loads(raw)
+    assert not request.get("instructions"), slug
+    assert [
+        (item["role"], [part["text"] for part in item["content"]]) for item in request["input"]
+    ] == [
+        ("developer", [codex_provider._CODEX_DEVELOPER_INSTRUCTIONS]),
+        ("user", ["Responda: oi"]),
+    ], slug
+
+
+def test_request_to_model_has_only_reviewed_tools_and_provider_text(
+    tmp_path, monkeypatch, bundled_slug
+):
+    """O request de uma linha leva só as ferramentas revisadas e o texto do provider.
 
     Vale para todo modelo do catálogo embutido, porque cada um traz os próprios
     campos de ferramentas. O catálogo liga o code mode e os sub-agentes para
@@ -513,9 +527,9 @@ def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, bund
     o runtime põe as ferramentas, quando há, é o que prova
     `test_tool_lists_find_tool_offered_by_runtime`.
     """
-    _assert_only_reviewed_tools(
-        _request_to_model(tmp_path, monkeypatch, bundled_slug), bundled_slug
-    )
+    raw = _request_to_model(tmp_path, monkeypatch, bundled_slug)
+    _assert_only_reviewed_tools(raw, bundled_slug)
+    _assert_only_provider_text(raw, bundled_slug)
 
 
 def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, shape_slug):
@@ -571,14 +585,7 @@ def test_request_ao_provider_openai_leva_so_a_instrucao_do_provider_e_o_prompt_d
     """
     raw = _request_to_model(tmp_path, monkeypatch, shape_slug, openai=True)
     _assert_only_reviewed_tools(raw, shape_slug)
-    request = json.loads(raw)
-    assert not request.get("instructions")
-    assert [
-        (item["role"], [part["text"] for part in item["content"]]) for item in request["input"]
-    ] == [
-        ("developer", [codex_provider._CODEX_DEVELOPER_INSTRUCTIONS]),
-        ("user", ["Responda: oi"]),
-    ]
+    _assert_only_provider_text(raw, shape_slug)
 
 
 def _pipes_fechados(processo):

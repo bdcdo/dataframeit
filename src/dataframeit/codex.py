@@ -126,12 +126,13 @@ _CODEX_CONFIG_OVERRIDES = (
     "features.statsig_gates=false",
 )
 # Campos do catálogo de modelos que põem ferramentas no request, com o valor que
-# as tira. O runtime lê esses campos do catálogo que baixa do servidor, e
-# nenhuma config local os sobrepõe: `tool_mode="code_mode_only"` oferece `exec` e
-# `wait`, `experimental_supported_tools` e `apply_patch_tool_type` acrescentam
-# ferramentas próprias, `defer_environment_context` oferece `environment_info`, e
-# `pathless_host_skills`, `skills`. `null` em `tool_mode` é o valor que o servidor
-# manda para modelos sem code mode.
+# as tira. O runtime lê esses campos do catálogo que baixa do servidor:
+# `tool_mode="code_mode_only"` oferece `exec` e `wait`, e
+# `experimental_supported_tools` e `apply_patch_tool_type` acrescentam ferramentas
+# próprias. `defer_environment_context` oferece `environment_info`, e
+# `pathless_host_skills`, `skills`, quando o texto de contexto correspondente está
+# ligado; os overrides o desligam, e o campo é a segunda barreira. `null` em
+# `tool_mode` é o valor que o servidor manda para modelos sem code mode.
 _CATALOG_TOOL_FIELDS: dict[str, Any] = {
     "tool_mode": None,
     "experimental_supported_tools": [],
@@ -1349,7 +1350,12 @@ def _resolve_model(
 
     def probe() -> ThreadStartResponse:
         started = client._client.thread_start(  # noqa: SLF001 (ver a docstring)
-            ThreadStartParams(cwd=os.fspath(workspace), ephemeral=True, model=requested)
+            ThreadStartParams(
+                base_instructions="",
+                cwd=os.fspath(workspace),
+                ephemeral=True,
+                model=requested,
+            )
         )
         _unsubscribe_quietly(client, started.thread.id)
         return started
