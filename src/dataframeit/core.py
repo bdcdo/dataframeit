@@ -2063,10 +2063,14 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
             text_column=text_column,
             status_col=status_col,
         )
+        texts = df_pandas[text_column]
+        if checkpoint.path.suffix.lower() == ".xlsx":
+            # O texto como o arquivo o guarda, para o original e o relido serem a mesma entrada.
+            texts = texts.map(lambda text: legal_text(text) if isinstance(text, str) else text)
         # Tirado da entrada antes da releitura, que a altera.
         meta: dict[str, Any] = {
             "signature": signature,
-            "texts": _text_hashes(df_pandas[text_column]),
+            "texts": _text_hashes(texts),
         }
         if checkpoint.path.suffix.lower() in _EMPTY_TEXT_AS_ABSENT_EXTS:
             factory_text = [

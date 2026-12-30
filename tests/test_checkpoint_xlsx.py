@@ -7,12 +7,13 @@ from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
 from typing import TYPE_CHECKING, Any, Union
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import roda_com_llm
 from pydantic import BaseModel, create_model
 
 from dataframeit import _checkpoint_xlsx, core, dataframeit, read_df
@@ -390,21 +391,24 @@ def _executa(  # noqa: PLR0913 (as opções que os testes variam)
     coluna: str = "texto",
 ) -> tuple[pd.DataFrame, int]:
     """A saída e o número de chamadas ao LLM simulado."""
-    with patch("dataframeit.core.call_langchain", side_effect=responde) as llm:
-        saida = dataframeit(
-            entrada,
-            modelo,
-            "Extraia",
-            text_column=coluna,
-            batch_size=5,
-            checkpoint_path=ckpt,
-            parallel_requests=workers,
-            max_retries=1,
-        )
+    llm = Mock(side_effect=responde)
+    # A execução preenche o DataFrame do pandas no lugar, e a retomada parte do original.
+    saida = roda_com_llm(
+        entrada,
+        llm,
+        modelo,
+        prompt="Extraia",
+        copiar=True,
+        text_column=coluna,
+        batch_size=5,
+        checkpoint_path=ckpt,
+        parallel_requests=workers,
+        max_retries=1,
+    )
     return saida, llm.call_count
 
 
-def _resposta(texto: str) -> dict[str, Any]:
+def _resposta(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
     dados = {"tema": "t", "misto": "m", "solto": "s", "itens": ["i"]}
     if texto == "decisão 3":
         dados = {
@@ -432,15 +436,11 @@ def test_execucao_interrompida_retoma_do_xlsx_apesar_do_caractere(
             raise KeyboardInterrupt
         return _resposta(texto)
 
-    def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
-        return _resposta(texto)
-
     with (
         pytest.warns(UserWarning, match="grava um espaço no lugar") as avisos,
         pytest.raises(KeyboardInterrupt),
     ):
-        # A execução preenche o DataFrame do pandas no lugar, e a retomada parte do original.
-        _executa(entrada.copy(), ckpt, cai, workers=workers)
+        _executa(entrada, ckpt, cai, workers=workers)
     assert len(avisos) == 1
     parcial = read_df(ckpt, _Livre)
     # As linhas que ainda corriam nos outros workers podem ter ficado de fora.
@@ -450,7 +450,7 @@ def test_execucao_interrompida_retoma_do_xlsx_apesar_do_caractere(
     # A resposta relida já traz o espaço, e só o texto da entrada volta a ser trocado.
     com_aviso = pytest.warns(UserWarning, match="grava um espaço no lugar")
     with com_aviso if onde == "entrada" else nullcontext():
-        saida, chamadas = _executa(entrada, ckpt, responde, workers=workers)
+        saida, chamadas = _executa(entrada, ckpt, _resposta, workers=workers)
     assert chamadas == pendentes
     assert saida["texto"].tolist() == textos
     if onde == "resposta":
@@ -458,7 +458,7 @@ def test_execucao_interrompida_retoma_do_xlsx_apesar_do_caractere(
         assert saida.loc[3, "itens"] == ["a\x0bb"]
 
     # O checkpoint relido também serve de entrada, sem refazer a linha paga.
-    relida, chamadas = _executa(parcial, tmp_path / "outro.xlsx", responde, workers=workers)
+    relida, chamadas = _executa(parcial, tmp_path / "outro.xlsx", _resposta, workers=workers)
     assert chamadas == pendentes
     assert relida["tema"].tolist() == saida["tema"].tolist()
 
@@ -466,7 +466,7 @@ def test_execucao_interrompida_retoma_do_xlsx_apesar_do_caractere(
 def test_saida_da_execucao_mantem_a_resposta_original(tmp_path: Path) -> None:
     entrada = pd.DataFrame({"texto": ["decisão 3"]})
     with pytest.warns(UserWarning, match=r"nas colunas \['misto', 'solto', 'tema'\]"):
-        saida, _ = _executa(entrada, tmp_path / "c.xlsx", lambda texto, *_a, **_k: _resposta(texto))
+        saida, _ = _executa(entrada, tmp_path / "c.xlsx", _resposta)
 
     assert saida.loc[0, ["tema", "misto", "solto"]].tolist() == ["a\x0bb", "\x0b123", "\x0b[1, 2]"]
 
@@ -497,9 +497,31 @@ def test_retomada_reconhece_a_coluna_de_nome_trocado(tmp_path: Path) -> None:
 
     opcoes: dict[str, Any] = {"modelo": modelo, "coluna": "te\x02xto"}
     with pytest.warns(UserWarning, match="grava um espaço no lugar"):
-        saida, _ = _executa(entrada.copy(), ckpt, responde, **opcoes)
+        saida, _ = _executa(entrada, ckpt, responde, **opcoes)
     retomada, chamadas = _executa(entrada, ckpt, responde, **opcoes)
 
     assert chamadas == 0
     assert list(retomada.columns) == list(saida.columns)
     assert retomada["te\x02ma"].tolist() == ["t", "t"]
+
+
+def test_original_retoma_o_checkpoint_continuado_a_partir_do_relido(tmp_path: Path) -> None:
+    entrada = pd.DataFrame({"texto": ["a\x02", "b", "cai", "d"]})
+    ckpt = tmp_path / "ckpt.xlsx"
+
+    def cai(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        if texto == "cai":
+            raise KeyboardInterrupt
+        return _resposta(texto)
+
+    with (
+        pytest.warns(UserWarning, match="grava um espaço no lugar"),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        _executa(entrada, ckpt, cai)
+    with pytest.raises(KeyboardInterrupt):
+        _executa(read_df(ckpt, _Livre), ckpt, cai)
+    with pytest.warns(UserWarning, match="grava um espaço no lugar"):
+        _, chamadas = _executa(entrada, ckpt, _resposta)
+
+    assert chamadas == 2
