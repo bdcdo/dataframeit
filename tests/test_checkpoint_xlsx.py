@@ -531,6 +531,10 @@ def test_original_retoma_o_checkpoint_continuado_a_partir_do_relido(tmp_path: Pa
     assert chamadas == 2
 
 
+class _Marco(Enum):
+    INICIO = dt.datetime(2026, 1, 2, tzinfo=dt.UTC)
+
+
 _BRASILIA = dt.timezone(dt.timedelta(hours=-3))
 # O tipo do campo, a resposta e a célula que o arquivo guarda no lugar dela.
 _GUARDADOS_EM_TEXTO = [
@@ -652,11 +656,16 @@ def test_retomada_devolve_a_resposta_sem_outra_chamada(
         assert {lida.utcoffset() for lida in retomada["c"]} == {valor.utcoffset()}
 
 
-def test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao(tmp_path: Path) -> None:
+@pytest.mark.parametrize("categoria", [False, True])
+def test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao(
+    tmp_path: Path, *, categoria: bool
+) -> None:
     df = _entrada()
     df["fuso"] = pd.date_range("2026-01-01", periods=_N, tz="America/Sao_Paulo")
     df["duracao"] = pd.to_timedelta(range(_N), unit="h")
     df.loc[1, ["fuso", "duracao"]] = pd.NaT
+    if categoria:
+        df = df.astype({"fuso": "category", "duracao": "category"})
     original = df.copy()
     gravado = df.astype({"fuso": object, "duracao": object})
     for linha in set(range(_N)) - {1}:
@@ -765,6 +774,56 @@ def test_inteiro_acima_do_double_volta_arredondado_com_aviso(tmp_path: Path) -> 
     assert retomada.loc[0, "c"] == 2**53
 
 
+@pytest.mark.parametrize("valor", [2**60, 10**17, -(2**53)])
+def test_inteiro_grande_que_o_arquivo_guarda_exato_nao_avisa(tmp_path: Path, valor: int) -> None:
+    _, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", int, valor)
+
+    assert retomada["c"].tolist() == [valor] * 12
+
+
+def test_inteiro_arredondado_em_coluna_de_entrada_tambem_e_acusado(tmp_path: Path) -> None:
+    patcher = XlsxPatcher()
+    df = pd.DataFrame({"id": [2**53 + 1], "nulavel": pd.array([2**53 + 1], dtype="Int64")})
+    core._save_checkpoint(df, tmp_path / "ckpt.xlsx", xlsx_patcher=patcher)
+
+    assert patcher.losses.rounded == {"id", "nulavel"}
+
+
+def test_coluna_cortada_depois_do_primeiro_aviso_tambem_e_avisada(tmp_path: Path) -> None:
+    entrada = pd.DataFrame({"texto": ["a" * 40_000, *map(str, range(11))]})
+
+    def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        tema = "t" * 40_000 if texto in {"8", "10"} else "t"
+        return {"data": {**_resposta(texto)["data"], "tema": tema}, "usage": None}
+
+    with pytest.warns(UserWarning, match="corta o texto") as avisos:
+        _executa(entrada, tmp_path / "ckpt.xlsx", responde)
+
+    colunas = [str(aviso.message).split("nas colunas ")[1].split(".")[0] for aviso in avisos]
+    assert colunas == ["['texto']", "['tema']"]
+
+
+@pytest.mark.parametrize(
+    ("valor", "relido"),
+    [
+        (["x" * 20_000] * 2, '["' + "x" * 20_000 + '", "' + "x" * 12_761),
+        ("1" * 32_766, '"' + "1" * 32_766),
+    ],
+    ids=["lista-que-volta-em-texto", "aspa-de-abertura"],
+)
+def test_limite_do_corte_em_campo_any(tmp_path: Path, valor: object, relido: str) -> None:
+    with pytest.warns(UserWarning, match="corta o texto"):
+        _, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", Any, valor)
+
+    assert retomada.loc[0, "c"] == relido
+
+
+def test_limite_do_fuso_com_segundos(tmp_path: Path) -> None:
+    fuso = dt.timezone(-dt.timedelta(hours=3, minutes=6, seconds=28))
+    with pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"):
+        _executa_e_retoma(tmp_path / "ckpt.xlsx", dt.datetime, dt.datetime(1900, 1, 1, tzinfo=fuso))
+
+
 @pytest.mark.parametrize(
     ("tipo", "valor", "relido"),
     [
@@ -780,14 +839,18 @@ def test_inteiro_acima_do_double_volta_arredondado_com_aviso(tmp_path: Path) -> 
             "2026-01-02 00:00:00+00:00",
             id="fuso-em-uniao-com-str",
         ),
-        pytest.param(
-            dt.timedelta, dt.timedelta(hours=-3), "-1 day, 21:00:00", id="duracao-negativa"
-        ),
+        pytest.param(dt.timedelta, dt.timedelta(hours=-3), "-PT3H", id="duracao-negativa"),
         pytest.param(
             dt.datetime,
             dt.datetime(2026, 1, 2, 3, 4, 5, 123456),  # noqa: DTZ001
             dt.datetime(2026, 1, 2, 3, 4, 5, 123000),  # noqa: DTZ001
             id="microssegundo",
+        ),
+        pytest.param(
+            Union[dt.date, dt.datetime],
+            dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+            "2026-01-02 00:00:00+00:00",
+            id="fuso-a-meia-noite-em-uniao-com-data",
         ),
         pytest.param(float, 0.1 + 0.2, 0.3, id="float-de-17-digitos"),
         pytest.param(bytes, b"abc", "b'abc'", id="bytes"),
@@ -861,6 +924,12 @@ def test_limite_do_campo_de_nome_trocado_que_volta_com_as_aspas(tmp_path: Path) 
 def test_limite_do_surrogate_solto_dentro_de_lista(tmp_path: Path) -> None:
     with pytest.raises(UnicodeEncodeError):
         core._save_checkpoint(pd.DataFrame({"a": [["x\ud800"]]}), tmp_path / "c.xlsx")
+
+
+def test_limite_do_enum_de_data_com_fuso(tmp_path: Path) -> None:
+    df = pd.DataFrame({"a": [_Marco.INICIO]})
+    with pytest.raises(ValueError, match="timezones"):
+        core._save_checkpoint(df, tmp_path / "ckpt.xlsx")
 
 
 def test_limite_de_linhas_da_planilha(tmp_path: Path) -> None:

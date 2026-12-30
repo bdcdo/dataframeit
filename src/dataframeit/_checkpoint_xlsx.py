@@ -18,6 +18,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_object_dtype, is_string_dtype
+from pydantic import TypeAdapter
 
 from ._checkpoint_csv import (
     BLOCK_ROWS,
@@ -79,7 +80,7 @@ class Losses(NamedTuple):
     replaced: set[str]
     # Algum texto passou de `_MAX_TEXT` e foi cortado.
     cut: set[str]
-    # Algum inteiro passou de `_EXACT_INT`, e o arquivo o guarda arredondado.
+    # O arquivo guarda algum inteiro arredondado (`_is_rounded`).
     rounded: set[str]
 
 
@@ -102,13 +103,13 @@ class XlsxPatcher:
     Como no `CsvPatcher`, a lista alterada no lugar depois de gravada não é vista.
 
     `losses` junta as colunas com valor que o arquivo não guarda como ele é, e
-    `warned`, as perdas de que a execução já avisou.
+    `warned`, as colunas de que a execução já avisou.
     """
 
     def __init__(self) -> None:
         self._last: _Written | None = None
         self.losses = Losses(set(), set(), set())
-        self.warned: set[str] = set()
+        self.warned = Losses(set(), set(), set())
 
     def write(
         self, df: pd.DataFrame, tmp: Path, render: Callable[[pd.DataFrame], pd.DataFrame]
@@ -139,19 +140,23 @@ class XlsxPatcher:
 
 
 def _legal_values(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
-    """`frame` com `legal_text` nas colunas de objetos e, em texto, a data que o XLSX não guarda."""
+    """`frame` com `legal_text` nos objetos e, em texto, a data que o XLSX não guarda."""
 
     def legal(name: str, value: object) -> object:
         if isinstance(value, str):
             return _legal_or_same(name, value, losses)
-        if isinstance(value, int) and abs(value) > _EXACT_INT:
+        if isinstance(value, int) and _is_rounded(value):
             losses.rounded.add(name)
         return _date_text(value) if _needs_text(value) else value
 
     return _map_columns(
         frame,
         legal,
-        lambda dtype: is_object_dtype(dtype) or getattr(dtype, "kind", None) in {"m", "M"},
+        lambda dtype: (
+            is_object_dtype(dtype)
+            or isinstance(dtype, pd.CategoricalDtype)
+            or getattr(dtype, "kind", None) in {"i", "u", "m", "M"}
+        ),
     )
 
 
@@ -205,6 +210,11 @@ def _legal_or_same(name: str, text: str, losses: Losses) -> str:
     return legal_text(text)
 
 
+def _is_rounded(value: int) -> bool:
+    """Se o inteiro muda com os 16 dígitos que o openpyxl escreve."""
+    return abs(value) > _EXACT_INT and int(float(f"{value:.16g}")) != value
+
+
 def _needs_text(value: object) -> bool:
     """Se o XLSX recusa a data ou a hora, ou a devolve outra coisa.
 
@@ -223,8 +233,16 @@ def _needs_text(value: object) -> bool:
 
 
 def _date_text(value: object) -> str:
-    """O texto da data, da hora ou da duração que o JSON do checkpoint também usa."""
-    return str(value.to_pytimedelta() if isinstance(value, pd.Timedelta) else value)
+    """O texto da data, da hora ou da duração que o JSON do checkpoint também usa.
+
+    A duração negativa vai na forma ISO: o pydantic lê "-1 day, 21:00:00", que
+    são 3 horas negativas, como 45.
+    """
+    if isinstance(value, pd.Timedelta):
+        value = value.to_pytimedelta()
+    if isinstance(value, dt.timedelta) and value < dt.timedelta():
+        return TypeAdapter(dt.timedelta).dump_python(value, mode="json")
+    return str(value)
 
 
 def _legal_header(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:

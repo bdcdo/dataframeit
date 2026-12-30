@@ -407,7 +407,7 @@ O checkpoint existe para não perder resposta paga, e o XLSX é o formato que ma
 Estado-alvo:
 
 - Nenhum valor de uma célula impede a gravação das outras. O valor que o formato recusa ou devolve trocado vai como texto, na forma que o JSON do checkpoint também usa, e a retomada o devolve ao tipo do campo.
-- O que o arquivo não tem como guardar é avisado, uma vez por execução e por tipo de perda (`Losses`), com as colunas e o formato que guarda o valor. O DataFrame devolvido fica como o modelo respondeu.
+- O que o arquivo não tem como guardar é avisado, uma vez por execução para cada coluna e tipo de perda (`Losses`), com o formato que guarda o valor. O DataFrame devolvido fica como o modelo respondeu.
 - A gravação por blocos dá o mesmo XML da inteira.
 
 Definição de pronto (testes em `tests/test_checkpoint_xlsx.py`):
@@ -417,19 +417,21 @@ Definição de pronto (testes em `tests/test_checkpoint_xlsx.py`):
 - [x] A coluna de entrada com fuso ou duração não impede a gravação (`test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao`), e a de datas guarda em texto as da origem do XLSX (`test_coluna_de_datas_com_a_origem_do_xlsx_a_guarda_em_texto`).
 - [x] O retorno de carro volta como era (`test_retomada_devolve_a_resposta_sem_outra_chamada`).
 - [x] O caractere que o XML não aceita vira espaço, com aviso, na entrada, na resposta, em `_error_details`, nos nomes de coluna e no objeto que vira texto (`test_caractere_que_o_xlsx_nao_aceita_vira_espaco`, `test_erro_com_caractere_de_controle_chega_ao_arquivo`, `test_objeto_que_vira_texto_perde_so_o_caractere_de_controle`).
-- [x] O texto acima de 32.767 caracteres é cortado com um aviso só (`test_texto_longo_e_cortado_com_um_aviso_so`, `test_texto_longo_cortado_por_blocos_e_igual_ao_da_gravacao_inteira`).
-- [x] A resposta inteira acima de 2**53 é arredondada com aviso (`test_inteiro_acima_do_double_volta_arredondado_com_aviso`).
+- [x] O texto acima de 32.767 caracteres é cortado com um aviso por coluna (`test_texto_longo_e_cortado_com_um_aviso_so`, `test_coluna_cortada_depois_do_primeiro_aviso_tambem_e_avisada`, `test_texto_longo_cortado_por_blocos_e_igual_ao_da_gravacao_inteira`).
+- [x] O inteiro que o arquivo arredonda é avisado, e o que ele guarda exato, não (`test_inteiro_acima_do_double_volta_arredondado_com_aviso`, `test_inteiro_arredondado_em_coluna_de_entrada_tambem_e_acusado`, `test_inteiro_grande_que_o_arquivo_guarda_exato_nao_avisa`).
 - [x] A gravação que falha não estraga a seguinte (`test_gravacao_que_falha_nao_estraga_a_seguinte`).
 
 Limites conhecidos, cada um com teste:
 
-- O texto cortado volta cortado, e a retomada recusa a lista, o dict ou o modelo aninhado cujo JSON foi cortado (`test_estrutura_cortada_e_recusada_na_retomada`). Dividir o texto em várias células mudaria o formato do arquivo.
+- O texto cortado volta cortado, e a retomada recusa a lista, o dict ou o modelo aninhado cujo JSON foi cortado (`test_estrutura_cortada_e_recusada_na_retomada`), que no campo `Any` ou de união com `str` volta em texto; o texto gravado entre aspas que foi cortado volta com a de abertura (`test_limite_do_corte_em_campo_any`). Dividir o texto em várias células mudaria o formato do arquivo.
 - O hash da entrada é o do texto inteiro: o DataFrame original retoma o checkpoint, e o relido do arquivo, com o texto cortado, é outra entrada (`test_texto_longo_da_entrada_retoma_do_original_e_nao_do_relido`).
 - O `Literal`, o `Enum` e o `pattern` que não aceitam o espaço posto no lugar do caractere são recusados na retomada (`test_limite_do_campo_que_recusa_o_espaco`).
 - Os nomes de coluna que só diferem no caractere trocado ficam iguais no arquivo, e a retomada pode trocar ou perder a resposta deles (`test_limite_dos_nomes_que_so_diferem_no_caractere_trocado`).
 - No campo `Any`, ou de união, com caractere ilegal no próprio nome, o texto gravado entre aspas volta com elas (`test_limite_do_campo_de_nome_trocado_que_volta_com_as_aspas`).
 - O surrogate solto dentro de lista ou dict faz a gravação falhar no pandas 3, com aviso, antes de chegar ao XLSX (`test_limite_do_surrogate_solto_dentro_de_lista`).
-- Voltam diferentes, sem aviso: a data com fuso e a duração num campo `Any` ou numa união com `str`, e a duração negativa, em texto; o microssegundo da data sem fuso, arredondado ao milissegundo; o float com mais de 16 dígitos significativos, arredondado; e o `bytes`, em texto (`test_limite_do_valor_que_volta_diferente`).
+- Voltam diferentes, sem aviso: a data com fuso e a duração num campo `Any` ou numa união com `str`, a data com fuso à meia-noite em `Union[date, datetime]` e a duração negativa, em texto; o microssegundo da data sem fuso, arredondado ao milissegundo; o float com mais de 16 dígitos significativos, arredondado; e o `bytes`, em texto (`test_limite_do_valor_que_volta_diferente`).
+- A data cujo fuso tem segundos no deslocamento, como a do `ZoneInfo` numa data antiga, é recusada na retomada, porque o pydantic não lê esse texto (`test_limite_do_fuso_com_segundos`).
+- O `Enum` cujo valor é uma data com fuso faz a gravação falhar, com aviso; em texto, o pydantic não o devolveria ao membro (`test_limite_do_enum_de_data_com_fuso`).
 - O inteiro que não cabe num double, acima de cerca de 1,8e308, faz a gravação falhar, com aviso (`test_gravacao_que_falha_nao_estraga_a_seguinte`).
 - A planilha guarda 1.048.576 linhas, com o cabeçalho; acima disso, toda gravação falha, com aviso (`test_limite_de_linhas_da_planilha`).
 
