@@ -1409,9 +1409,10 @@ def test_inteiro_grande_do_checkpoint_xlsx_volta_arredondado_e_strict_o_recusa(t
     pytest.importorskip("openpyxl")
     df = pd.DataFrame({"texto": ["a", "b", "c"]})
     for modelo in (NotaInteira, NotaEstrita):
-        _interrompe_depois_de_gravar(
-            df, tmp_path / f"{modelo.__name__}.xlsx", modelo, _INTEIRO_GRANDE
-        )
+        with pytest.warns(UserWarning, match=r"arredonda o inteiro acima de 2\*\*53"):
+            _interrompe_depois_de_gravar(
+                df, tmp_path / f"{modelo.__name__}.xlsx", modelo, _INTEIRO_GRANDE
+            )
 
     final = _retoma(df, tmp_path / "NotaInteira.xlsx", NotaInteira)
 

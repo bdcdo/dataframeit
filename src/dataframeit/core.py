@@ -3261,24 +3261,55 @@ def _try_save_checkpoint(df: pd.DataFrame, checkpoint: _Checkpoint) -> bool:
             stacklevel=_user_stacklevel(),
         )
         return False
-    _warn_replaced_text(checkpoint)
+    _warn_xlsx_losses(checkpoint)
     return True
 
 
-def _warn_replaced_text(checkpoint: _Checkpoint) -> None:
-    """Avisa, uma vez por execução, que o XLSX trocou por espaço caracteres que não aceita."""
+# O que o XLSX não guarda (`Losses`): o que ele grava no lugar e o que fazer.
+_XLSX_LOSSES = {
+    "replaced": (
+        "grava um espaço no lugar dos caracteres de controle e dos demais que o XLSX não aceita",
+        (
+            "o texto original, e o arquivo traz o espaço. Para guardar os caracteres de controle, "
+            "use um checkpoint .parquet."
+        ),
+    ),
+    "cut": (
+        "corta o texto que passa de 32.767 caracteres, o máximo de uma célula do Excel",
+        (
+            "o texto inteiro, mas a resposta retomada do arquivo vem cortada, e a lista, o dict ou "
+            "o modelo aninhado que foi cortado é recusado, ou volta em texto num campo que o "
+            "aceite. Para guardar o texto inteiro, use um checkpoint .parquet ou .csv."
+        ),
+    ),
+    "rounded": (
+        "arredonda o inteiro acima de 2**53, que o XLSX guarda como double",
+        (
+            "o inteiro exato, mas a resposta retomada do arquivo vem arredondada. Para guardar o "
+            "inteiro exato, use um checkpoint .csv ou declare o campo como str."
+        ),
+    ),
+}
+
+
+def _warn_xlsx_losses(checkpoint: _Checkpoint) -> None:
+    """Avisa, uma vez por execução para cada coluna, do que o XLSX não guarda como é."""
     patcher = checkpoint.xlsx_patcher
-    if patcher is None or patcher.warned or not patcher.replaced:
+    if patcher is None:
         return
-    patcher.warned = True
-    warnings.warn(
-        f"O checkpoint em {checkpoint.path} grava um espaço no lugar dos caracteres de controle "
-        "e dos demais que o XLSX não aceita, achados até aqui nas colunas "
-        f"{sorted(patcher.replaced)}. O DataFrame devolvido por esta execução mantém o texto "
-        "original, mas a resposta retomada do arquivo traz o espaço. Para guardar os caracteres "
-        "de controle, use um checkpoint .parquet.",
-        stacklevel=_user_stacklevel(),
-    )
+    for loss, columns, warned in zip(
+        patcher.losses._fields, patcher.losses, patcher.warned, strict=True
+    ):
+        new = columns - warned
+        if not new:
+            continue
+        warned.update(new)
+        what, consequence = _XLSX_LOSSES[loss]
+        warnings.warn(
+            f"O checkpoint em {checkpoint.path} {what}, nas colunas {sorted(new)}. "
+            f"O DataFrame devolvido por esta execução mantém {consequence}",
+            stacklevel=_user_stacklevel(),
+        )
 
 
 @dataclass(frozen=True)
