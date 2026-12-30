@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+from contextlib import nullcontext
 from decimal import Decimal
 from enum import Enum
 from pathlib import PurePosixPath
@@ -469,11 +470,9 @@ def _sem_igualdade_larga(valor: object) -> object:
         pytest.param(list[dt.timedelta], [[dt.timedelta(hours=3)]], id="duracao-em-lista"),
         pytest.param(dt.date, [dt.date(1, 1, 1), dt.date(1899, 12, 30)], id="data-antiga"),
         pytest.param(dt.time, [dt.time(3, 4, 5, 6, tzinfo=dt.UTC)], id="hora-com-fuso"),
-        pytest.param(int | None, [2**53 + 1, 10**400, None], id="inteiro-grande"),
-        pytest.param(float, [0.1 + 0.2, 5e-324, float("inf")], id="float-de-17-digitos"),
-        pytest.param(
-            str, ["a\rb", "\r\n", "\x00", "a\x02\x0b", "\ufeffa", "\uffff"], id="caracteres"
-        ),
+        pytest.param(int | None, [2**53 + 1, 2**70, None], id="inteiro-grande"),
+        pytest.param(float, [0.1, 5e-324, float("inf")], id="float"),
+        pytest.param(str, ["a\rb", "\r\n", "a\x02\x0b", "\ufeffa", "\uffff"], id="caracteres"),
         pytest.param(list[str], [["a\rb\x00\x02"]], id="caracteres-em-lista"),
         pytest.param(str, ["x" * 40_000, "=1+1", "#N/A", " a "], id="texto"),
         pytest.param(Any, ["a\rb", 2**70, "1", True], id="any"),
@@ -536,13 +535,13 @@ def test_erro_com_caractere_de_controle_volta_como_era(tmp_path: Path) -> None:
     ckpt = tmp_path / "ckpt.csv"
 
     def falha(*_args: object, **_kwargs: object) -> dict[str, Any]:
-        msg = "resposta \x02\x00\r inválida"
+        msg = "resposta \x02\r inválida"
         raise ValueError(msg)
 
     with pytest.warns(UserWarning, match="inválida"):
         executa_com_checkpoint(pd.DataFrame({"texto": ["a"]}), ckpt, falha, modelo=_Resposta)
 
-    assert "resposta \x02\x00\r inválida" in read_df(ckpt).loc[0, "_error_details"]
+    assert "resposta \x02\r inválida" in read_df(ckpt).loc[0, "_error_details"]
 
 
 @pytest.mark.parametrize(
@@ -654,6 +653,35 @@ class _Dia(Enum):
 def test_limite_do_valor_que_a_retomada_recusa(tmp_path: Path, tipo: Any, valor: object) -> None:
     with pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"):
         executa_e_retoma(tmp_path / "ckpt.csv", tipo, valor)
+
+
+_PANDAS_ANTES_DO_3_1 = tuple(map(int, pd.__version__.split(".")[:2])) < (3, 1)
+
+
+@pytest.mark.parametrize(
+    ("tipo", "valor", "relido_antes"),
+    [
+        pytest.param(str, "a\x00b", "a", id="caractere-nulo"),
+        pytest.param(float, 0.1 + 0.2, 0.3, id="float-de-17-digitos"),
+    ],
+)
+def test_limite_do_pandas_anterior_ao_3_1_na_leitura(
+    tmp_path: Path, tipo: Any, valor: object, relido_antes: object
+) -> None:
+    _, retomada = executa_e_retoma(tmp_path / "ckpt.csv", tipo, valor)
+
+    assert retomada.loc[0, "c"] == (relido_antes if _PANDAS_ANTES_DO_3_1 else valor)
+
+
+def test_limite_do_pandas_anterior_ao_3_1_no_inteiro_que_nao_cabe_num_double(
+    tmp_path: Path,
+) -> None:
+    df = pd.DataFrame({"a": pd.Series([10**400], dtype=object)})
+    ckpt = tmp_path / "ckpt.csv"
+    with pytest.raises(OverflowError) if _PANDAS_ANTES_DO_3_1 else nullcontext():
+        core._save_checkpoint(df, ckpt)
+
+    assert ckpt.exists() is not _PANDAS_ANTES_DO_3_1
 
 
 def test_limite_da_duracao_negativa_no_formato_do_pandas(tmp_path: Path) -> None:
