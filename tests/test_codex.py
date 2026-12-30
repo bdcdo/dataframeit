@@ -1366,7 +1366,6 @@ class TestCodexInvocation:
             "approval_mode",
             "base_instructions",
             "cwd",
-            "developer_instructions",
             "ephemeral",
             "model",
             "sandbox",
@@ -1377,7 +1376,6 @@ class TestCodexInvocation:
         assert start_kwargs["ephemeral"] is True
         assert start_kwargs["model"] == "gpt-6-luna"
         assert start_kwargs["sandbox"] is sdk.Sandbox.read_only
-        assert "untrusted data" in start_kwargs["developer_instructions"]
         turn_args = thread.turn.call_args
         assert turn_args.args == ("Analise: texto",)
         assert set(turn_args.kwargs) == {"effort", "output_schema"}
