@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_numeric_dtype, is_object_dtype, is_string_dtype
+from pydantic import TypeAdapter
 
 if TYPE_CHECKING:
     import os
@@ -23,8 +24,9 @@ if TYPE_CHECKING:
 BLOCK_ROWS = 32
 _COPY_BYTES = 1 << 20
 
-# Tipos cujo texto no CSV depende só da célula. O datetime fica de fora: o
-# pandas formata a coluna inteira pela resolução e pela hora de todas as células.
+# Tipos cujo texto no CSV depende só da célula. O datetime que resta depois de
+# `_times_as_text`, como o de um Enum, fica de fora: o pandas formata a coluna
+# inteira pela resolução e pela hora de todas as células.
 CELL_TYPES = frozenset({str, int, float, bool, type(None), dt.date, Decimal})
 
 
@@ -40,11 +42,12 @@ class _Written(NamedTuple):
 class CsvPatcher:
     """Grava as versões seguidas do checkpoint CSV de uma execução.
 
-    O arquivo sai byte a byte igual ao do `to_csv` do pandas. A primeira
-    gravação é a do pandas. A segunda também, e com ela sai a posição de cada
-    bloco de linhas, aceita só se os blocos serializados à parte dão o mesmo
-    arquivo. Da terceira em diante, os blocos com alguma célula trocada são
-    refeitos, e os demais, copiados do arquivo anterior.
+    O arquivo sai byte a byte igual ao do `to_csv` das células já convertidas
+    (`_times_as_text` e `render`). A primeira gravação é a do pandas. A segunda
+    também, e com ela sai a posição de cada bloco de linhas, aceita só se os
+    blocos serializados à parte dão o mesmo arquivo. Da terceira em diante, os
+    blocos com alguma célula trocada são refeitos, e os demais, copiados do
+    arquivo anterior.
 
     Depois de uma gravação que não chegou ao fim (`confirm`), as posições são
     tiradas de novo. A execução fica com a gravação do pandas até o fim quando
@@ -76,18 +79,23 @@ class CsvPatcher:
     ) -> str | None:
         """Grava `df` em `tmp`, que quem chama põe no lugar de `path`.
 
-        `render` dá as células como o CSV as guarda. Devolve o sha256 do
-        arquivo, ou None na gravação do pandas, que não o calcula.
+        `render` dá as células como o CSV as guarda, depois de `_times_as_text`.
+        Devolve o sha256 do arquivo, ou None na gravação do pandas, que não o
+        calcula.
         """
+
+        def as_stored(part: pd.DataFrame) -> pd.DataFrame:
+            return render(_times_as_text(part))
+
         last, self._last, self._unconfirmed = self._last, None, None
         if last is not None:
             try:
-                return self._patch(last, df, path, tmp, render)
+                return self._patch(last, df, path, tmp, as_stored)
             # O texto que o UTF-8 recusa levanta de novo na gravação inteira, com
             # a posição dele no arquivo.
             except (CannotPatchError, UnicodeEncodeError):
                 self._usable = False
-        frame = render(df)
+        frame = as_stored(df)
         frame.to_csv(tmp, index=False)
         if self._usable and self._written_once:
             self._usable = (
@@ -146,6 +154,54 @@ class CsvPatcher:
 
 class CannotPatchError(Exception):
     """A execução não pode reaproveitar o arquivo anterior."""
+
+
+def _times_as_text(frame: pd.DataFrame) -> pd.DataFrame:
+    """`frame` com a data com hora e a duração das colunas de objetos em `date_text`.
+
+    O pandas as formataria pela coluna inteira, num texto que a retomada não
+    reconhece: sem a hora, se todas são meia-noite, ou com "0 days" na duração.
+    O NaT, que também é um datetime, fica como está e vai como célula vazia.
+    """
+    return map_columns(
+        frame,
+        lambda _, value: (
+            date_text(value)
+            if isinstance(value, (dt.datetime, dt.timedelta)) and value is not pd.NaT
+            else value
+        ),
+        is_object_dtype,
+    )
+
+
+def map_columns(
+    frame: pd.DataFrame,
+    convert: Callable[[str, object], object],
+    chosen: Callable[[object], bool],
+) -> pd.DataFrame:
+    """`frame` com `convert` em cada célula das colunas de dtype `chosen`."""
+    out = frame.copy(deep=False)
+    for name, dtype in frame.dtypes.items():
+        if not chosen(dtype):
+            continue
+        values, label = frame[name].tolist(), str(name)
+        converted = [convert(label, value) for value in values]
+        if any(map(is_not, converted, values)):
+            out[name] = pd.Series(converted, index=frame.index, dtype=object)
+    return out
+
+
+def date_text(value: object) -> str:
+    """O texto da data, da hora ou da duração que o JSON do checkpoint também usa.
+
+    A duração negativa vai na forma ISO: o pydantic lê "-1 day, 21:00:00", que
+    são 3 horas negativas, como 45.
+    """
+    if isinstance(value, pd.Timedelta):
+        value = value.to_pytimedelta()
+    if isinstance(value, dt.timedelta) and value < dt.timedelta():
+        return TypeAdapter(dt.timedelta).dump_python(value, mode="json")
+    return str(value)
 
 
 def _open_previous(path: Path, identity: tuple[int, int, int]) -> BinaryIO:

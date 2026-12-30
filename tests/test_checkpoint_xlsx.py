@@ -9,13 +9,13 @@ from enum import Enum
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
-from auxiliares_de_execucao import roda_com_llm
+from auxiliares_de_execucao import executa_com_checkpoint, executa_e_retoma
 from pydantic import BaseModel, Field, create_model
 
 from dataframeit import _checkpoint_xlsx, core, dataframeit, read_df
@@ -385,31 +385,7 @@ class _Livre(BaseModel):
     itens: list[str]
 
 
-def _executa(  # noqa: PLR0913 (as opções que os testes variam)
-    entrada: pd.DataFrame,
-    ckpt: Path,
-    responde: Callable[..., dict[str, Any]],
-    *,
-    modelo: type[BaseModel] = _Livre,
-    workers: int = 1,
-    coluna: str = "texto",
-) -> tuple[pd.DataFrame, int]:
-    """A saída e o número de chamadas ao LLM simulado."""
-    llm = Mock(side_effect=responde)
-    # A execução preenche o DataFrame do pandas no lugar, e a retomada parte do original.
-    saida = roda_com_llm(
-        entrada,
-        llm,
-        modelo,
-        prompt="Extraia",
-        copiar=True,
-        text_column=coluna,
-        batch_size=5,
-        checkpoint_path=ckpt,
-        parallel_requests=workers,
-        max_retries=1,
-    )
-    return saida, llm.call_count
+_executa = partial(executa_com_checkpoint, modelo=_Livre)
 
 
 def _resposta(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
@@ -594,31 +570,6 @@ def test_valor_guardado_em_texto_na_gravacao_inteira_e_na_por_blocos(
     assert cru.loc[[0, 2, _N - 1], "a"].tolist() == [texto] * 3
 
 
-def _executa_e_retoma(ckpt: Path, tipo: Any, valor: object) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """A saída de uma execução direta e a da retomada de outra que caiu na última linha.
-
-    O checkpoint da que caiu tem a gravação inteira e as por blocos, e a
-    retomada só pode chamar o LLM pela linha que faltou.
-    """
-    modelo = create_model("Modelo", c=(tipo, ...))
-    entrada = pd.DataFrame({"texto": [f"linha {i}" for i in range(12)]})
-    caiu = False
-
-    def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
-        nonlocal caiu
-        if texto == "linha 11" and not caiu:
-            caiu = True
-            raise KeyboardInterrupt
-        return {"data": {"c": valor}, "usage": None}
-
-    with pytest.raises(KeyboardInterrupt):
-        _executa(entrada, ckpt, responde, modelo=modelo)
-    retomada, chamadas = _executa(entrada, ckpt, responde, modelo=modelo)
-    assert chamadas == 1
-    direta, _ = _executa(entrada, ckpt.with_name("outro.xlsx"), responde, modelo=modelo)
-    return direta, retomada
-
-
 @pytest.mark.parametrize(
     ("tipo", "valor"),
     [
@@ -649,7 +600,7 @@ def _executa_e_retoma(ckpt: Path, tipo: Any, valor: object) -> tuple[pd.DataFram
 def test_retomada_devolve_a_resposta_sem_outra_chamada(
     tmp_path: Path, tipo: Any, valor: object
 ) -> None:
-    direta, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
+    direta, retomada = executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
 
     assert retomada["c"].tolist() == direta["c"].tolist() == [valor] * 12
     if isinstance(valor, dt.datetime):
@@ -700,7 +651,7 @@ def test_coluna_de_datas_com_a_origem_do_xlsx_a_guarda_em_texto(tmp_path: Path) 
 
 def test_objeto_que_vira_texto_perde_so_o_caractere_de_controle(tmp_path: Path) -> None:
     with pytest.warns(UserWarning, match=r"espaço no lugar .* nas colunas \['c'\]"):
-        direta, retomada = _executa_e_retoma(
+        direta, retomada = executa_e_retoma(
             tmp_path / "ckpt.xlsx", PurePosixPath, PurePosixPath("a\x0bb")
         )
 
@@ -714,7 +665,7 @@ def test_texto_longo_e_cortado_com_um_aviso_so(tmp_path: Path, tipo: Any) -> Non
     if tipo is PurePosixPath:
         longo = PurePosixPath(longo)
     with pytest.warns(UserWarning, match="Excel") as avisos:
-        direta, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, longo)
+        direta, retomada = executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, longo)
 
     # Um por execução: a que caiu, a retomada, pela linha que faltava, e a direta.
     assert len(avisos) == 3
@@ -746,7 +697,7 @@ def test_estrutura_cortada_e_recusada_na_retomada(tmp_path: Path) -> None:
         pytest.warns(UserWarning, match="corta o texto"),
         pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"),
     ):
-        _executa_e_retoma(tmp_path / "ckpt.xlsx", list[str], ["x" * 20_000] * 2)
+        executa_e_retoma(tmp_path / "ckpt.xlsx", list[str], ["x" * 20_000] * 2)
 
 
 def test_texto_longo_da_entrada_retoma_do_original_e_nao_do_relido(tmp_path: Path) -> None:
@@ -768,7 +719,7 @@ def test_texto_longo_da_entrada_retoma_do_original_e_nao_do_relido(tmp_path: Pat
 
 def test_inteiro_acima_do_double_volta_arredondado_com_aviso(tmp_path: Path) -> None:
     with pytest.warns(UserWarning, match=r"arredonda o inteiro .* nas colunas \['c'\]"):
-        direta, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", int, 2**53 + 1)
+        direta, retomada = executa_e_retoma(tmp_path / "ckpt.xlsx", int, 2**53 + 1)
 
     assert direta["c"].tolist() == [2**53 + 1] * 12
     assert retomada.loc[0, "c"] == 2**53
@@ -776,7 +727,7 @@ def test_inteiro_acima_do_double_volta_arredondado_com_aviso(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("valor", [2**60, 10**17, -(2**53)])
 def test_inteiro_grande_que_o_arquivo_guarda_exato_nao_avisa(tmp_path: Path, valor: int) -> None:
-    _, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", int, valor)
+    _, retomada = executa_e_retoma(tmp_path / "ckpt.xlsx", int, valor)
 
     assert retomada["c"].tolist() == [valor] * 12
 
@@ -813,7 +764,7 @@ def test_coluna_cortada_depois_do_primeiro_aviso_tambem_e_avisada(tmp_path: Path
 )
 def test_limite_do_corte_em_campo_any(tmp_path: Path, valor: object, relido: str) -> None:
     with pytest.warns(UserWarning, match="corta o texto"):
-        _, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", Any, valor)
+        _, retomada = executa_e_retoma(tmp_path / "ckpt.xlsx", Any, valor)
 
     assert retomada.loc[0, "c"] == relido
 
@@ -821,7 +772,7 @@ def test_limite_do_corte_em_campo_any(tmp_path: Path, valor: object, relido: str
 def test_limite_do_fuso_com_segundos(tmp_path: Path) -> None:
     fuso = dt.timezone(-dt.timedelta(hours=3, minutes=6, seconds=28))
     with pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"):
-        _executa_e_retoma(tmp_path / "ckpt.xlsx", dt.datetime, dt.datetime(1900, 1, 1, tzinfo=fuso))
+        executa_e_retoma(tmp_path / "ckpt.xlsx", dt.datetime, dt.datetime(1900, 1, 1, tzinfo=fuso))
 
 
 @pytest.mark.parametrize(
@@ -859,7 +810,7 @@ def test_limite_do_fuso_com_segundos(tmp_path: Path) -> None:
 def test_limite_do_valor_que_volta_diferente(
     tmp_path: Path, tipo: Any, valor: object, relido: object
 ) -> None:
-    direta, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
+    direta, retomada = executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
 
     assert direta.loc[0, "c"] == valor
     assert retomada.loc[0, "c"] == relido
@@ -884,7 +835,7 @@ def test_limite_do_campo_que_recusa_o_espaco(tmp_path: Path, tipo: Any, valor: o
         pytest.warns(UserWarning, match="grava um espaço no lugar"),
         pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"),
     ):
-        _executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
+        executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
 
 
 def test_limite_dos_nomes_que_so_diferem_no_caractere_trocado(tmp_path: Path) -> None:
