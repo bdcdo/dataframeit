@@ -1363,6 +1363,7 @@ class TestCodexInvocation:
         start_kwargs = client.thread_start.call_args.kwargs
         assert set(start_kwargs) == {
             "approval_mode",
+            "base_instructions",
             "cwd",
             "developer_instructions",
             "ephemeral",
@@ -1370,6 +1371,7 @@ class TestCodexInvocation:
             "sandbox",
         }
         assert start_kwargs["approval_mode"] is sdk.ApprovalMode.deny_all
+        assert start_kwargs["base_instructions"] == ""
         assert start_kwargs["cwd"] == str(backend._workspace)
         assert start_kwargs["ephemeral"] is True
         assert start_kwargs["model"] == "gpt-6-luna"
