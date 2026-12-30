@@ -414,7 +414,7 @@ Definição de pronto (testes em `tests/test_checkpoint_xlsx.py`):
 
 - [x] A gravação por blocos e a inteira dão os mesmos arquivos do zip (`test_gravacoes_seguidas_tem_o_xml_da_gravacao_inteira` e todo teste que grava pelo `_Gravador`).
 - [x] A data e a hora com fuso, a duração, as datas de 30 e 31/12/1899 e o texto igual a um código de erro do Excel vão como texto e voltam ao tipo do campo, sem outra chamada ao LLM (`test_valor_guardado_em_texto_na_gravacao_inteira_e_na_por_blocos`, `test_retomada_devolve_a_resposta_sem_outra_chamada`).
-- [x] A coluna de entrada com fuso ou duração não impede a gravação (`test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao`).
+- [x] A coluna de entrada com fuso ou duração não impede a gravação (`test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao`), e a de datas guarda em texto as da origem do XLSX (`test_coluna_de_datas_com_a_origem_do_xlsx_a_guarda_em_texto`).
 - [x] O retorno de carro volta como era (`test_retomada_devolve_a_resposta_sem_outra_chamada`).
 - [x] O caractere que o XML não aceita vira espaço, com aviso, na entrada, na resposta, em `_error_details`, nos nomes de coluna e no objeto que vira texto (`test_caractere_que_o_xlsx_nao_aceita_vira_espaco`, `test_erro_com_caractere_de_controle_chega_ao_arquivo`, `test_objeto_que_vira_texto_perde_so_o_caractere_de_controle`).
 - [x] O texto acima de 32.767 caracteres é cortado com um aviso só (`test_texto_longo_e_cortado_com_um_aviso_so`, `test_texto_longo_cortado_por_blocos_e_igual_ao_da_gravacao_inteira`).
@@ -430,7 +430,7 @@ Limites conhecidos, cada um com teste:
 - No campo `Any`, ou de união, com caractere ilegal no próprio nome, o texto gravado entre aspas volta com elas (`test_limite_do_campo_de_nome_trocado_que_volta_com_as_aspas`).
 - O surrogate solto dentro de lista ou dict faz a gravação falhar no pandas 3, com aviso, antes de chegar ao XLSX (`test_limite_do_surrogate_solto_dentro_de_lista`).
 - Voltam diferentes, sem aviso: a data com fuso e a duração num campo `Any` ou numa união com `str`, e a duração negativa, em texto; o microssegundo da data sem fuso, arredondado ao milissegundo; o float com mais de 16 dígitos significativos, arredondado; e o `bytes`, em texto (`test_limite_do_valor_que_volta_diferente`).
-- O inteiro que não cabe num double, acima de cerca de 1,8e308, faz a gravação falhar, com aviso (`test_limite_do_numero_que_o_xlsx_nao_escreve`).
+- O inteiro que não cabe num double, acima de cerca de 1,8e308, faz a gravação falhar, com aviso (`test_gravacao_que_falha_nao_estraga_a_seguinte`).
 - A planilha guarda 1.048.576 linhas, com o cabeçalho; acima disso, toda gravação falha, com aviso (`test_limite_de_linhas_da_planilha`).
 
 ### Suíte de testes

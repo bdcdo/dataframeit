@@ -564,9 +564,16 @@ _GUARDADOS_EM_TEXTO = [
 ]
 
 
-@pytest.mark.parametrize(("tipo", "valor", "texto"), _GUARDADOS_EM_TEXTO)
+@pytest.mark.parametrize(
+    ("valor", "texto"),
+    [
+        pytest.param(valor, texto, id=caso.id)
+        for caso in _GUARDADOS_EM_TEXTO
+        for _, valor, texto in [caso.values]  # noqa: PD011 (os argumentos do caso)
+    ],
+)
 def test_valor_guardado_em_texto_na_gravacao_inteira_e_na_por_blocos(
-    tmp_path: Path, tipo: type, valor: object, texto: str
+    tmp_path: Path, valor: object, texto: str
 ) -> None:
     df = _entrada()
     _preenche(df, "a", {0: valor, 1: dt.date(2026, 1, 1)})
@@ -581,24 +588,21 @@ def test_valor_guardado_em_texto_na_gravacao_inteira_e_na_por_blocos(
 
     cru = pd.read_excel(gravador.path, dtype=str, na_filter=False)
     assert cru.loc[[0, 2, _N - 1], "a"].tolist() == [texto] * 3
-    assert isinstance(valor, (tipo, pd.Timedelta))
 
 
-def _executa_e_retoma(
-    ckpt: Path, tipo: Any, valor: object, *, linhas: int = 12
-) -> tuple[pd.DataFrame, pd.DataFrame]:
+def _executa_e_retoma(ckpt: Path, tipo: Any, valor: object) -> tuple[pd.DataFrame, pd.DataFrame]:
     """A saída de uma execução direta e a da retomada de outra que caiu na última linha.
 
     O checkpoint da que caiu tem a gravação inteira e as por blocos, e a
     retomada só pode chamar o LLM pela linha que faltou.
     """
     modelo = create_model("Modelo", c=(tipo, ...))
-    entrada = pd.DataFrame({"texto": [f"linha {i}" for i in range(linhas)]})
+    entrada = pd.DataFrame({"texto": [f"linha {i}" for i in range(12)]})
     caiu = False
 
     def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
         nonlocal caiu
-        if texto == f"linha {linhas - 1}" and not caiu:
+        if texto == "linha 11" and not caiu:
             caiu = True
             raise KeyboardInterrupt
         return {"data": {"c": valor}, "usage": None}
@@ -631,6 +635,11 @@ def _executa_e_retoma(
         pytest.param(list[dt.timedelta], [dt.timedelta(hours=3)], id="duracao-em-lista"),
         pytest.param(list[str], ["#N/A", "a\rb", "\x02"], id="texto-em-lista"),
         pytest.param(int, 2**53, id="inteiro-no-limite"),
+        pytest.param(
+            Annotated[dt.datetime, Field(strict=True)],
+            dt.datetime(2026, 1, 2, tzinfo=_BRASILIA),
+            id="fuso-em-campo-estrito",
+        ),
     ],
 )
 def test_retomada_devolve_a_resposta_sem_outra_chamada(
@@ -641,14 +650,6 @@ def test_retomada_devolve_a_resposta_sem_outra_chamada(
     assert retomada["c"].tolist() == direta["c"].tolist() == [valor] * 12
     if isinstance(valor, dt.datetime):
         assert {lida.utcoffset() for lida in retomada["c"]} == {valor.utcoffset()}
-
-
-def test_data_com_fuso_em_modelo_estrito_volta_ao_tipo(tmp_path: Path) -> None:
-    valor = dt.datetime(2026, 1, 2, tzinfo=_BRASILIA)
-    tipo = Annotated[dt.datetime, Field(strict=True)]
-    _, retomada = _executa_e_retoma(tmp_path / "ckpt.xlsx", tipo, valor)
-
-    assert retomada["c"].tolist() == [valor] * 12
 
 
 def test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao(tmp_path: Path) -> None:
@@ -670,6 +671,22 @@ def test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao(tmp_path: 
     _preenche(gravado, "a", {40: "bloco"})
     assert gravador.grava(df, gravado)
     assert pd.read_excel(gravador.path).loc[0, "fuso"] == "2026-01-01 00:00:00-03:00"
+
+
+def test_coluna_de_datas_com_a_origem_do_xlsx_a_guarda_em_texto(tmp_path: Path) -> None:
+    df = _entrada()
+    df["quando"] = df["quando"].astype("datetime64[us]")
+    df.loc[[0, 40], "quando"] = pd.Timestamp("1899-12-30")
+    gravado = df.astype({"quando": object})
+    _preenche(gravado, "quando", dict.fromkeys([0, 40], "1899-12-30 00:00:00"))
+    gravador = _Gravador(tmp_path)
+    gravador.grava(df, gravado)
+    for linha in (3, 80):
+        _preenche(df, "a", {linha: "bloco"})
+        _preenche(gravado, "a", {linha: "bloco"})
+        assert gravador.grava(df, gravado)
+
+    assert pd.read_excel(gravador.path).loc[40, "quando"] == "1899-12-30 00:00:00"
 
 
 def test_objeto_que_vira_texto_perde_so_o_caractere_de_controle(tmp_path: Path) -> None:
@@ -844,11 +861,6 @@ def test_limite_do_campo_de_nome_trocado_que_volta_com_as_aspas(tmp_path: Path) 
 def test_limite_do_surrogate_solto_dentro_de_lista(tmp_path: Path) -> None:
     with pytest.raises(UnicodeEncodeError):
         core._save_checkpoint(pd.DataFrame({"a": [["x\ud800"]]}), tmp_path / "c.xlsx")
-
-
-def test_limite_do_numero_que_o_xlsx_nao_escreve(tmp_path: Path) -> None:
-    with pytest.raises(OverflowError):
-        core._save_checkpoint(pd.DataFrame({"a": [10**400]}, dtype=object), tmp_path / "c.xlsx")
 
 
 def test_limite_de_linhas_da_planilha(tmp_path: Path) -> None:

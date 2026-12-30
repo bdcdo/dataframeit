@@ -151,11 +151,7 @@ def _legal_values(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
     return _map_columns(
         frame,
         legal,
-        lambda dtype: (
-            is_object_dtype(dtype)
-            or isinstance(dtype, pd.DatetimeTZDtype)
-            or getattr(dtype, "kind", None) == "m"
-        ),
+        lambda dtype: is_object_dtype(dtype) or getattr(dtype, "kind", None) in {"m", "M"},
     )
 
 
@@ -194,8 +190,8 @@ def _map_columns(
     for name, dtype in frame.dtypes.items():
         if not chosen(dtype):
             continue
-        values = frame[name].tolist()
-        converted = [convert(str(name), value) for value in values]
+        values, label = frame[name].tolist(), str(name)
+        converted = [convert(label, value) for value in values]
         if any(map(is_not, converted, values)):
             out[name] = pd.Series(converted, index=frame.index, dtype=object)
     return out
@@ -282,22 +278,17 @@ def _first_dated_rows(df: pd.DataFrame) -> list[int]:
         column = df.iloc[:, position]
         if is_object_dtype(column.dtype):
             # Sem o isna, que no pandas 2 acusa o Decimal NaN sinalizador. O NaT é um datetime.
-            values = column.tolist()
-            kinds = {kind for kind in set(map(type, values)) if issubclass(kind, dt.date)}
-            for kind in kinds - {type(pd.NaT)}:
+            kinds = set(map(type, column)) - {type(pd.NaT)}
+        else:
+            kinds = {type(column.iloc[row]) for row in np.flatnonzero(column.notna())[:1]}
+        for kind in kinds:
+            if issubclass(kind, dt.date):
                 stored = (
                     row
-                    for row, value in enumerate(values)
+                    for row, value in enumerate(column)
                     if type(value) is kind and not _needs_text(value)
                 )
                 rows.update(itertools.islice(stored, 1))
-            continue
-        # A coluna com fuso vai inteira como texto.
-        if isinstance(column.dtype, pd.DatetimeTZDtype):
-            continue
-        first = np.flatnonzero(column.notna())[:1].tolist()
-        if first and isinstance(column.iloc[first[0]], dt.date):
-            rows.update(first)
     return sorted(rows)
 
 
@@ -327,7 +318,7 @@ def _workbook(frame: pd.DataFrame, start: int = 0) -> dict[str, bytes]:
     frame.to_excel(writer, index=False, startrow=start)
     for row in next(iter(writer.sheets.values())).iter_rows(min_row=start + 1):
         for cell in row:
-            if cell.data_type in {"f", "e"}:
+            if isinstance(cell.value, str):
                 cell.data_type = "s"
     # Em arquivo, o XML sem compressão não fica duas vezes na memória.
     with TemporaryFile() as file:
