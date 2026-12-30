@@ -11,7 +11,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 - No `claude_code`, a parte fixa do prompt vai num bloco com `cache_control`, e as linhas a leem do cache em vez de regravá-la; os marcadores do CLI passam à validade de 5 minutos também na assinatura (`FORCE_PROMPT_CACHING_5M=1`). `DISABLE_PROMPT_CACHING` no ambiente tira o marcador. (#481)
 - No `claude_code`, o CLI roda com `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` e deixa de mandar o prompt da linha num segundo pedido, que só dava título à sessão. (#481)
-- No `codex`, o modelo recebe só o prompt do usuário, o schema e a instrução curta que manda tratar o texto como dado não confiável. Saem do request o prompt do agente de programação do Codex, as regras do sandbox, a pasta, a data e o fuso da máquina e a lista de skills, cerca de 19 mil caracteres por linha. (#NNN)
+- No `codex`, o modelo recebe só o prompt do usuário, o schema e a instrução curta que manda tratar o texto como dado não confiável. Saem do request o prompt do agente de programação do Codex, as regras do sandbox, a pasta, a data e o fuso da máquina e a lista de skills, cerca de 19 mil caracteres por linha. (#482)
 
 ### Corrigido
 
