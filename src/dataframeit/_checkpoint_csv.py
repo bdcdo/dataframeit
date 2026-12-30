@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import math
 from decimal import Decimal
 from operator import is_not
 from typing import TYPE_CHECKING, NamedTuple
@@ -19,12 +20,12 @@ if TYPE_CHECKING:
     from typing import BinaryIO
 
 # Linhas por bloco: o bloco é a unidade copiada do arquivo anterior ou refeita.
-_BLOCK_ROWS = 32
+BLOCK_ROWS = 32
 _COPY_BYTES = 1 << 20
 
 # Tipos cujo texto no CSV depende só da célula. O datetime fica de fora: o
 # pandas formata a coluna inteira pela resolução e pela hora de todas as células.
-_CELL_TYPES = frozenset({str, int, float, bool, type(None), dt.date, Decimal})
+CELL_TYPES = frozenset({str, int, float, bool, type(None), dt.date, Decimal})
 
 
 class _Written(NamedTuple):
@@ -48,7 +49,7 @@ class CsvPatcher:
     Depois de uma gravação que não chegou ao fim (`confirm`), as posições são
     tiradas de novo. A execução fica com a gravação do pandas até o fim quando
     as colunas mudam, quando o texto de uma célula pode depender do resto da
-    coluna (`_independent_cells`), quando mais da metade dos blocos mudou, caso
+    coluna (`independent_cells`), quando mais da metade dos blocos mudou, caso
     em que copiar não compensa, e quando o arquivo anterior não se lê ou não é
     mais o que está no caminho.
 
@@ -84,14 +85,14 @@ class CsvPatcher:
                 return self._patch(last, df, path, tmp, render)
             # O texto que o UTF-8 recusa levanta de novo na gravação inteira, com
             # a posição dele no arquivo.
-            except (_CannotPatchError, UnicodeEncodeError):
+            except (CannotPatchError, UnicodeEncodeError):
                 self._usable = False
         frame = render(df)
         frame.to_csv(tmp, index=False)
         if self._usable and self._written_once:
             self._usable = (
-                all(map(_comparable, df.dtypes))
-                and _independent_cells(df, frame)
+                all(map(comparable, df.dtypes))
+                and independent_cells(df, frame)
                 and self._index(df, frame, tmp)
             )
         self._written_once = True
@@ -101,14 +102,14 @@ class CsvPatcher:
         """Guarda a posição dos blocos de `tmp` e diz se eles remontam o arquivo."""
         header = frame.iloc[:0].to_csv(index=False).encode()
         digest, offsets = hashlib.sha256(header), [len(header)]
-        for start in range(0, len(frame), _BLOCK_ROWS):
+        for start in range(0, len(frame), BLOCK_ROWS):
             block = _block_bytes(frame, start)
             digest.update(block)
             offsets.append(offsets[-1] + len(block))
         with tmp.open("rb") as file:
             if hashlib.file_digest(file, "sha256").digest() != digest.digest():
                 return False
-        self._unconfirmed = _Written(_identity(tmp.stat()), _snapshot(df), offsets)
+        self._unconfirmed = _Written(_identity(tmp.stat()), snapshot(df), offsets)
         return True
 
     def _patch(
@@ -120,32 +121,19 @@ class CsvPatcher:
         render: Callable[[pd.DataFrame], pd.DataFrame],
     ) -> str:
         """Grava `tmp` a partir do arquivo anterior e devolve o sha256."""
-        columns = _snapshot(df)
-        if [(column.name, column.dtype) for column in columns] != [
-            (column.name, column.dtype) for column in last.columns
-        ]:
-            raise _CannotPatchError
-        changed = np.zeros(len(df), dtype=bool)
-        for new, old in zip(columns, last.columns, strict=True):
-            rows = _changed(new, old)
-            # O pandas formata a coluna de data ou duração inteira junto.
-            if new.dtype.kind in "mM" and rows.any():
-                raise _CannotPatchError
-            changed |= rows
-        dirty = np.unique(np.flatnonzero(changed) // _BLOCK_ROWS)
-        if 2 * len(dirty) >= len(last.offsets):
-            raise _CannotPatchError
-        part = df[np.isin(np.arange(len(df)) // _BLOCK_ROWS, dirty)]
+        columns = snapshot(df)
+        dirty = dirty_blocks(columns, last.columns)
+        part = df[np.isin(np.arange(len(df)) // BLOCK_ROWS, dirty)]
         frame = render(part)
-        if not _independent_cells(part, frame):
-            raise _CannotPatchError
+        if not independent_cells(part, frame):
+            raise CannotPatchError
 
         digest = hashlib.sha256()
         sizes = np.diff(last.offsets, prepend=0)  # o cabeçalho e cada bloco
         copied = 0  # até onde do arquivo anterior já está em `target`
         with _open_previous(path, last.file) as source, tmp.open("wb") as target:
-            for position, block in enumerate(dirty.tolist()):
-                content = _block_bytes(frame, position * _BLOCK_ROWS)
+            for position, block in enumerate(dirty):
+                content = _block_bytes(frame, position * BLOCK_ROWS)
                 _copy(source, target, digest, copied, last.offsets[block])
                 target.write(content)
                 digest.update(content)
@@ -156,7 +144,7 @@ class CsvPatcher:
         return digest.hexdigest()
 
 
-class _CannotPatchError(Exception):
+class CannotPatchError(Exception):
     """A execução não pode reaproveitar o arquivo anterior."""
 
 
@@ -166,8 +154,8 @@ def _open_previous(path: Path, identity: tuple[int, int, int]) -> BinaryIO:
         if _identity(path.stat()) == identity:
             return path.open("rb")
     except OSError as error:
-        raise _CannotPatchError from error
-    raise _CannotPatchError
+        raise CannotPatchError from error
+    raise CannotPatchError
 
 
 def _identity(stat: os.stat_result) -> tuple[int, int, int]:
@@ -176,7 +164,7 @@ def _identity(stat: os.stat_result) -> tuple[int, int, int]:
 
 
 def _block_bytes(frame: pd.DataFrame, start: int) -> bytes:
-    return frame.iloc[start : start + _BLOCK_ROWS].to_csv(index=False, header=False).encode()
+    return frame.iloc[start : start + BLOCK_ROWS].to_csv(index=False, header=False).encode()
 
 
 def _copy(source: BinaryIO, target: BinaryIO, digest: hashlib._Hash, start: int, end: int) -> None:
@@ -190,15 +178,15 @@ def _copy(source: BinaryIO, target: BinaryIO, digest: hashlib._Hash, start: int,
         try:
             chunk = source.read(min(_COPY_BYTES, end - start))
         except OSError as error:
-            raise _CannotPatchError from error
+            raise CannotPatchError from error
         if not chunk:
-            raise _CannotPatchError
+            raise CannotPatchError
         target.write(chunk)
         digest.update(chunk)
         start += len(chunk)
 
 
-def _comparable(dtype: object) -> bool:
+def comparable(dtype: object) -> bool:
     """Se `_changed` compara a coluna: objetos, texto, número, bool, data ou categoria."""
     return (
         isinstance(dtype, (np.dtype, pd.DatetimeTZDtype, pd.CategoricalDtype))
@@ -207,9 +195,28 @@ def _comparable(dtype: object) -> bool:
     )
 
 
-def _snapshot(df: pd.DataFrame) -> list[pd.Series]:
+def snapshot(df: pd.DataFrame) -> list[pd.Series]:
     """Cópia das colunas, por posição, que a execução não altera; as células são as mesmas."""
     return [df.iloc[:, position].copy() for position in range(df.shape[1])]
+
+
+def dirty_blocks(new: list[pd.Series], old: list[pd.Series]) -> list[int]:
+    """Os blocos com alguma célula trocada; levanta quando a gravação inteira é o caminho."""
+    if [(column.name, column.dtype) for column in new] != [
+        (column.name, column.dtype) for column in old
+    ]:
+        raise CannotPatchError
+    changed = np.zeros(len(new[0]), dtype=bool)
+    for new_column, old_column in zip(new, old, strict=True):
+        rows = _changed(new_column, old_column)
+        # O pandas formata a coluna de data ou duração inteira junto.
+        if new_column.dtype.kind in "mM" and rows.any():
+            raise CannotPatchError
+        changed |= rows
+    dirty = np.unique(np.flatnonzero(changed) // BLOCK_ROWS).tolist()
+    if 2 * len(dirty) > math.ceil(len(changed) / BLOCK_ROWS):
+        raise CannotPatchError
+    return dirty
 
 
 def _changed(new: pd.Series, old: pd.Series) -> np.ndarray:
@@ -222,10 +229,12 @@ def _changed(new: pd.Series, old: pd.Series) -> np.ndarray:
     return pd.Series(different).fillna(value=True).to_numpy(dtype=bool) & ~both_absent
 
 
-def _independent_cells(part: pd.DataFrame, frame: pd.DataFrame) -> bool:
+def independent_cells(
+    part: pd.DataFrame, frame: pd.DataFrame, cell_types: frozenset[type] = CELL_TYPES
+) -> bool:
     """Se o texto de cada célula das colunas de objetos não depende do resto da coluna."""
     return all(
-        _CELL_TYPES.issuperset(map(type, frame.iloc[:, position].astype(object)))
+        cell_types.issuperset(map(type, frame.iloc[:, position].astype(object)))
         for position, dtype in enumerate(part.dtypes)
         if is_object_dtype(dtype)
     )

@@ -17,13 +17,13 @@ import pytest
 from pydantic import BaseModel
 
 from dataframeit import _checkpoint_csv, core, dataframeit
-from dataframeit._checkpoint_csv import _BLOCK_ROWS, CsvPatcher
+from dataframeit._checkpoint_csv import BLOCK_ROWS, CsvPatcher
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-_N = 9 * _BLOCK_ROWS + 7
+_N = 9 * BLOCK_ROWS + 7
 
 
 class _Cor(Enum):
@@ -206,7 +206,7 @@ def test_maioria_dos_blocos_trocada_volta_a_gravacao_do_pandas(tmp_path: Path) -
     df = _entrada()
     gravador = _Gravador(tmp_path)
     gravador.prepara(df)
-    df.loc[: _N // 2 + _BLOCK_ROWS, "a"] = "novo"
+    df.loc[: _N // 2 + BLOCK_ROWS, "a"] = "novo"
 
     assert not any(gravador.grava(df) for _ in range(3))
 
@@ -218,7 +218,7 @@ def test_coluna_que_deixa_de_ser_so_de_datas_muda_o_texto_das_ja_gravadas(tmp_pa
     gravador = _Gravador(tmp_path)
     for inicio, celula in enumerate([meia_noite, meia_noite, "texto", "texto"]):
         celulas = df["a"].tolist()
-        celulas[inicio * _BLOCK_ROWS : (inicio + 1) * _BLOCK_ROWS] = [celula] * _BLOCK_ROWS
+        celulas[inicio * BLOCK_ROWS : (inicio + 1) * BLOCK_ROWS] = [celula] * BLOCK_ROWS
         df["a"] = pd.Series(celulas, dtype=object)
         assert not gravador.grava(df)
 

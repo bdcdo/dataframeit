@@ -45,6 +45,7 @@ from typing_extensions import override
 
 from ._checkpoint_csv import CsvPatcher
 from ._checkpoint_signature import _run_signature
+from ._checkpoint_xlsx import XlsxPatcher
 from ._exceptions import (
     ProviderAbortError,
     ProviderBuildError,
@@ -2084,6 +2085,7 @@ def dataframeit(  # noqa: C901, PLR0912, PLR0913, PLR0915, PLR0917 (API pública
             any_fields=any_fields,
             nan_fields=nan_columns,
             csv_patcher=CsvPatcher(),
+            xlsx_patcher=XlsxPatcher(),
             decimal_fields=frozenset(
                 field_name
                 for field_name, field in questions.model_fields.items()
@@ -3163,6 +3165,7 @@ def _save_checkpoint(  # noqa: PLR0913, PLR0917 (o arquivo e o que a gravação 
     decimal_fields: Collection[str] = (),
     scalar_fields: Collection[str] = (),
     csv_patcher: CsvPatcher | None = None,
+    xlsx_patcher: XlsxPatcher | None = None,
 ) -> None:
     """Salva DataFrame em disco com escrita atômica. Formato inferido pela extensão.
 
@@ -3181,7 +3184,7 @@ def _save_checkpoint(  # noqa: PLR0913, PLR0917 (o arquivo e o que a gravação 
     `scalar_fields`, os campos cujo texto o CSV e o XLSX gravam entre aspas
     quando o leitor o trocaria. Com `csv_patcher`, o das gravações seguidas de
     uma execução, o CSV reaproveita do arquivo anterior as linhas que não
-    mudaram.
+    mudaram; com `xlsx_patcher`, o XLSX, da memória.
     """
     ext = path.suffix.lower()
     tmp = path.with_name(path.name + ".tmp")
@@ -3200,7 +3203,7 @@ def _save_checkpoint(  # noqa: PLR0913, PLR0917 (o arquivo e o que a gravação 
             csv_patcher = csv_patcher or CsvPatcher()
             file_hash = csv_patcher.write(df, path, tmp, render)
         else:
-            _to_excel_as_text(render(df), tmp)
+            (xlsx_patcher or XlsxPatcher()).write(df, tmp, render)
     elif ext == ".parquet":
         _to_parquet_keeping_nan(_structures_as_json(df, structures, any_fields), tmp, nan_fields)
     else:
@@ -3214,26 +3217,6 @@ def _save_checkpoint(  # noqa: PLR0913, PLR0917 (o arquivo e o que a gravação 
         _write_checkpoint_signature(path, meta, file_hash)
     if csv_patcher is not None:
         csv_patcher.confirm()
-
-
-def _to_excel_as_text(df: pd.DataFrame, path: Path) -> None:
-    """Grava o XLSX com o texto que começa com "=" como texto, e não como fórmula.
-
-    O openpyxl toma por fórmula todo texto que começa com "=", e o leitor do
-    pandas devolve vazia a célula de fórmula, que nunca foi calculada. O
-    checkpoint não grava fórmula: toda célula que o openpyxl marcou assim é
-    texto da execução ou da entrada, e volta a ser texto. O engine é fixado
-    porque a marca é do openpyxl, que o checkpoint .xlsx já exige.
-    """
-    with pd.ExcelWriter(path, engine="openpyxl") as writer:
-        df.to_excel(
-            writer,
-            index=False,
-        )
-        for row in next(iter(writer.sheets.values())).iter_rows():
-            for cell in row:
-                if cell.data_type == "f":
-                    cell.data_type = "s"
 
 
 def _try_save_checkpoint(df: pd.DataFrame, checkpoint: _Checkpoint) -> bool:
@@ -3255,6 +3238,7 @@ def _try_save_checkpoint(df: pd.DataFrame, checkpoint: _Checkpoint) -> bool:
             checkpoint.decimal_fields,
             checkpoint.scalar_fields,
             checkpoint.csv_patcher,
+            checkpoint.xlsx_patcher,
         )
     except Exception as error:  # noqa: BLE001 (ver a docstring)
         warnings.warn(
@@ -3294,6 +3278,8 @@ class _Checkpoint:
     scalar_fields: frozenset[str] = dataclasses.field(default=frozenset(), compare=False)
     # Estado das gravações seguidas do CSV desta execução.
     csv_patcher: CsvPatcher | None = dataclasses.field(default=None, compare=False)
+    # Estado das gravações seguidas do XLSX desta execução.
+    xlsx_patcher: XlsxPatcher | None = dataclasses.field(default=None, compare=False)
 
 
 class _SnapshotWriter:
