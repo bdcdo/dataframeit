@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import datetime as dt
+from contextlib import nullcontext
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union
 from unittest.mock import patch
 from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, create_model
 
 from dataframeit import _checkpoint_xlsx, core, dataframeit, read_df
 from dataframeit._checkpoint_csv import BLOCK_ROWS
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
 pytest.importorskip("openpyxl")
 
 _N = 6 * BLOCK_ROWS + 7
+_CONTROLES = [chr(codigo) for codigo in range(32) if chr(codigo) not in "\t\n\r"]
+_ILEGAIS = [*_CONTROLES, "\ud800", "\udfff", "\ufffe", "\uffff"]
 
 
 def _entrada(n: int = _N) -> pd.DataFrame:
@@ -71,12 +74,20 @@ class _Gravador:
         self.patcher = XlsxPatcher()
         self.campos = campos
 
+    @staticmethod
+    def legivel(df: pd.DataFrame) -> pd.DataFrame:
+        """O DataFrame sem os caracteres que o XLSX não aceita, trocados pelo teste."""
+        troca = str.maketrans(dict.fromkeys(_ILEGAIS, " "))
+        out = df.map(lambda valor: valor.translate(troca) if isinstance(valor, str) else valor)
+        return out.set_axis([nome.translate(troca) for nome in df.columns], axis=1)
+
     def grava(self, df: pd.DataFrame) -> bool:
         """Devolve se a gravação reaproveitou os blocos da anterior."""
         with patch.object(_checkpoint_xlsx, "_pieces", wraps=_checkpoint_xlsx._pieces) as inteira:
             core._save_checkpoint(df, self.path, xlsx_patcher=self.patcher, **self.campos)
         celulas = {f"{nome[:-7]}_columns": valor for nome, valor in self.campos.items()}
-        _inteiro(core._structures_as_json(df, text_file=True, **celulas), self.inteiro)
+        esperado = core._structures_as_json(self.legivel(df), text_file=True, **celulas)
+        _inteiro(esperado, self.inteiro)
         assert _arquivos(self.path) == _arquivos(self.inteiro)
         return inteira.call_count == 0
 
@@ -227,10 +238,10 @@ def test_gravacao_que_falha_nao_estraga_a_seguinte(tmp_path: Path) -> None:
     df = _entrada()
     gravador = _Gravador(tmp_path)
     gravador.grava(df)
-    _preenche(df, "a", {3: "controle \x01"})
-    with pytest.raises(Exception, match="cannot be used in worksheets"):
+    _preenche(df, "a", {3: dt.datetime(2026, 1, 1, tzinfo=dt.UTC)})
+    with pytest.raises(ValueError, match="timezones"):
         gravador.grava(df)
-    _preenche(df, "a", {3: "sem controle"})
+    _preenche(df, "a", {3: "sem fuso"})
     assert not gravador.grava(df)
     _preenche(df, "a", {4: "x"})
     with (
@@ -310,3 +321,185 @@ def test_execucao_reaproveita_os_blocos_e_a_retomada_le_o_arquivo(
     assert inteira.call_count <= 2
     pd.testing.assert_frame_equal(executa(), saida)
     assert read_df(ckpt, _Resposta)["itens"].tolist() == saida["itens"].tolist()
+
+
+@pytest.mark.parametrize("caractere", _ILEGAIS, ids=ascii)
+def test_caractere_que_o_xlsx_nao_aceita_vira_espaco(tmp_path: Path, caractere: str) -> None:
+    """Na gravação inteira e na por blocos, em coluna de objetos, de texto e no nome da coluna."""
+    df = _entrada()[["texto", "a", "b"]]
+    # O texto e os nomes guardados pelo pyarrow não aceitam o surrogate solto.
+    df["texto"] = df["texto"].astype(pd.StringDtype("python"))
+    df["nome"] = "x"
+    df.columns = pd.Index([*df.columns[:-1], f"no{caractere}me"], dtype=object)
+    df.loc[1, "texto"] = f"x{caractere}y"
+    _preenche(df, "a", {0: f"{caractere}inteira"})
+    original = df.copy()
+    gravador = _Gravador(tmp_path)
+
+    gravador.grava(df)
+    pd.testing.assert_frame_equal(df, original)
+    _preenche(df, "a", {40: f"bloco{caractere}"})
+    assert gravador.grava(df)
+    lido = pd.read_excel(gravador.path)
+
+    assert lido.loc[1, "texto"] == "x y"
+    assert lido.loc[[0, 40], "a"].tolist() == [" inteira", "bloco "]
+    assert list(lido.columns) == ["texto", "a", "b", "no me"]
+
+
+def test_caractere_de_controle_em_coluna_de_categoria(tmp_path: Path) -> None:
+    df = _entrada()[["a"]]
+    # As duas categorias viram o mesmo texto.
+    df["categoria"] = pd.Categorical(["c\x02", "c\x0b", None] * (_N // 3) + ["c "] * (_N % 3))
+    gravador = _Gravador(tmp_path)
+    gravador.grava(df)
+    _preenche(df, "a", {40: "bloco"})
+
+    assert gravador.grava(df)
+    assert pd.read_excel(gravador.path)["categoria"].dropna().unique().tolist() == ["c "]
+
+
+@pytest.mark.parametrize("caractere", ["\x02", "\ufffe"], ids=ascii)
+def test_caractere_dentro_de_valor_aninhado_grava_json_legivel(
+    tmp_path: Path, caractere: str
+) -> None:
+    """O JSON escapa o caractere de controle, que volta como era; os demais viram espaço."""
+    df = _entrada()
+    _preenche(df, "a", {0: [f"x{caractere}y"], 1: {f"k{caractere}": 1}})
+    path = tmp_path / "ckpt.xlsx"
+    core._save_checkpoint(df, path)
+    esperado = caractere if caractere == "\x02" else " "
+
+    assert read_df(path)["a"].tolist()[:2] == [[f"x{esperado}y"], {f"k{esperado}": 1}]
+
+
+class _Livre(BaseModel):
+    tema: str
+    misto: Union[int, str]
+    solto: Any
+    itens: list[str]
+
+
+def _executa(  # noqa: PLR0913 (as opções que os testes variam)
+    entrada: pd.DataFrame,
+    ckpt: Path,
+    responde: Callable[..., dict[str, Any]],
+    *,
+    modelo: type[BaseModel] = _Livre,
+    workers: int = 1,
+    coluna: str = "texto",
+) -> tuple[pd.DataFrame, int]:
+    """A saída e o número de chamadas ao LLM simulado."""
+    with patch("dataframeit.core.call_langchain", side_effect=responde) as llm:
+        saida = dataframeit(
+            entrada,
+            modelo,
+            "Extraia",
+            text_column=coluna,
+            batch_size=5,
+            checkpoint_path=ckpt,
+            parallel_requests=workers,
+            max_retries=1,
+        )
+    return saida, llm.call_count
+
+
+def _resposta(texto: str) -> dict[str, Any]:
+    dados = {"tema": "t", "misto": "m", "solto": "s", "itens": ["i"]}
+    if texto == "decisão 3":
+        dados = {
+            "tema": "a\x0bb",
+            "misto": "\x0b123",
+            "solto": "\x0b[1, 2]",
+            "itens": ["a\x0bb"],
+        }
+    return {"data": dados, "usage": None}
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+@pytest.mark.parametrize("onde", ["entrada", "resposta"])
+def test_execucao_interrompida_retoma_do_xlsx_apesar_do_caractere(
+    tmp_path: Path, workers: int, onde: str
+) -> None:
+    textos = [f"decisão {i}" for i in range(20)]
+    if onde == "entrada":
+        textos[1], textos[3] = "x\x02y", "outra"
+    entrada = pd.DataFrame({"texto": textos})
+    ckpt = tmp_path / "ckpt.xlsx"
+
+    def cai(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        if texto == "decisão 19":
+            raise KeyboardInterrupt
+        return _resposta(texto)
+
+    def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        return _resposta(texto)
+
+    with (
+        pytest.warns(UserWarning, match="grava um espaço no lugar") as avisos,
+        pytest.raises(KeyboardInterrupt),
+    ):
+        # A execução preenche o DataFrame do pandas no lugar, e a retomada parte do original.
+        _executa(entrada.copy(), ckpt, cai, workers=workers)
+    assert len(avisos) == 1
+    parcial = read_df(ckpt, _Livre)
+    # As linhas que ainda corriam nos outros workers podem ter ficado de fora.
+    pendentes = int(parcial["_dataframeit_status"].isna().sum())
+    assert 1 <= pendentes <= workers
+
+    # A resposta relida já traz o espaço, e só o texto da entrada volta a ser trocado.
+    com_aviso = pytest.warns(UserWarning, match="grava um espaço no lugar")
+    with com_aviso if onde == "entrada" else nullcontext():
+        saida, chamadas = _executa(entrada, ckpt, responde, workers=workers)
+    assert chamadas == pendentes
+    assert saida["texto"].tolist() == textos
+    if onde == "resposta":
+        assert saida.loc[3, ["tema", "misto", "solto"]].tolist() == ["a b", " 123", " [1, 2]"]
+        assert saida.loc[3, "itens"] == ["a\x0bb"]
+
+    # O checkpoint relido também serve de entrada, sem refazer a linha paga.
+    relida, chamadas = _executa(parcial, tmp_path / "outro.xlsx", responde, workers=workers)
+    assert chamadas == pendentes
+    assert relida["tema"].tolist() == saida["tema"].tolist()
+
+
+def test_saida_da_execucao_mantem_a_resposta_original(tmp_path: Path) -> None:
+    entrada = pd.DataFrame({"texto": ["decisão 3"]})
+    with pytest.warns(UserWarning, match=r"nas colunas \['misto', 'solto', 'tema'\]"):
+        saida, _ = _executa(entrada, tmp_path / "c.xlsx", lambda texto, *_a, **_k: _resposta(texto))
+
+    assert saida.loc[0, ["tema", "misto", "solto"]].tolist() == ["a\x0bb", "\x0b123", "\x0b[1, 2]"]
+
+
+def test_erro_com_caractere_de_controle_chega_ao_arquivo(tmp_path: Path) -> None:
+    ckpt = tmp_path / "ckpt.xlsx"
+
+    def falha(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        msg = "resposta \x02 inválida"
+        raise ValueError(msg)
+
+    with (
+        pytest.warns(UserWarning, match=r"nas colunas \['_error_details'\]"),
+        pytest.warns(UserWarning, match="inválida"),
+    ):
+        _executa(pd.DataFrame({"texto": ["a"]}), ckpt, falha)
+
+    assert "resposta   inválida" in read_df(ckpt).loc[0, "_error_details"]
+
+
+def test_retomada_reconhece_a_coluna_de_nome_trocado(tmp_path: Path) -> None:
+    modelo = create_model("Modelo", **{"te\x02ma": (str, ...)})
+    entrada = pd.DataFrame({"te\x02xto": ["a", "b"], "ou\x02tra": [1, 2], 7: [3, 4]})
+    ckpt = tmp_path / "ckpt.xlsx"
+
+    def responde(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        return {"data": {"te\x02ma": "t"}, "usage": None}
+
+    opcoes: dict[str, Any] = {"modelo": modelo, "coluna": "te\x02xto"}
+    with pytest.warns(UserWarning, match="grava um espaço no lugar"):
+        saida, _ = _executa(entrada.copy(), ckpt, responde, **opcoes)
+    retomada, chamadas = _executa(entrada, ckpt, responde, **opcoes)
+
+    assert chamadas == 0
+    assert list(retomada.columns) == list(saida.columns)
+    assert retomada["te\x02ma"].tolist() == ["t", "t"]

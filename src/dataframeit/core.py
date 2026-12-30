@@ -45,7 +45,7 @@ from typing_extensions import override
 
 from ._checkpoint_csv import CsvPatcher
 from ._checkpoint_signature import _run_signature
-from ._checkpoint_xlsx import XlsxPatcher
+from ._checkpoint_xlsx import XlsxPatcher, legal_text
 from ._exceptions import (
     ProviderAbortError,
     ProviderBuildError,
@@ -2668,6 +2668,16 @@ def _checkpoint_mismatch(
     if meta.get("texts") != run.get("texts"):
         return "foi gravado para outra entrada", None
     saved = read_df(path, questions)
+    if path.suffix.lower() == ".xlsx":
+        # O XLSX guarda o nome da coluna sem os caracteres que não aceita.
+        names = [
+            name
+            for name in (*df.columns, status_col, *questions.model_fields)
+            if isinstance(name, str)
+        ]
+        saved = saved.rename(
+            columns={legal_text(name): name for name in names if legal_text(name) not in names}
+        )
     # O CSV nem sempre relê o que gravou (texto com retorno de carro isolado
     # volta partido em duas linhas em algumas versões do pandas).
     if status_col not in saved.columns or len(saved) != len(df):
@@ -3247,7 +3257,24 @@ def _try_save_checkpoint(df: pd.DataFrame, checkpoint: _Checkpoint) -> bool:
             stacklevel=_user_stacklevel(),
         )
         return False
+    _warn_replaced_text(checkpoint)
     return True
+
+
+def _warn_replaced_text(checkpoint: _Checkpoint) -> None:
+    """Avisa, uma vez por execução, que o XLSX trocou por espaço caracteres que não aceita."""
+    patcher = checkpoint.xlsx_patcher
+    if patcher is None or patcher.warned or not patcher.replaced:
+        return
+    patcher.warned = True
+    warnings.warn(
+        f"O checkpoint em {checkpoint.path} grava um espaço no lugar dos caracteres de controle "
+        "e dos demais que o XLSX não aceita, achados até aqui nas colunas "
+        f"{sorted(patcher.replaced)}. O DataFrame devolvido por esta execução mantém o texto "
+        "original, mas a resposta retomada do arquivo traz o espaço. Para guardar os caracteres "
+        "de controle, use um checkpoint .parquet.",
+        stacklevel=_user_stacklevel(),
+    )
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import re
 import time
 import zlib
 from contextlib import suppress
@@ -15,7 +16,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 import numpy as np
 import pandas as pd
-from pandas.api.types import is_object_dtype
+from pandas.api.types import is_object_dtype, is_string_dtype
 
 from ._checkpoint_csv import (
     BLOCK_ROWS,
@@ -35,6 +36,11 @@ _SHEET = "xl/worksheets/sheet1.xml"
 _STYLES = "xl/styles.xml"
 # O fim do deflate: um bloco final vazio, depois dos trechos comprimidos à parte.
 _DEFLATE_END = b"\x03\x00"
+
+# O que o XML 1.0 não aceita: os caracteres de controle, que o openpyxl recusa, e
+# o surrogate solto, o U+FFFE e o U+FFFF, que falham com o lxml instalado e, sem
+# ele, vão a um arquivo que ninguém lê.
+_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 _DATED = (dt.date, dt.timedelta)
 # O Decimal fora de coluna que `render` põe em texto sai como número ou como
@@ -67,6 +73,11 @@ class _Written(NamedTuple):
     pieces: list[_Piece]
 
 
+def legal_text(text: str) -> str:
+    """O texto como o XLSX o guarda, com espaço no lugar de cada caractere que ele não aceita."""
+    return _ILLEGAL.sub(" ", text)
+
+
 class XlsxPatcher:
     """Grava as versões seguidas do checkpoint XLSX de uma execução.
 
@@ -79,28 +90,76 @@ class XlsxPatcher:
     formato de data que a planilha ainda não tem.
 
     Como no `CsvPatcher`, a lista alterada no lugar depois de gravada não é vista.
+
+    `replaced` junta as colunas em que algum caractere virou espaço (`legal_text`).
     """
 
     def __init__(self) -> None:
         self._last: _Written | None = None
+        self.replaced: set[str] = set()
+        # Se a execução já avisou da troca.
+        self.warned = False
 
     def write(
         self, df: pd.DataFrame, tmp: Path, render: Callable[[pd.DataFrame], pd.DataFrame]
     ) -> None:
         """Grava `df` em `tmp`; `render` dá as células como o XLSX as guarda."""
+
+        def legal(part: pd.DataFrame) -> pd.DataFrame:
+            # Antes do `render`, que põe entre aspas o texto que o leitor trocaria:
+            # "\x0b123" vira " 123", que se lê como número. Depois, para as
+            # colunas que não são de objetos e o que o JSON não escapa.
+            part = _legal_cells(part, self.replaced, objects_only=True)
+            return _legal_header(_legal_cells(render(part), self.replaced), self.replaced)
+
         last, self._last = self._last, None
         written = None
         if last is not None:
             with suppress(CannotPatchError):
-                written = _patch(last, df, render)
+                written = _patch(last, df, legal)
         if written is None:
             columns = snapshot(df)
-            members = _workbook(render(df))
+            members = _workbook(legal(df))
             written = _Written(columns, members, _pieces(members[_SHEET], len(df)))
             members[_SHEET] = b""
         _write_zip(tmp, written)
         if all(map(comparable, df.dtypes)):
             self._last = written
+
+
+def _legal_cells(
+    frame: pd.DataFrame, replaced: set[str], *, objects_only: bool = False
+) -> pd.DataFrame:
+    """`frame` com `legal_text` em cada célula de texto, somando a `replaced` as colunas trocadas."""
+    out = frame.copy(deep=False)
+    for name, dtype in frame.dtypes.items():
+        if not is_object_dtype(dtype) and (
+            objects_only or not (is_string_dtype(dtype) or isinstance(dtype, pd.CategoricalDtype))
+        ):
+            continue
+        values = frame[name].tolist()
+        illegal = [
+            row
+            for row, value in enumerate(values)
+            if isinstance(value, str) and _ILLEGAL.search(value)
+        ]
+        if illegal:
+            for row in illegal:
+                values[row] = legal_text(values[row])
+            out[name] = pd.Series(values, index=frame.index, dtype=object)
+            replaced.add(str(name))
+    return out
+
+
+def _legal_header(frame: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
+    """`frame` com `legal_text` nos nomes de coluna."""
+    illegal = {name for name in frame.columns if isinstance(name, str) and _ILLEGAL.search(name)}
+    if not illegal:
+        return frame
+    replaced |= illegal
+    return frame.set_axis(
+        [legal_text(name) if name in illegal else name for name in frame.columns], axis=1
+    )
 
 
 def _patch(
