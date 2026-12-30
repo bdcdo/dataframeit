@@ -400,6 +400,39 @@ Limites conhecidos:
 - O aviso emitido na chamada do usuário a partir da thread de uma linha (`_warn_at_user`, `core.py`) entra no `__warningregistry__` do módulo que chamou `dataframeit()`, uma entrada por texto distinto. São de KB a poucos MB, e o registro é do usuário.
 - A guarda não mede processos e descritores no Windows, onde não há `ps` nem `/dev/fd`; o job `codex-windows` roda o teste do Codex só com as threads, a memória e as estruturas do SDK.
 
+### Checkpoint XLSX
+
+O checkpoint existe para não perder resposta paga, e o XLSX é o formato que mais altera o que recebe: recusa fuso e caracteres de controle, corta o texto longo e guarda número como double. O `XlsxPatcher` (`_checkpoint_xlsx.py`) é o único ponto do pacote que grava XLSX. Ele leva cada célula ao que o formato aceita antes e depois da conversão comum ao CSV (`_structures_as_json`, `core.py`), que serializa as estruturas e põe entre aspas o texto que o leitor trocaria. A primeira gravação da execução é inteira, e as seguintes refazem só os blocos que mudaram.
+
+Estado-alvo:
+
+- Nenhum valor de uma célula impede a gravação das outras. O valor que o formato recusa ou devolve trocado vai como texto, na forma que o JSON do checkpoint também usa, e a retomada o devolve ao tipo do campo.
+- O que o arquivo não tem como guardar é avisado, uma vez por execução e por tipo de perda (`Losses`), com as colunas e o formato que guarda o valor. O DataFrame devolvido fica como o modelo respondeu.
+- A gravação por blocos dá o mesmo XML da inteira.
+
+Definição de pronto (testes em `tests/test_checkpoint_xlsx.py`):
+
+- [x] A gravação por blocos e a inteira dão os mesmos arquivos do zip (`test_gravacoes_seguidas_tem_o_xml_da_gravacao_inteira` e todo teste que grava pelo `_Gravador`).
+- [x] A data e a hora com fuso, a duração, as datas de 30 e 31/12/1899 e o texto igual a um código de erro do Excel vão como texto e voltam ao tipo do campo, sem outra chamada ao LLM (`test_valor_guardado_em_texto_na_gravacao_inteira_e_na_por_blocos`, `test_retomada_devolve_a_resposta_sem_outra_chamada`).
+- [x] A coluna de entrada com fuso ou duração não impede a gravação (`test_colunas_de_entrada_com_fuso_e_duracao_nao_impedem_a_gravacao`).
+- [x] O retorno de carro volta como era (`test_retomada_devolve_a_resposta_sem_outra_chamada`).
+- [x] O caractere que o XML não aceita vira espaço, com aviso, na entrada, na resposta, em `_error_details`, nos nomes de coluna e no objeto que vira texto (`test_caractere_que_o_xlsx_nao_aceita_vira_espaco`, `test_erro_com_caractere_de_controle_chega_ao_arquivo`, `test_objeto_que_vira_texto_perde_so_o_caractere_de_controle`).
+- [x] O texto acima de 32.767 caracteres é cortado com um aviso só (`test_texto_longo_e_cortado_com_um_aviso_so`, `test_texto_longo_cortado_por_blocos_e_igual_ao_da_gravacao_inteira`).
+- [x] A resposta inteira acima de 2**53 é arredondada com aviso (`test_inteiro_acima_do_double_volta_arredondado_com_aviso`).
+- [x] A gravação que falha não estraga a seguinte (`test_gravacao_que_falha_nao_estraga_a_seguinte`).
+
+Limites conhecidos, cada um com teste:
+
+- O texto cortado volta cortado, e a retomada recusa a lista, o dict ou o modelo aninhado cujo JSON foi cortado (`test_estrutura_cortada_e_recusada_na_retomada`). Dividir o texto em várias células mudaria o formato do arquivo.
+- O hash da entrada é o do texto inteiro: o DataFrame original retoma o checkpoint, e o relido do arquivo, com o texto cortado, é outra entrada (`test_texto_longo_da_entrada_retoma_do_original_e_nao_do_relido`).
+- O `Literal`, o `Enum` e o `pattern` que não aceitam o espaço posto no lugar do caractere são recusados na retomada (`test_limite_do_campo_que_recusa_o_espaco`).
+- Os nomes de coluna que só diferem no caractere trocado ficam iguais no arquivo, e a retomada pode trocar ou perder a resposta deles (`test_limite_dos_nomes_que_so_diferem_no_caractere_trocado`).
+- No campo `Any`, ou de união, com caractere ilegal no próprio nome, o texto gravado entre aspas volta com elas (`test_limite_do_campo_de_nome_trocado_que_volta_com_as_aspas`).
+- O surrogate solto dentro de lista ou dict faz a gravação falhar no pandas 3, com aviso, antes de chegar ao XLSX (`test_limite_do_surrogate_solto_dentro_de_lista`).
+- Voltam diferentes, sem aviso: a data com fuso e a duração num campo `Any` ou numa união com `str`, e a duração negativa, em texto; o microssegundo da data sem fuso, arredondado ao milissegundo; o float com mais de 16 dígitos significativos, arredondado; e o `bytes`, em texto (`test_limite_do_valor_que_volta_diferente`).
+- O inteiro que não cabe num double, acima de cerca de 1,8e308, faz a gravação falhar, com aviso (`test_limite_do_numero_que_o_xlsx_nao_escreve`).
+- A planilha guarda 1.048.576 linhas, com o cabeçalho; acima disso, toda gravação falha, com aviso (`test_limite_de_linhas_da_planilha`).
+
 ### Suíte de testes
 
 Os testes ficam em `tests/`, com as fixtures comuns em `tests/conftest.py` e os auxiliares compartilhados em módulos `tests/auxiliares_de_*.py` (`auxiliares_de_busca.py`, `auxiliares_de_caixa.py`, `auxiliares_de_execucao.py`, `auxiliares_de_interrupcao.py` e `auxiliares_de_recursos.py`). A fixture `autouse` `_sem_validacao_de_dependencias` do `conftest.py` desliga o preflight de dependências (`validate_provider_dependencies` e `validate_search_dependencies`) em `core.dataframeit`: os testes das próprias validações chamam as funções de `dataframeit.errors` direto, e os que conferem a chamada pelo core instalam o próprio mock sobre o da fixture.

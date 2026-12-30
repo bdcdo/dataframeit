@@ -10,6 +10,7 @@ import zlib
 from contextlib import suppress
 from decimal import Decimal
 from io import BytesIO
+from operator import is_not
 from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, NamedTuple
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
@@ -42,17 +43,15 @@ _DEFLATE_END = b"\x03\x00"
 # ele, vão a um arquivo que ninguém lê.
 _ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
-_DATED = (dt.date, dt.timedelta)
+# O tamanho máximo do texto de uma célula, que é limite do Excel.
+_MAX_TEXT = 32_767
+# A partir dele, o double não distingue dois inteiros vizinhos.
+_EXACT_INT = 2**53
+
 # O Decimal fora de coluna que `render` põe em texto sai como número ou como
-# texto conforme haja um NaN na coluna inteira. A data com hora e a duração, ao
-# contrário do CSV, são formatadas célula a célula.
-_CELL_TYPES = (CELL_TYPES - {Decimal}) | {
-    dt.datetime,
-    dt.timedelta,
-    pd.Timestamp,
-    pd.Timedelta,
-    type(pd.NaT),
-}
+# texto conforme haja um NaN na coluna inteira. A data com hora, ao contrário do
+# CSV, é formatada célula a célula.
+_CELL_TYPES = (CELL_TYPES - {Decimal}) | {dt.datetime, pd.Timestamp, type(pd.NaT)}
 
 
 class _Piece(NamedTuple):
@@ -73,6 +72,17 @@ class _Written(NamedTuple):
     pieces: list[_Piece]
 
 
+class Losses(NamedTuple):
+    """As colunas em que o arquivo não guarda algum valor como ele é."""
+
+    # Algum caractere virou espaço (`legal_text`).
+    replaced: set[str]
+    # Algum texto passou de `_MAX_TEXT` e foi cortado.
+    cut: set[str]
+    # Algum inteiro passou de `_EXACT_INT`, e o arquivo o guarda arredondado.
+    rounded: set[str]
+
+
 def legal_text(text: str) -> str:
     """O texto como o XLSX o guarda, com espaço no lugar de cada caractere que ele não aceita."""
     return _ILLEGAL.sub(" ", text)
@@ -91,14 +101,14 @@ class XlsxPatcher:
 
     Como no `CsvPatcher`, a lista alterada no lugar depois de gravada não é vista.
 
-    `replaced` junta as colunas em que algum caractere virou espaço (`legal_text`).
+    `losses` junta as colunas com valor que o arquivo não guarda como ele é, e
+    `warned`, as perdas de que a execução já avisou.
     """
 
     def __init__(self) -> None:
         self._last: _Written | None = None
-        self.replaced: set[str] = set()
-        # Se a execução já avisou da troca.
-        self.warned = False
+        self.losses = Losses(set(), set(), set())
+        self.warned: set[str] = set()
 
     def write(
         self, df: pd.DataFrame, tmp: Path, render: Callable[[pd.DataFrame], pd.DataFrame]
@@ -108,9 +118,10 @@ class XlsxPatcher:
         def legal(part: pd.DataFrame) -> pd.DataFrame:
             # Antes do `render`, que põe entre aspas o texto que o leitor trocaria:
             # "\x0b123" vira " 123", que se lê como número. Depois, para as
-            # colunas que não são de objetos e o que o JSON não escapa.
-            part = _legal_cells(part, self.replaced, objects_only=True)
-            return _legal_header(_legal_cells(render(part), self.replaced), self.replaced)
+            # colunas que não são de objetos, o que o JSON não escapa e o corte,
+            # que conta com as aspas e o JSON.
+            frame = render(_legal_values(part, self.losses))
+            return _legal_header(_legal_texts(frame, self.losses), self.losses)
 
         last, self._last = self._last, None
         written = None
@@ -127,36 +138,105 @@ class XlsxPatcher:
             self._last = written
 
 
-def _legal_cells(
-    frame: pd.DataFrame, replaced: set[str], *, objects_only: bool = False
+def _legal_values(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
+    """`frame` com `legal_text` nas colunas de objetos e, em texto, a data que o XLSX não guarda."""
+
+    def legal(name: str, value: object) -> object:
+        if isinstance(value, str):
+            return _legal_or_same(name, value, losses)
+        if isinstance(value, int) and abs(value) > _EXACT_INT:
+            losses.rounded.add(name)
+        return _date_text(value) if _needs_text(value) else value
+
+    return _map_columns(
+        frame,
+        legal,
+        lambda dtype: (
+            is_object_dtype(dtype)
+            or isinstance(dtype, pd.DatetimeTZDtype)
+            or getattr(dtype, "kind", None) == "m"
+        ),
+    )
+
+
+def _legal_texts(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
+    """`frame`, já como o checkpoint o grava, com todo texto dentro do que a célula aceita."""
+
+    def legal(name: str, value: object) -> object:
+        if type(value) in _CELL_TYPES and not isinstance(value, str):
+            return value
+        # O pandas grava o str() do objeto que não conhece, como um Path.
+        text = value if isinstance(value, str) else str(value)
+        stored = _legal_or_same(name, text, losses)
+        if len(stored) > _MAX_TEXT:
+            losses.cut.add(name)
+            stored = stored[:_MAX_TEXT]
+        return value if stored is text else stored
+
+    return _map_columns(
+        frame,
+        legal,
+        lambda dtype: (
+            is_object_dtype(dtype)
+            or is_string_dtype(dtype)
+            or isinstance(dtype, pd.CategoricalDtype)
+        ),
+    )
+
+
+def _map_columns(
+    frame: pd.DataFrame,
+    convert: Callable[[str, object], object],
+    chosen: Callable[[object], bool],
 ) -> pd.DataFrame:
-    """`frame` com `legal_text` em cada célula de texto, somando a `replaced` as colunas trocadas."""
+    """`frame` com `convert` em cada célula das colunas de dtype `chosen`."""
     out = frame.copy(deep=False)
     for name, dtype in frame.dtypes.items():
-        if not is_object_dtype(dtype) and (
-            objects_only or not (is_string_dtype(dtype) or isinstance(dtype, pd.CategoricalDtype))
-        ):
+        if not chosen(dtype):
             continue
         values = frame[name].tolist()
-        illegal = [
-            row
-            for row, value in enumerate(values)
-            if isinstance(value, str) and _ILLEGAL.search(value)
-        ]
-        if illegal:
-            for row in illegal:
-                values[row] = legal_text(values[row])
-            out[name] = pd.Series(values, index=frame.index, dtype=object)
-            replaced.add(str(name))
+        converted = [convert(str(name), value) for value in values]
+        if any(map(is_not, converted, values)):
+            out[name] = pd.Series(converted, index=frame.index, dtype=object)
     return out
 
 
-def _legal_header(frame: pd.DataFrame, replaced: set[str]) -> pd.DataFrame:
+def _legal_or_same(name: str, text: str, losses: Losses) -> str:
+    """`legal_text(text)`, ou o próprio objeto quando não há o que trocar."""
+    if not _ILLEGAL.search(text):
+        return text
+    losses.replaced.add(name)
+    return legal_text(text)
+
+
+def _needs_text(value: object) -> bool:
+    """Se o XLSX recusa a data ou a hora, ou a devolve outra coisa.
+
+    Ele recusa o fuso, guarda a duração como fração de dia e conta os dias a
+    partir de 30/12/1899: essa data e a seguinte voltam como hora.
+    """
+    return (
+        isinstance(value, dt.timedelta)
+        or getattr(value, "tzinfo", None) is not None
+        or (
+            isinstance(value, dt.date)
+            and (value.year, value.month) == (1899, 12)
+            and value.day >= 30  # noqa: PLR2004 (ver a docstring)
+        )
+    )
+
+
+def _date_text(value: object) -> str:
+    """O texto da data, da hora ou da duração que o JSON do checkpoint também usa."""
+    return str(value.to_pytimedelta() if isinstance(value, pd.Timedelta) else value)
+
+
+def _legal_header(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
     """`frame` com `legal_text` nos nomes de coluna."""
     illegal = {name for name in frame.columns if isinstance(name, str) and _ILLEGAL.search(name)}
     if not illegal:
         return frame
-    replaced |= illegal
+    losses.replaced.update(illegal)
     return frame.set_axis(
         [legal_text(name) if name in illegal else name for name in frame.columns], axis=1
     )
@@ -192,7 +272,7 @@ def _patch(
 
 
 def _first_dated_rows(df: pd.DataFrame) -> list[int]:
-    """As linhas que trazem a primeira data ou duração de cada coluna.
+    """As linhas que trazem a primeira data de cada coluna que o arquivo guarda como data.
 
     O openpyxl numera os formatos na ordem em que aparecem na planilha, e entre
     essas linhas está a primeira de cada formato.
@@ -203,13 +283,20 @@ def _first_dated_rows(df: pd.DataFrame) -> list[int]:
         if is_object_dtype(column.dtype):
             # Sem o isna, que no pandas 2 acusa o Decimal NaN sinalizador. O NaT é um datetime.
             values = column.tolist()
-            kinds = {kind for kind in set(map(type, values)) if issubclass(kind, _DATED)}
-            kinds.discard(type(pd.NaT))
-            if kinds:
-                rows.add(next(row for row, value in enumerate(values) if type(value) in kinds))
+            kinds = {kind for kind in set(map(type, values)) if issubclass(kind, dt.date)}
+            for kind in kinds - {type(pd.NaT)}:
+                stored = (
+                    row
+                    for row, value in enumerate(values)
+                    if type(value) is kind and not _needs_text(value)
+                )
+                rows.update(itertools.islice(stored, 1))
+            continue
+        # A coluna com fuso vai inteira como texto.
+        if isinstance(column.dtype, pd.DatetimeTZDtype):
             continue
         first = np.flatnonzero(column.notna())[:1].tolist()
-        if first and isinstance(column.iloc[first[0]], _DATED):
+        if first and isinstance(column.iloc[first[0]], dt.date):
             rows.update(first)
     return sorted(rows)
 
@@ -227,10 +314,10 @@ def _holds_decimal_nan(columns: list[pd.Series]) -> bool:
 def _workbook(frame: pd.DataFrame, start: int = 0) -> dict[str, bytes]:
     """Os arquivos do XLSX de `frame`, com a primeira linha no lugar da linha `start` da tabela.
 
-    O openpyxl toma por fórmula todo texto que começa com "=", e o leitor do
-    pandas devolve vazia a célula de fórmula, que nunca foi calculada. O
-    checkpoint não grava fórmula: toda célula que o openpyxl marcou assim é
-    texto da execução ou da entrada, e volta a ser texto.
+    O openpyxl toma por fórmula todo texto que começa com "=" e por erro o texto
+    igual a um código do Excel, como "#N/A", e o leitor do pandas devolve vazias
+    as duas células. O checkpoint não grava fórmula nem erro: toda célula que o
+    openpyxl marcou assim é texto da execução ou da entrada, e volta a ser texto.
     """
     from openpyxl.writer.excel import ExcelWriter  # noqa: PLC0415 (dependência opcional)
 
@@ -240,13 +327,18 @@ def _workbook(frame: pd.DataFrame, start: int = 0) -> dict[str, bytes]:
     frame.to_excel(writer, index=False, startrow=start)
     for row in next(iter(writer.sheets.values())).iter_rows(min_row=start + 1):
         for cell in row:
-            if cell.data_type == "f":
+            if cell.data_type in {"f", "e"}:
                 cell.data_type = "s"
     # Em arquivo, o XML sem compressão não fica duas vezes na memória.
     with TemporaryFile() as file:
-        ExcelWriter(writer.book, ZipFile(file, "w", ZIP_STORED)).save()
+        # O `save` fecha o zip só quando dá certo.
+        with ZipFile(file, "w", ZIP_STORED) as target:
+            ExcelWriter(writer.book, target).save()
         with ZipFile(file) as archive:
-            return {name: archive.read(name) for name in archive.namelist()}
+            members = {name: archive.read(name) for name in archive.namelist()}
+    # Sem o lxml, o retorno de carro sai cru, e todo leitor de XML o troca por "\n".
+    members[_SHEET] = members[_SHEET].replace(b"\r", b"&#13;")
+    return members
 
 
 def _row_at(sheet: bytes, row: int, begin: int = 0) -> int:

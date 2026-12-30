@@ -15,6 +15,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
+- O checkpoint XLSX grava como texto, que a retomada devolve ao tipo do campo, os valores que o formato recusava ou trocava. A data e a hora com fuso faziam falhar todas as gravações da execução, também numa coluna de entrada; a duração voltava como fração de dia; as datas de 30 e 31/12/1899 eram recusadas na retomada; e o texto igual a um código de erro do Excel, como `#N/A` ou `#DIV/0!`, voltava vazio. O retorno de carro (`\r`) volta como era, e o objeto que não é texto, como um `Path`, com caractere de controle não impede mais a gravação. (#NNN)
+- O checkpoint XLSX avisa, uma vez por execução e com as colunas afetadas, quando corta o texto acima de 32.767 caracteres, no lugar do aviso genérico do pandas, e quando arredonda uma resposta inteira acima de 2**53. (#NNN)
 - Um caractere de controle numa célula, como `\x02` no texto de entrada ou `\x0b` na resposta, fazia falhar todas as gravações do checkpoint XLSX da execução. O arquivo guarda um espaço no lugar dele e dos demais que o XML não aceita, inclusive nos nomes de coluna, com um aviso por execução; o DataFrame devolvido mantém o texto original. (#483)
 - No `claude_code`, um `@caminho` no texto da linha anexava ao prompt o conteúdo do arquivo local, e a barra no começo do prompt virava comando do CLI. O prompt vai como veio, inclusive o `@caminho` escrito no template, com o CLI 2.1.248 ou posterior, que o SDK atual já traz. (#481)
 
