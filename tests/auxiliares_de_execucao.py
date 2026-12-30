@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
+import pytest
+from pydantic import create_model
 from typing_extensions import override
 
 from dataframeit import dataframeit
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from pathlib import Path
 
     from pydantic import BaseModel
 
@@ -79,6 +82,75 @@ def roda_com_llm(
     entrada = (df.clone() if hasattr(df, "clone") else df.copy()) if copiar else df
     with patch("dataframeit.core.call_langchain", side_effect=llm):
         return dataframeit(entrada, questions=modelo, prompt=prompt, **kwargs)
+
+
+def responde_com(**campos: Any) -> Callable[..., dict[str, Any]]:
+    """LLM falso que responde sempre `campos`; o valor que é função recebe o texto da linha."""
+
+    def llm(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        return {
+            "data": {k: (v(texto) if callable(v) else v) for k, v in campos.items()},
+            "usage": None,
+        }
+
+    return llm
+
+
+def executa_com_checkpoint(  # noqa: PLR0913 (as opções que os testes variam)
+    entrada: pd.DataFrame,
+    ckpt: Path,
+    responde: Callable[..., dict[str, Any]],
+    *,
+    modelo: type[BaseModel],
+    workers: int = 1,
+    coluna: str = "texto",
+    lote: int = 5,
+) -> tuple[pd.DataFrame, int]:
+    """A saída e o número de chamadas ao LLM simulado."""
+    llm = Mock(side_effect=responde)
+    # A execução preenche o DataFrame do pandas no lugar, e a retomada parte do original.
+    saida = roda_com_llm(
+        entrada,
+        llm,
+        modelo,
+        prompt="Extraia",
+        copiar=True,
+        text_column=coluna,
+        batch_size=lote,
+        checkpoint_path=ckpt,
+        parallel_requests=workers,
+        max_retries=1,
+    )
+    return saida, llm.call_count
+
+
+def executa_e_retoma(
+    ckpt: Path, tipo: Any, *valores: object, linhas: int = 12, lote: int = 5
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """A saída de uma execução direta e a da retomada de outra que caiu na última linha.
+
+    As linhas recebem os `valores` em rodízio, e a retomada só pode chamar o
+    LLM pela linha que faltou.
+    """
+    modelo = create_model("Modelo", c=(tipo, ...))
+    entrada = pd.DataFrame({"texto": [f"linha {i}" for i in range(linhas)]})
+    caiu = False
+
+    def responde(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        nonlocal caiu
+        numero = int(texto.removeprefix("linha "))
+        if numero == linhas - 1 and not caiu:
+            caiu = True
+            raise KeyboardInterrupt
+        return {"data": {"c": valores[numero % len(valores)]}, "usage": None}
+
+    with pytest.raises(KeyboardInterrupt):
+        executa_com_checkpoint(entrada, ckpt, responde, modelo=modelo, lote=lote)
+    retomada, chamadas = executa_com_checkpoint(entrada, ckpt, responde, modelo=modelo, lote=lote)
+    assert chamadas == 1
+    outro = ckpt.with_name(f"outro{ckpt.suffix}")
+    direta, _ = executa_com_checkpoint(entrada, outro, responde, modelo=modelo, lote=lote)
+    return direta, retomada
 
 
 def executa_com_chat(

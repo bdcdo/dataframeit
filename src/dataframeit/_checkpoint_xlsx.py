@@ -10,7 +10,6 @@ import zlib
 from contextlib import suppress
 from decimal import Decimal
 from io import BytesIO
-from operator import is_not
 from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, NamedTuple
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
@@ -18,15 +17,16 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_object_dtype, is_string_dtype
-from pydantic import TypeAdapter
 
 from ._checkpoint_csv import (
     BLOCK_ROWS,
     CELL_TYPES,
     CannotPatchError,
     comparable,
+    date_text,
     dirty_blocks,
     independent_cells,
+    map_columns,
     snapshot,
 )
 
@@ -147,9 +147,9 @@ def _legal_values(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
             return _legal_or_same(name, value, losses)
         if isinstance(value, int) and _is_rounded(value):
             losses.rounded.add(name)
-        return _date_text(value) if _needs_text(value) else value
+        return date_text(value) if _needs_text(value) else value
 
-    return _map_columns(
+    return map_columns(
         frame,
         legal,
         lambda dtype: (
@@ -174,7 +174,7 @@ def _legal_texts(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
             stored = stored[:_MAX_TEXT]
         return value if stored is text else stored
 
-    return _map_columns(
+    return map_columns(
         frame,
         legal,
         lambda dtype: (
@@ -183,23 +183,6 @@ def _legal_texts(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:
             or isinstance(dtype, pd.CategoricalDtype)
         ),
     )
-
-
-def _map_columns(
-    frame: pd.DataFrame,
-    convert: Callable[[str, object], object],
-    chosen: Callable[[object], bool],
-) -> pd.DataFrame:
-    """`frame` com `convert` em cada célula das colunas de dtype `chosen`."""
-    out = frame.copy(deep=False)
-    for name, dtype in frame.dtypes.items():
-        if not chosen(dtype):
-            continue
-        values, label = frame[name].tolist(), str(name)
-        converted = [convert(label, value) for value in values]
-        if any(map(is_not, converted, values)):
-            out[name] = pd.Series(converted, index=frame.index, dtype=object)
-    return out
 
 
 def _legal_or_same(name: str, text: str, losses: Losses) -> str:
@@ -230,19 +213,6 @@ def _needs_text(value: object) -> bool:
             and value.day >= 30  # noqa: PLR2004 (ver a docstring)
         )
     )
-
-
-def _date_text(value: object) -> str:
-    """O texto da data, da hora ou da duração que o JSON do checkpoint também usa.
-
-    A duração negativa vai na forma ISO: o pydantic lê "-1 day, 21:00:00", que
-    são 3 horas negativas, como 45.
-    """
-    if isinstance(value, pd.Timedelta):
-        value = value.to_pytimedelta()
-    if isinstance(value, dt.timedelta) and value < dt.timedelta():
-        return TypeAdapter(dt.timedelta).dump_python(value, mode="json")
-    return str(value)
 
 
 def _legal_header(frame: pd.DataFrame, losses: Losses) -> pd.DataFrame:

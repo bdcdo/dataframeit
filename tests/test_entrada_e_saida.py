@@ -16,6 +16,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 import pytest
+from auxiliares_de_execucao import responde_com as _responde
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -129,16 +130,6 @@ class _DataEQuantidade(BaseModel):
 
 class _ComDict(BaseModel):
     extra: dict[str, int]
-
-
-def _responde(**campos):
-    def call_langchain(text, *args, **kwargs):
-        return {
-            "data": {k: (v(text) if callable(v) else v) for k, v in campos.items()},
-            "usage": None,
-        }
-
-    return call_langchain
 
 
 def _responde_em_sequencia(*respostas):
