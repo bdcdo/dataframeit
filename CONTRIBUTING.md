@@ -406,7 +406,7 @@ O CSV guarda só texto, e o que ele perde é o tipo: a retomada devolve ao tipo 
 
 Estado-alvo:
 
-- A resposta gravada volta igual e no tipo do campo, sem outra chamada ao LLM. O que o texto não distingue volta em texto, e nunca como outro valor do mesmo tipo.
+- A resposta gravada volta igual e no tipo do campo, sem outra chamada ao LLM. O que o texto não distingue volta em texto.
 - O texto da data e da duração de uma resposta depende só da célula.
 - A gravação por blocos dá o mesmo arquivo da inteira, que é o `to_csv` das células já convertidas.
 
@@ -416,14 +416,15 @@ Definição de pronto (testes em `tests/test_checkpoint_csv.py`):
 - [x] A data com hora, também à meia-noite, com milissegundo exato, com fuso e ao lado de outra resolução, e a duração vão no texto que a retomada reconhece e voltam ao tipo do campo, inclusive com `strict=True` (`test_data_e_duracao_vao_em_texto_na_gravacao_inteira_e_na_por_blocos`, `test_retomada_devolve_a_resposta_sem_outra_chamada`).
 - [x] Voltam como eram a data antiga, a hora com fuso, o inteiro de qualquer tamanho, o float, o retorno de carro, os caracteres de controle, o texto longo e o que parece fórmula ou erro do Excel, soltos ou em lista (`test_retomada_devolve_a_resposta_sem_outra_chamada`), e o texto de `_error_details` (`test_erro_com_caractere_de_controle_volta_como_era`).
 - [x] As colunas de entrada de data, fuso, duração e categoria e os caracteres de controle na entrada e nos nomes de coluna não impedem a gravação nem a retomada (`test_colunas_de_entrada_nao_impedem_a_gravacao_nem_a_retomada`).
-- [x] O arquivo com a data e a duração no formato do pandas continua retomável, e a data volta em texto (`test_arquivo_com_a_data_no_formato_do_pandas_e_retomado`).
+- [x] O arquivo com a data e a duração no formato do pandas continua retomável, e as duas voltam em texto (`test_arquivo_com_a_data_no_formato_do_pandas_e_retomado`).
 - [x] A gravação que não chega ao fim não estraga a seguinte (`test_gravacao_que_nao_chegou_ao_fim_e_seguida_de_uma_inteira`).
 
 Limites conhecidos, cada um com teste:
 
-- Voltam em texto, sem aviso: a data e a duração num campo `Any` ou numa união com `str`; a data à meia-noite em `Union[date, datetime]` e a data sem hora em `Union[datetime, date]`; o número ao lado de uma data em união sem `str`, como `Union[int, date]`; a duração negativa, em ISO 8601 (`-PT3H`), e dentro de lista ou dict, na forma do Python (`-1 day, 21:00:00`); a data com nanossegundo do pandas; e o `bytes` (`test_limite_do_valor_que_volta_diferente`).
-- São recusados na retomada a data cujo fuso tem segundos no deslocamento, que o pydantic não lê, e o `Enum` cujo valor é uma data ou uma duração (`test_limite_do_valor_que_a_retomada_recusa`). O pydantic só aceita nesse `Enum` o próprio objeto, e não o texto que um LLM devolve.
+- Voltam em texto, sem aviso: a data e a duração num campo `Any` ou numa união com `str`; a data à meia-noite em `Union[date, datetime]` e a data sem hora em `Union[datetime, date]`; o número ao lado de uma data em união sem `str`, como `Union[int, date]`; a duração negativa, em ISO 8601 (`-PT3H`), e dentro de lista ou dict, na forma do Python (`-1 day, 21:00:00`); a data com nanossegundo do pandas; e o `bytes`. A duração com nanossegundo do pandas volta arredondada ao microssegundo (`test_limite_do_valor_que_volta_diferente`).
+- São recusados na retomada a data cujo fuso tem segundos no deslocamento, que o pydantic não lê; a duração negativa num campo com `strict=True`, e em qualquer campo no arquivo com o formato do pandas; e o `Enum` cujo valor é uma data ou uma duração, no qual o pydantic só aceita o próprio objeto, e não o texto que um LLM devolve (`test_limite_do_valor_que_a_retomada_recusa`).
 - O surrogate solto numa resposta ou numa mensagem de erro faz a gravação falhar, com aviso, porque o UTF-8 não o aceita (`test_texto_que_o_utf8_recusa_da_o_erro_da_gravacao_inteira`). O DataFrame devolvido traz todas as respostas.
+- Com dois nomes de coluna iguais na entrada, nenhuma gravação é feita, com aviso, como nos outros formatos (`test_limite_do_nome_de_coluna_repetido`).
 - O leitor tira a marca de ordem de bytes (`U+FEFF`) do começo do arquivo: a primeira coluna da entrada com ela no nome e o resto igual ao nome de um campo toma o lugar da resposta na retomada (`test_limite_da_primeira_coluna_com_a_marca_de_ordem_de_bytes`).
 - A coluna de `time`, de objeto que o pandas não conhece ou de `Enum` de data é gravada inteira a cada vez, sem reaproveitar blocos (`test_retomada_devolve_a_resposta_sem_outra_chamada`, `test_enum_de_datetime_na_resposta_mantem_a_gravacao_do_pandas`).
 

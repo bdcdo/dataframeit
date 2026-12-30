@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import math
 from decimal import Decimal
+from enum import Enum
 from operator import is_not
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -28,6 +29,8 @@ _COPY_BYTES = 1 << 20
 # `_times_as_text`, como o de um Enum, fica de fora: o pandas formata a coluna
 # inteira pela resolução e pela hora de todas as células.
 CELL_TYPES = frozenset({str, int, float, bool, type(None), dt.date, Decimal})
+
+_DURATION = TypeAdapter(dt.timedelta)
 
 
 class _Written(NamedTuple):
@@ -161,17 +164,20 @@ def _times_as_text(frame: pd.DataFrame) -> pd.DataFrame:
 
     O pandas as formataria pela coluna inteira, num texto que a retomada não
     reconhece: sem a hora, se todas são meia-noite, ou com "0 days" na duração.
-    O NaT, que também é um datetime, fica como está e vai como célula vazia.
+    O NaT, que também é um datetime, fica como está e vai como célula vazia, e o
+    Enum, que pode herdar de datetime, fica para `render`, que o troca pelo valor.
     """
-    return map_columns(
-        frame,
-        lambda _, value: (
-            date_text(value)
-            if isinstance(value, (dt.datetime, dt.timedelta)) and value is not pd.NaT
-            else value
-        ),
-        is_object_dtype,
-    )
+
+    def as_text(_name: str, value: object) -> object:
+        if (
+            isinstance(value, (dt.datetime, dt.timedelta))
+            and value is not pd.NaT
+            and not isinstance(value, Enum)
+        ):
+            return date_text(value)
+        return value
+
+    return map_columns(frame, as_text, is_object_dtype)
 
 
 def map_columns(
@@ -200,7 +206,7 @@ def date_text(value: object) -> str:
     if isinstance(value, pd.Timedelta):
         value = value.to_pytimedelta()
     if isinstance(value, dt.timedelta) and value < dt.timedelta():
-        return TypeAdapter(dt.timedelta).dump_python(value, mode="json")
+        return _DURATION.dump_python(value, mode="json")
     return str(value)
 
 

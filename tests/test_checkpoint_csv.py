@@ -562,16 +562,22 @@ def test_erro_com_caractere_de_controle_volta_como_era(tmp_path: Path) -> None:
     assert "resposta \x02\x00\r inválida" in read_df(ckpt).loc[0, "_error_details"]
 
 
-def test_arquivo_com_a_data_no_formato_do_pandas_e_retomado(tmp_path: Path) -> None:
-    """A data que o pandas grava sem a hora volta em texto, sem chamar o LLM de novo."""
+@pytest.mark.parametrize(
+    ("tipo", "valor", "relido"),
+    [
+        (dt.datetime, dt.datetime(2026, 1, 2), "2026-01-02"),  # noqa: DTZ001
+        (dt.timedelta, dt.timedelta(hours=3), "0 days 03:00:00"),
+    ],
+    ids=["data", "duracao"],
+)
+def test_arquivo_com_a_data_no_formato_do_pandas_e_retomado(
+    tmp_path: Path, tipo: Any, valor: object, relido: str
+) -> None:
+    """O texto que a retomada não reconhece volta como está, sem chamar o LLM de novo."""
     with patch.object(_checkpoint_csv, "_times_as_text", side_effect=lambda frame: frame):
-        _, retomada = executa_e_retoma(
-            tmp_path / "ckpt.csv",
-            dt.datetime,
-            dt.datetime(2026, 1, 2),  # noqa: DTZ001
-        )
+        _, retomada = executa_e_retoma(tmp_path / "ckpt.csv", tipo, valor)
 
-    assert retomada.loc[0, "c"] == "2026-01-02"
+    assert retomada.loc[0, "c"] == relido
 
 
 _MEIA_NOITE = dt.datetime(2026, 1, 2)  # noqa: DTZ001
@@ -613,6 +619,12 @@ _MEIA_NOITE = dt.datetime(2026, 1, 2)  # noqa: DTZ001
             "2026-01-02 03:04:05.123456789",
             id="nanossegundo",
         ),
+        pytest.param(
+            dt.timedelta,
+            [pd.Timedelta(1500, "ns")],
+            dt.timedelta(microseconds=2),
+            id="duracao-com-nanossegundo",
+        ),
         pytest.param(bytes, [b"abc"], "b'abc'", id="bytes"),
     ],
 )
@@ -624,6 +636,16 @@ def test_limite_do_valor_que_volta_diferente(
     assert direta.loc[0, "c"] == valores[0]
     assert retomada.loc[0, "c"] == relido
     assert type(retomada.loc[0, "c"]) is type(relido)
+
+
+def test_enum_que_herda_de_datetime_vai_pelo_valor(tmp_path: Path) -> None:
+    class Marco(dt.datetime, Enum):
+        INICIO = 2026, 1, 2
+
+    df = pd.DataFrame({"a": pd.Series([Marco.INICIO], dtype=object)})
+    core._save_checkpoint(df, tmp_path / "ckpt.csv")
+
+    assert (tmp_path / "ckpt.csv").read_text() == "a\n2026-01-02\n"
 
 
 class _Dia(Enum):
@@ -640,6 +662,11 @@ class _Dia(Enum):
             ),
             id="fuso-com-segundos",
         ),
+        pytest.param(
+            Annotated[dt.timedelta, Field(strict=True)],
+            dt.timedelta(hours=-3),
+            id="duracao-negativa-em-campo-estrito",
+        ),
         pytest.param(_Marco, _Marco.INICIO, id="enum-de-data-hora"),
         pytest.param(_Dia, _Dia.INICIO, id="enum-de-data"),
     ],
@@ -647,6 +674,22 @@ class _Dia(Enum):
 def test_limite_do_valor_que_a_retomada_recusa(tmp_path: Path, tipo: Any, valor: object) -> None:
     with pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"):
         executa_e_retoma(tmp_path / "ckpt.csv", tipo, valor)
+
+
+def test_limite_do_nome_de_coluna_repetido(tmp_path: Path) -> None:
+    entrada = pd.DataFrame([["a", 1, 2]], columns=["texto", "x", "x"])
+    ckpt = tmp_path / "ckpt.csv"
+
+    def responde(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        return {"data": {"c": "resposta"}, "usage": None}
+
+    with pytest.warns(UserWarning, match="Falha ao gravar o checkpoint"):
+        saida, _ = executa_com_checkpoint(
+            entrada, ckpt, responde, modelo=create_model("Modelo", c=(str, ...))
+        )
+
+    assert saida["c"].tolist() == ["resposta"]
+    assert not ckpt.exists()
 
 
 def test_limite_da_primeira_coluna_com_a_marca_de_ordem_de_bytes(tmp_path: Path) -> None:
