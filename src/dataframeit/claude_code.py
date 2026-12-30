@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pydantic import ValidationError
@@ -40,7 +41,7 @@ from .llm import (
 from .utils import parse_json
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import AsyncIterator, Callable, Coroutine
 
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage
     from pydantic import BaseModel
@@ -49,6 +50,16 @@ T = TypeVar("T")
 
 # Variável do CLI do Claude Code com o número de novas tentativas do pedido à API.
 _MAX_RETRIES_ENV = "CLAUDE_CODE_MAX_RETRIES"
+
+# Variáveis do CLI que valem em toda linha. Sem a primeira, o CLI manda o prompt
+# inteiro num segundo pedido, só para dar título a uma sessão que ninguém reabre.
+# A segunda põe os marcadores do CLI na mesma validade de 5 minutos do marcador
+# de _user_message: na assinatura, os do CLI valem 1 hora, e a API não aceita um
+# marcador de 5 minutos antes de um de 1 hora.
+_ROW_ENV = {"CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1", "FORCE_PROMPT_CACHING_5M": "1"}
+
+# O começo do template até antes da última palavra, que não pode abrir com barra.
+_UP_TO_LAST_WORD = re.compile(r"(.*\S\s+)[^\s/]\S*\s*", re.DOTALL)
 
 
 def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
@@ -71,13 +82,57 @@ def _build_json_system_prompt(json_schema: dict[str, Any]) -> str:
     )
 
 
+def _fixed_prefix(user_prompt: str) -> str:
+    """A parte do template que se repete em toda linha e vai no bloco com cache.
+
+    Vai até antes da última palavra que precede ``{texto}``. Essa palavra abre o
+    bloco da linha porque o CLI anterior ao 2.1.248 lê como comando o bloco que
+    começa com ``/``, e o texto da linha pode começar assim. Devolve ``""`` quando
+    não há parte fixa a separar ou quando ``DISABLE_PROMPT_CACHING``, que só tira
+    os marcadores do CLI, está ligada.
+    """
+    if os.environ.get("DISABLE_PROMPT_CACHING", "").lower() in {"1", "true", "yes", "on"}:
+        return ""
+    prefix, placeholder, _ = user_prompt.partition("{texto}")
+    fixed = _UP_TO_LAST_WORD.fullmatch(prefix)
+    return fixed[1] if placeholder and fixed else ""
+
+
+async def _user_message(prompt: str, fixed_prefix: str) -> AsyncIterator[dict[str, Any]]:
+    """O prompt como mensagem do SDK, com a parte fixa marcada para o cache.
+
+    O CLI só marca o fim da mensagem, que inclui o texto da linha: sem um
+    marcador próprio, a parte fixa é gravada no cache em toda linha e nunca lida.
+    A API aceita quatro marcadores por pedido, e o CLI usa três, o que
+    ``tests/test_claude_code_cli_real.py`` confere no CLI instalado.
+
+    ``client_composed`` faz o CLI entregar o texto como veio. Sem ele, um
+    ``@caminho`` no texto da linha anexa ao prompt o arquivo local, e a barra no
+    começo vira comando. O CLI anterior ao 2.1.248 ignora o campo.
+    """
+    content: str | list[dict[str, Any]] = prompt
+    if fixed_prefix:
+        content = [
+            {"type": "text", "text": fixed_prefix, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": prompt[len(fixed_prefix) :]},
+        ]
+    yield {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": None,
+        "session_id": "",
+        "client_composed": True,
+    }
+
+
 async def _async_query(
-    prompt: str, options: ClaudeAgentOptions
+    prompt: str, fixed_prefix: str, options: ClaudeAgentOptions
 ) -> tuple[str, ResultMessage | None]:
     """Executa query assíncrona no claude-agent-sdk.
 
     Args:
         prompt: Prompt do usuário.
+        fixed_prefix: Começo do prompt que se repete em toda linha (``_fixed_prefix``).
         options: ClaudeAgentOptions configurado.
 
     Returns:
@@ -95,7 +150,7 @@ async def _async_query(
     result = None
 
     try:
-        async for message in query(prompt=prompt, options=options):
+        async for message in query(prompt=_user_message(prompt, fixed_prefix), options=options):
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):
@@ -237,6 +292,7 @@ def call_claude_code(
 
     # Construir prompt e schema
     prompt = build_prompt(user_prompt, text)
+    fixed_prefix = _fixed_prefix(user_prompt)
     json_schema = pydantic_model.model_json_schema()
     system_prompt = _build_json_system_prompt(json_schema)
 
@@ -273,8 +329,9 @@ def call_claude_code(
     # padrão) dentro de cada tentativa da linha; com 0, a única camada de nova
     # tentativa é o retry_with_backoff. A variável que o usuário já definiu no
     # ambiente prevalece; vazia, o CLI a trata como ausente.
+    options_kwargs["env"] = dict(_ROW_ENV)
     if os.environ.get(_MAX_RETRIES_ENV, "") == "":
-        options_kwargs["env"] = {_MAX_RETRIES_ENV: "0"}
+        options_kwargs["env"][_MAX_RETRIES_ENV] = "0"
 
     options = ClaudeAgentOptions(**options_kwargs)
 
@@ -288,7 +345,7 @@ def call_claude_code(
     def _call() -> dict[str, Any]:
         nonlocal spent
         response_text, result = _run_coroutine(
-            _async_query, _corrected_prompt(prompt, correction), options
+            _async_query, _corrected_prompt(prompt, correction), fixed_prefix, options
         )
         spent += getattr(result, "total_cost_usd", None) or 0
         attempt_usage = _usage_from_sdk(getattr(result, "usage", None))

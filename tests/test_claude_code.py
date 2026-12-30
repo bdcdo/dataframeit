@@ -132,6 +132,7 @@ def sdk_falso(monkeypatch):
 
     estado: dict[str, Any] = {
         "opcoes": [],
+        "mensagens_do_usuario": [],
         "prompts": [],
         "mensagens_do_sdk": [
             _AssistantMessageFalso(
@@ -143,7 +144,14 @@ def sdk_falso(monkeypatch):
 
     async def query_falsa(prompt, options):
         estado["opcoes"].append(options)
-        estado["prompts"].append(prompt)
+        # O SDK recebe um iterador com a mensagem do usuário; "prompts" guarda o
+        # texto dela, com os blocos juntos.
+        [mensagem_do_usuario] = [mensagem async for mensagem in prompt]
+        estado["mensagens_do_usuario"].append(mensagem_do_usuario)
+        conteudo = mensagem_do_usuario["message"]["content"]
+        estado["prompts"].append(
+            conteudo if isinstance(conteudo, str) else "".join(b["text"] for b in conteudo)
+        )
         # 'por_chamada' dá uma lista de mensagens a cada tentativa, em ordem.
         por_chamada = estado.get("por_chamada")
         mensagens = por_chamada.pop(0) if por_chamada else estado["mensagens_do_sdk"]
@@ -207,14 +215,82 @@ class TestTentativasDoCli:
 
         _chamar()
 
-        assert sdk_falso["opcoes"][0].kwargs["env"] == {"CLAUDE_CODE_MAX_RETRIES": "0"}
+        assert sdk_falso["opcoes"][0].kwargs["env"]["CLAUDE_CODE_MAX_RETRIES"] == "0"
 
     def test_variavel_definida_pelo_usuario_prevalece(self, sdk_falso, monkeypatch):
         monkeypatch.setenv("CLAUDE_CODE_MAX_RETRIES", "3")
 
         _chamar()
 
-        assert "env" not in sdk_falso["opcoes"][0].kwargs
+        assert "CLAUDE_CODE_MAX_RETRIES" not in sdk_falso["opcoes"][0].kwargs["env"]
+
+
+class TestParteFixaNoCache:
+    """A parte fixa do prompt vai num bloco com cache, e o texto da linha, no seguinte."""
+
+    @pytest.fixture(autouse=True)
+    def _sem_variavel_de_cache(self, monkeypatch):
+        monkeypatch.delenv("DISABLE_PROMPT_CACHING", raising=False)
+
+    @staticmethod
+    def _conteudo(sdk_falso, template, texto="texto da linha"):
+        call_claude_code(texto, SampleModel, template, _config_claude_code())
+        [mensagem] = sdk_falso["mensagens_do_usuario"]
+        assert mensagem["client_composed"] is True
+        return mensagem["message"]["content"]
+
+    @pytest.mark.parametrize(
+        ("template", "fixa", "da_linha"),
+        [
+            ("Classifique o texto:\n{texto}", "Classifique o ", "texto:\n/help"),
+            ("Leia {texto} e {texto}.", None, "Leia /help e /help."),
+            ("Agora leia {texto} e {texto}.", "Agora ", "leia /help e /help."),
+            # A palavra que abre o bloco da linha não pode começar com barra.
+            ("Abra o arquivo /{texto}", None, "Abra o arquivo //help"),
+            ("\n {texto}", None, "\n /help"),
+            ("\n Texto: {texto}", None, "\n Texto: /help"),
+            ("{texto}\n\nClassifique o texto.", None, "/help\n\nClassifique o texto."),
+            ("Sem marcador de texto", None, "Sem marcador de texto"),
+        ],
+    )
+    def test_corte_entre_a_parte_fixa_e_a_linha(self, sdk_falso, template, fixa, da_linha):
+        conteudo = self._conteudo(sdk_falso, template, "/help")
+
+        if fixa is None:
+            assert conteudo == da_linha
+        else:
+            assert conteudo == [
+                {"type": "text", "text": fixa, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": da_linha},
+            ]
+        assert sdk_falso["prompts"] == [template.replace("{texto}", "/help")]
+
+    @pytest.mark.parametrize(
+        ("valor", "marca"), [("1", False), ("True", False), ("0", True), ("off", True), ("", True)]
+    )
+    def test_cache_desligado_no_ambiente_tira_o_marcador(
+        self, sdk_falso, monkeypatch, valor, marca
+    ):
+        monkeypatch.setenv("DISABLE_PROMPT_CACHING", valor)
+
+        conteudo = self._conteudo(sdk_falso, "Classifique o texto: {texto}")
+
+        assert isinstance(conteudo, list) is marca
+
+    def test_correcao_mantem_a_parte_fixa_no_mesmo_bloco(self, sdk_falso):
+        sdk_falso["por_chamada"] = [_resposta("não é json"), _resposta_valida(0.2)]
+
+        with pytest.warns(UserWarning, match="Tentativa 1/2 falhou"):
+            call_claude_code(
+                "texto da linha",
+                SampleModel,
+                "Classifique o texto: {texto}",
+                replace(_config_claude_code(), max_retries=2),
+            )
+
+        primeiro, segundo = (m["message"]["content"] for m in sdk_falso["mensagens_do_usuario"])
+        assert segundo[0] == primeiro[0]
+        assert segundo[1]["text"].startswith(primeiro[1]["text"] + "\n\n")
 
 
 class TestOpcoesSemFerramentas:
