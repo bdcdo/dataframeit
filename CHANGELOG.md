@@ -15,7 +15,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Corrigido
 
-- Um caractere de controle numa célula, como `\x02` no texto de entrada ou `\x0b` na resposta, fazia falhar todas as gravações do checkpoint XLSX da execução. O arquivo guarda um espaço no lugar dele e dos demais que o XML não aceita, inclusive nos nomes de coluna, com um aviso por execução; o DataFrame devolvido mantém o texto original. (#NNN)
+- Um caractere de controle numa célula, como `\x02` no texto de entrada ou `\x0b` na resposta, fazia falhar todas as gravações do checkpoint XLSX da execução. O arquivo guarda um espaço no lugar dele e dos demais que o XML não aceita, inclusive nos nomes de coluna, com um aviso por execução; o DataFrame devolvido mantém o texto original. (#483)
 - No `claude_code`, um `@caminho` no texto da linha anexava ao prompt o conteúdo do arquivo local, e a barra no começo do prompt virava comando do CLI. O prompt vai como veio, inclusive o `@caminho` escrito no template, com o CLI 2.1.248 ou posterior, que o SDK atual já traz. (#481)
 
 - A credencial em `model_kwargs`, como `api_key` ou `azure_ad_token`, sai da assinatura do checkpoint, e a execução pode ser retomada com o token renovado ou outra chave. O checkpoint gravado com credencial em `model_kwargs` por uma versão anterior não é retomado. (#479)
