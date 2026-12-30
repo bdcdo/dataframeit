@@ -84,6 +84,18 @@ def roda_com_llm(
         return dataframeit(entrada, questions=modelo, prompt=prompt, **kwargs)
 
 
+def responde_com(**campos: Any) -> Callable[..., dict[str, Any]]:
+    """LLM falso que responde sempre `campos`; o valor que é função recebe o texto da linha."""
+
+    def llm(texto: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
+        return {
+            "data": {k: (v(texto) if callable(v) else v) for k, v in campos.items()},
+            "usage": None,
+        }
+
+    return llm
+
+
 def executa_com_checkpoint(  # noqa: PLR0913 (as opções que os testes variam)
     entrada: pd.DataFrame,
     ckpt: Path,

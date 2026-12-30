@@ -25,12 +25,13 @@ if TYPE_CHECKING:
 BLOCK_ROWS = 32
 _COPY_BYTES = 1 << 20
 
-# Tipos cujo texto no CSV depende só da célula. O datetime que resta depois de
-# `_times_as_text`, como o de um Enum, fica de fora: o pandas formata a coluna
-# inteira pela resolução e pela hora de todas as células.
+# Tipos cujo texto no CSV depende só da célula. O datetime fica de fora: o pandas
+# formata a coluna inteira pela resolução e pela hora de todas as células, e
+# `_times_as_text` já o pôs em texto.
 CELL_TYPES = frozenset({str, int, float, bool, type(None), dt.date, Decimal})
 
 _DURATION = TypeAdapter(dt.timedelta)
+_DAY = dt.timedelta(days=1)
 
 
 class _Written(NamedTuple):
@@ -160,22 +161,22 @@ class CannotPatchError(Exception):
 
 
 def _times_as_text(frame: pd.DataFrame) -> pd.DataFrame:
-    """`frame` com a data com hora e a duração das colunas de objetos em `date_text`.
+    """`frame` com a data com hora e a duração das colunas de objetos em texto.
 
     O pandas as formataria pela coluna inteira, num texto que a retomada não
     reconhece: sem a hora, se todas são meia-noite, ou com "0 days" na duração.
-    O NaT, que também é um datetime, fica como está e vai como célula vazia, e o
-    Enum, que pode herdar de datetime, fica para `render`, que o troca pelo valor.
+    O NaT, que também é um datetime, fica como está e vai como célula vazia.
     """
 
     def as_text(_name: str, value: object) -> object:
-        if (
-            isinstance(value, (dt.datetime, dt.timedelta))
-            and value is not pd.NaT
-            and not isinstance(value, Enum)
-        ):
-            return date_text(value)
-        return value
+        # `render` trocaria o Enum pelo valor, que voltaria a ser uma data.
+        stored = value.value if isinstance(value, Enum) else value
+        if not isinstance(stored, (dt.datetime, dt.timedelta)) or stored is pd.NaT:
+            return value
+        if isinstance(stored, dt.timedelta) and not stored % _DAY:
+            # Em dias inteiros, o pydantic lê certo também a duração negativa.
+            return str(dt.timedelta(days=stored.days))
+        return date_text(stored)
 
     return map_columns(frame, as_text, is_object_dtype)
 
@@ -198,7 +199,7 @@ def map_columns(
 
 
 def date_text(value: object) -> str:
-    """O texto da data, da hora ou da duração que o JSON do checkpoint também usa.
+    """O texto da data, da hora ou da duração, o mesmo do JSON do checkpoint salvo na negativa.
 
     A duração negativa vai na forma ISO: o pydantic lê "-1 day, 21:00:00", que
     são 3 horas negativas, como 45.

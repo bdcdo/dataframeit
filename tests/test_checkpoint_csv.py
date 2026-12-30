@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pandas as pd
 import pytest
-from auxiliares_de_execucao import executa_com_checkpoint, executa_e_retoma
+from auxiliares_de_execucao import executa_com_checkpoint, executa_e_retoma, responde_com
 from pydantic import BaseModel, Field, create_model
 
 from dataframeit import _checkpoint_csv, core, dataframeit, read_df
@@ -217,23 +217,6 @@ def test_maioria_dos_blocos_trocada_volta_a_gravacao_do_pandas(tmp_path: Path) -
     assert not any(gravador.grava(df) for _ in range(3))
 
 
-class _Marco(Enum):
-    INICIO = dt.datetime(2026, 1, 2)  # noqa: DTZ001
-    FIM = dt.datetime(2026, 1, 2, 3, 4, 5, 6)  # noqa: DTZ001
-
-
-def test_coluna_que_deixa_de_ser_so_de_datas_muda_o_texto_das_ja_gravadas(tmp_path: Path) -> None:
-    """Só com meia-noite, o pandas grava a data do Enum sem a hora; com um texto ao lado, com ela."""
-    df = _entrada()
-    meia_noite = _Marco.INICIO
-    gravador = _Gravador(tmp_path)
-    for inicio, celula in enumerate([meia_noite, meia_noite, "texto", "texto"]):
-        celulas = df["a"].tolist()
-        celulas[inicio * BLOCK_ROWS : (inicio + 1) * BLOCK_ROWS] = [celula] * BLOCK_ROWS
-        df["a"] = pd.Series(celulas, dtype=object)
-        assert not gravador.grava(df)
-
-
 def _coluna_nova(df: pd.DataFrame) -> None:
     df["_trace_a"] = None
 
@@ -254,28 +237,14 @@ def test_coluna_nova_ou_de_outro_tipo_volta_a_gravacao_do_pandas(
     assert not any(gravador.grava(df) for _ in range(3))
 
 
-@pytest.mark.parametrize(
-    "celulas",
-    [
-        [_Marco.INICIO, _Marco.FIM],
-        [_Marco.INICIO, "texto"],
-    ],
-)
-def test_enum_de_datetime_na_resposta_mantem_a_gravacao_do_pandas(
-    tmp_path: Path, celulas: list[object]
-) -> None:
-    """O valor do Enum só aparece na conversão, e o pandas formata a coluna de datetime inteira."""
+def test_hora_na_resposta_mantem_a_gravacao_do_pandas(tmp_path: Path) -> None:
+    """O bloco com um tipo fora de `CELL_TYPES` não se separa do resto da coluna."""
     df = _entrada()
     gravador = _Gravador(tmp_path)
     gravador.prepara(df)
-    reusos = []
-    for linha, celula in enumerate(celulas * 2):
-        df["a"] = pd.Series(
-            [*df["a"].tolist()[:linha], celula, *[None] * (_N - linha - 1)], dtype=object
-        )
-        reusos.append(gravador.grava(df))
+    df.loc[5, "a"] = dt.time(3, 4)
 
-    assert not any(reusos)
+    assert not any(gravador.grava(df) for _ in range(3))
 
 
 def test_coluna_que_a_comparacao_nao_cobre_mantem_a_gravacao_do_pandas(tmp_path: Path) -> None:
@@ -371,6 +340,14 @@ def test_execucao_grava_o_mesmo_checkpoint_e_ele_e_retomado(
     assert chamadas == []
 
 
+class _Marco(Enum):
+    INICIO = dt.datetime(2026, 1, 2)  # noqa: DTZ001
+
+
+class _MarcoHerdado(dt.datetime, Enum):
+    INICIO = 2026, 1, 2
+
+
 _BRASILIA = dt.timezone(dt.timedelta(hours=-3))
 # O tipo do campo, a resposta e a célula que o arquivo guarda no lugar dela.
 _GUARDADOS_EM_TEXTO = [
@@ -398,9 +375,15 @@ _GUARDADOS_EM_TEXTO = [
     pytest.param(dt.timedelta, dt.timedelta(hours=3), "3:00:00", id="duracao"),
     pytest.param(dt.timedelta, dt.timedelta(days=400), "400 days, 0:00:00", id="duracao-em-dias"),
     pytest.param(dt.timedelta, pd.Timedelta("3h"), "3:00:00", id="duracao-do-pandas"),
+    pytest.param(
+        dt.timedelta, dt.timedelta(days=-2), "-2 days, 0:00:00", id="duracao-negativa-em-dias"
+    ),
+    pytest.param(
+        dt.timedelta, pd.Timedelta(days=-1), "-1 day, 0:00:00", id="duracao-negativa-do-pandas"
+    ),
 ]
-# Cinco blocos e pouco, em lotes de um bloco e pouco: as últimas gravações são por blocos.
-_LINHAS, _LOTE = 5 * BLOCK_ROWS + 2, BLOCK_ROWS + 8
+# Três blocos e pouco, em lotes de um bloco e pouco: a terceira gravação é por blocos.
+_LINHAS, _LOTE = 3 * BLOCK_ROWS + 4, BLOCK_ROWS + 1
 
 
 @pytest.mark.parametrize(
@@ -412,6 +395,8 @@ _LINHAS, _LOTE = 5 * BLOCK_ROWS + 2, BLOCK_ROWS + 8
             for _, valor, texto in [caso.values]  # noqa: PD011 (os argumentos do caso)
         ),
         pytest.param(dt.timedelta(hours=-3), "-PT3H", id="duracao-negativa"),
+        pytest.param(_Marco.INICIO, "2026-01-02 00:00:00", id="enum-de-data-hora"),
+        pytest.param(_MarcoHerdado.INICIO, "2026-01-02 00:00:00", id="enum-que-herda-de-datetime"),
     ],
 )
 def test_data_e_duracao_vao_em_texto_na_gravacao_inteira_e_na_por_blocos(
@@ -537,12 +522,10 @@ def test_colunas_de_entrada_nao_impedem_a_gravacao_nem_a_retomada(
     ckpt = tmp_path / "ckpt.csv"
     modelo = create_model("Modelo", **{"te\rma": (str, ...)})
 
-    def responde(*_args: object, **_kwargs: object) -> dict[str, Any]:
-        return {"data": {"te\rma": "t"}, "usage": None}
-
+    llm = responde_com(**{"te\rma": "t"})
     opcoes: dict[str, Any] = {"modelo": modelo, "coluna": "te\r\x00xto", "lote": 1}
-    saida, _ = executa_com_checkpoint(entrada, ckpt, responde, **opcoes)
-    retomada, chamadas = executa_com_checkpoint(entrada, ckpt, responde, **opcoes)
+    saida, _ = executa_com_checkpoint(entrada, ckpt, llm, **opcoes)
+    retomada, chamadas = executa_com_checkpoint(entrada, ckpt, llm, **opcoes)
 
     assert chamadas == 0
     colunas_lidas = [*entrada.columns, "te\rma"]
@@ -567,8 +550,9 @@ def test_erro_com_caractere_de_controle_volta_como_era(tmp_path: Path) -> None:
     [
         (dt.datetime, dt.datetime(2026, 1, 2), "2026-01-02"),  # noqa: DTZ001
         (dt.timedelta, dt.timedelta(hours=3), "0 days 03:00:00"),
+        (dt.timedelta, dt.timedelta(days=-1), "-1 days"),
     ],
-    ids=["data", "duracao"],
+    ids=["data", "duracao", "duracao-negativa-em-dias"],
 )
 def test_arquivo_com_a_data_no_formato_do_pandas_e_retomado(
     tmp_path: Path, tipo: Any, valor: object, relido: str
@@ -614,6 +598,12 @@ _MEIA_NOITE = dt.datetime(2026, 1, 2)  # noqa: DTZ001
             Union[int, dt.date], [4, dt.date(2026, 1, 2)], "4", id="numero-ao-lado-de-data"
         ),
         pytest.param(
+            Union[bool, dt.timedelta], [True, dt.timedelta(hours=3)], "True", id="bool-e-duracao"
+        ),
+        pytest.param(
+            Union[dt.timedelta, dt.time], [dt.time(3)], "03:00:00", id="hora-em-uniao-com-duracao"
+        ),
+        pytest.param(
             dt.datetime,
             [pd.Timestamp("2026-01-02 03:04:05.123456789")],
             "2026-01-02 03:04:05.123456789",
@@ -636,16 +626,6 @@ def test_limite_do_valor_que_volta_diferente(
     assert direta.loc[0, "c"] == valores[0]
     assert retomada.loc[0, "c"] == relido
     assert type(retomada.loc[0, "c"]) is type(relido)
-
-
-def test_enum_que_herda_de_datetime_vai_pelo_valor(tmp_path: Path) -> None:
-    class Marco(dt.datetime, Enum):
-        INICIO = 2026, 1, 2
-
-    df = pd.DataFrame({"a": pd.Series([Marco.INICIO], dtype=object)})
-    core._save_checkpoint(df, tmp_path / "ckpt.csv")
-
-    assert (tmp_path / "ckpt.csv").read_text() == "a\n2026-01-02\n"
 
 
 class _Dia(Enum):
@@ -676,16 +656,21 @@ def test_limite_do_valor_que_a_retomada_recusa(tmp_path: Path, tipo: Any, valor:
         executa_e_retoma(tmp_path / "ckpt.csv", tipo, valor)
 
 
+def test_limite_da_duracao_negativa_no_formato_do_pandas(tmp_path: Path) -> None:
+    with (
+        patch.object(_checkpoint_csv, "_times_as_text", side_effect=lambda frame: frame),
+        pytest.raises(ValueError, match=r"campos incompatíveis \['c'\]"),
+    ):
+        executa_e_retoma(tmp_path / "ckpt.csv", dt.timedelta, dt.timedelta(hours=-3))
+
+
 def test_limite_do_nome_de_coluna_repetido(tmp_path: Path) -> None:
     entrada = pd.DataFrame([["a", 1, 2]], columns=["texto", "x", "x"])
     ckpt = tmp_path / "ckpt.csv"
 
-    def responde(*_args: object, **_kwargs: object) -> dict[str, Any]:
-        return {"data": {"c": "resposta"}, "usage": None}
-
     with pytest.warns(UserWarning, match="Falha ao gravar o checkpoint"):
         saida, _ = executa_com_checkpoint(
-            entrada, ckpt, responde, modelo=create_model("Modelo", c=(str, ...))
+            entrada, ckpt, responde_com(c="resposta"), modelo=create_model("Modelo", c=(str, ...))
         )
 
     assert saida["c"].tolist() == ["resposta"]
@@ -698,11 +683,8 @@ def test_limite_da_primeira_coluna_com_a_marca_de_ordem_de_bytes(tmp_path: Path)
     ckpt = tmp_path / "ckpt.csv"
     modelo = create_model("Modelo", c=(str, ...))
 
-    def responde(*_args: object, **_kwargs: object) -> dict[str, Any]:
-        return {"data": {"c": "resposta"}, "usage": None}
-
     opcoes: dict[str, Any] = {"modelo": modelo, "coluna": "\ufeffc"}
-    executa_com_checkpoint(entrada, ckpt, responde, **opcoes)
-    retomada, _ = executa_com_checkpoint(entrada, ckpt, responde, **opcoes)
+    executa_com_checkpoint(entrada, ckpt, responde_com(c="resposta"), **opcoes)
+    retomada, _ = executa_com_checkpoint(entrada, ckpt, responde_com(c="resposta"), **opcoes)
 
     assert retomada["c"].tolist() == ["entrada"]
