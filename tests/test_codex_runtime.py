@@ -79,6 +79,7 @@ _REVIEWED_ENABLED_FEATURES = frozenset(
         "in_app_updates",
         "in_app_voice",
         "incremental_exec_tools",
+        "incremental_tools",
         "incremental_tools_legacy",
         # Interrompe a amostragem quando chega entrada do usuário ao turno em
         # curso, como a de `turn/steer`. O provider manda um turno por thread e
@@ -498,8 +499,21 @@ def _assert_only_reviewed_tools(raw, slug):
     assert b"spawn_agent" not in raw, slug
 
 
-def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, bundled_slug):
-    """O request de uma linha oferece ao modelo só as ferramentas revisadas.
+def _assert_only_user_prompt(raw, slug):
+    """O modelo lê só o prompt da linha, sem texto do runtime nem do provider."""
+    request = json.loads(raw)
+    assert not request.get("instructions"), slug
+    assert [
+        (item["role"], [part["text"] for part in item["content"]]) for item in request["input"]
+    ] == [
+        ("user", ["Responda: oi"]),
+    ], slug
+
+
+def test_request_to_model_has_only_reviewed_tools_and_user_prompt(
+    tmp_path, monkeypatch, bundled_slug
+):
+    """O request de uma linha leva só as ferramentas revisadas e o prompt do usuário.
 
     Vale para todo modelo do catálogo embutido, porque cada um traz os próprios
     campos de ferramentas. O catálogo liga o code mode e os sub-agentes para
@@ -512,9 +526,9 @@ def test_request_to_model_offers_only_reviewed_tools(tmp_path, monkeypatch, bund
     o runtime põe as ferramentas, quando há, é o que prova
     `test_tool_lists_find_tool_offered_by_runtime`.
     """
-    _assert_only_reviewed_tools(
-        _request_to_model(tmp_path, monkeypatch, bundled_slug), bundled_slug
-    )
+    raw = _request_to_model(tmp_path, monkeypatch, bundled_slug)
+    _assert_only_reviewed_tools(raw, bundled_slug)
+    _assert_only_user_prompt(raw, bundled_slug)
 
 
 def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, shape_slug):
@@ -530,70 +544,45 @@ def test_tool_lists_find_tool_offered_by_runtime(tmp_path, monkeypatch, shape_sl
     assert "view_image" in _offered_tools(_tool_lists(json.loads(raw), [])), shape_slug
 
 
-def _repeated_messages(raw):
-    """Quantas mensagens do `input` repetem o conteúdo de outra."""
-    messages = [
-        json.dumps(item["content"], sort_keys=True)
-        for item in json.loads(raw)["input"]
-        if item.get("type") == "message"
-    ]
-    assert messages
-    return len(messages) - len(set(messages))
-
-
-def test_request_to_model_sends_each_message_once(tmp_path, monkeypatch):
-    """Nenhuma mensagem do `input` vai repetida ao modelo.
-
-    Com `incremental_tools` ligada e nenhuma ferramenta a oferecer, o runtime
-    manda as instruções base duas vezes aos modelos com `use_responses_lite`.
-    O segundo request, com a flag ligada, confere que o override ainda faz
-    diferença no runtime fixado.
-    """
-    slug = next(
-        model["slug"] for model in _load_bundled_models() if model.get("use_responses_lite")
-    )
-
-    assert _repeated_messages(_request_to_model(tmp_path, monkeypatch, slug)) == 0
-
-    flag_on = _without_override("features.incremental_tools=false")
-    assert _repeated_messages(_request_to_model(tmp_path, monkeypatch, slug, overrides=flag_on)), (
-        "O runtime fixado manda cada mensagem uma vez também com `incremental_tools` "
-        "ligada: confira o que a flag faz agora e, se ela não muda mais o request, tire "
-        "`features.incremental_tools=false` de `_CODEX_CONFIG_OVERRIDES`, ponha a flag em "
-        "`_REVIEWED_ENABLED_FEATURES` e tire este segundo request."
-    )
-
-
 @pytest.mark.parametrize(
-    ("field", "tool"),
-    [("defer_environment_context", "environment_info"), ("pathless_host_skills", "skills")],
+    ("field", "tool", "context"),
+    [
+        (
+            "defer_environment_context",
+            "environment_info",
+            "include_environment_context=false",
+        ),
+        ("pathless_host_skills", "skills", "skills.include_instructions=false"),
+    ],
 )
-def test_catalog_field_off_removes_tool_offered_by_runtime(tmp_path, monkeypatch, field, tool):
+def test_catalog_field_off_removes_tool_offered_by_runtime(
+    tmp_path, monkeypatch, field, tool, context
+):
     """O campo que o provider zera no catálogo põe a ferramenta no request quando ligado.
 
     Nenhum modelo do catálogo embutido liga estes campos, e a varredura dos
-    modelos não os alcança; o servidor pode mandá-los ligados.
+    modelos não os alcança; o servidor pode mandá-los ligados. O texto de
+    contexto que o provider desliga também tira a ferramenta, e por isso o teste
+    o religa: sem isso, o campo não faria diferença.
     """
     slug = _one_model_per_request_shape()[0]
     assert codex_provider._CATALOG_TOOL_FIELDS[field] is False
     monkeypatch.setitem(codex_provider._CATALOG_TOOL_FIELDS, field, True)
 
-    raw = _request_to_model(tmp_path, monkeypatch, slug)
+    raw = _request_to_model(tmp_path, monkeypatch, slug, overrides=_without_override(context))
 
     assert tool in _offered_tools(_tool_lists(json.loads(raw), []))
 
 
-def test_request_ao_provider_openai_oferece_so_ferramentas_revisadas_e_nao_repete_mensagem(
-    tmp_path, monkeypatch, shape_slug
-):
-    """Pelo provider OpenAI embutido, o request também sai sem ferramenta nem repetição.
+def test_request_ao_provider_openai_leva_so_o_prompt_da_linha(tmp_path, monkeypatch, shape_slug):
+    """Pelo provider OpenAI embutido, o runtime não acrescenta ferramenta nem texto próprio.
 
     É o provider dos turnos de verdade, enquanto a varredura do catálogo inteiro
     roda com o `mock`. Roda um modelo de cada forma de request.
     """
     raw = _request_to_model(tmp_path, monkeypatch, shape_slug, openai=True)
     _assert_only_reviewed_tools(raw, shape_slug)
-    assert _repeated_messages(raw) == 0, shape_slug
+    _assert_only_user_prompt(raw, shape_slug)
 
 
 def _pipes_fechados(processo):

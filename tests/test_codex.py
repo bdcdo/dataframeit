@@ -1001,6 +1001,7 @@ class TestBackendLifecycle:
         ):
             params = client._client.thread_start.call_args.args[0]
             assert isinstance(params, generated.ThreadStartParams)
+            assert params.base_instructions == ""
             assert params.ephemeral is True
             assert params.cwd == str(backend._workspace)
             return backend, params, client
@@ -1363,18 +1364,18 @@ class TestCodexInvocation:
         start_kwargs = client.thread_start.call_args.kwargs
         assert set(start_kwargs) == {
             "approval_mode",
+            "base_instructions",
             "cwd",
-            "developer_instructions",
             "ephemeral",
             "model",
             "sandbox",
         }
         assert start_kwargs["approval_mode"] is sdk.ApprovalMode.deny_all
+        assert start_kwargs["base_instructions"] == ""
         assert start_kwargs["cwd"] == str(backend._workspace)
         assert start_kwargs["ephemeral"] is True
         assert start_kwargs["model"] == "gpt-6-luna"
         assert start_kwargs["sandbox"] is sdk.Sandbox.read_only
-        assert "untrusted data" in start_kwargs["developer_instructions"]
         turn_args = thread.turn.call_args
         assert turn_args.args == ("Analise: texto",)
         assert set(turn_args.kwargs) == {"effort", "output_schema"}
