@@ -785,65 +785,50 @@ class TestBackendLifecycle:
         client.account.return_value = sdk_types.GetAccountResponse(requiresOpenaiAuth=False)
 
         with (
-            patch("dataframeit.codex.os.link", wraps=os.link) as hard_link,
-            patch.object(
-                Path,
-                "symlink_to",
-                side_effect=AssertionError("symlink não deve ser usado"),
-            ) as symlink,
             _sem_catalogo(),
             patch.object(codex_module, "_open_client", return_value=client) as codex,
+            open_codex_backend(make_config(), SampleModel, "{texto}") as backend,
         ):
-            with open_codex_backend(make_config(), SampleModel, "{texto}") as backend:
-                launch_config = codex.call_args.args[0]
-                assert isinstance(launch_config, sdk.CodexConfig)
-                assert launch_config.codex_bin is None
-                workspace = Path(launch_config.cwd)
-                isolated_home = Path(launch_config.env["CODEX_HOME"])
-                isolated_auth = isolated_home / "auth.json"
-                assert isolated_home.parent == workspace.parent
-                assert workspace.parent.parent == source_home
-                assert launch_config.env["CODEX_SQLITE_HOME"] == str(isolated_home)
-                assert launch_config.env["HOME"] == str(isolated_home)
-                assert isolated_home != source_home
-                assert not isolated_auth.is_symlink()
-                assert Path(isolated_auth).samefile(source_auth)
-                lock_path = source_home / "auth.json.dataframeit.lock"
+            launch_config = codex.call_args.args[0]
+            assert isinstance(launch_config, sdk.CodexConfig)
+            assert launch_config.codex_bin is None
+            workspace = Path(launch_config.cwd)
+            isolated_home = Path(launch_config.env["CODEX_HOME"])
+            isolated_auth = isolated_home / "auth.json"
+            assert isolated_home.parent == workspace.parent
+            assert workspace.parent.parent == source_home
+            assert launch_config.env["CODEX_SQLITE_HOME"] == str(isolated_home)
+            assert launch_config.env["HOME"] == str(isolated_home)
+            assert isolated_home != source_home
+            assert isolated_auth.is_symlink()
+            assert isolated_auth.samefile(source_auth)
+            # Com um segundo hard link, o runtime e o `codex login` recusam gravar.
+            assert source_auth.stat().st_nlink == 1
+            lock_path = source_home / "auth.json.dataframeit.lock"
+            assert not auth_lock_is_available(lock_path)
+
+            with (
+                pytest.raises(ProviderConfigurationError, match="Outra execução"),
+                open_codex_backend(make_config(), SampleModel, "{texto}"),
+            ):
+                pass
+            assert codex.call_count == 1
+
+            def close_while_lock_is_held():
                 assert not auth_lock_is_available(lock_path)
 
-                with (
-                    pytest.raises(ProviderConfigurationError, match="Outra execução"),
-                    open_codex_backend(make_config(), SampleModel, "{texto}"),
-                ):
-                    pass
-                assert codex.call_count == 1
-
-                def close_while_lock_is_held():
-                    assert not auth_lock_is_available(lock_path)
-
-                client.close.side_effect = close_while_lock_is_held
-                isolated_auth.write_text('{"updated": true}')
-                assert source_auth.read_text() == '{"updated": true}'
-                assert not (isolated_home / "config.toml").exists()
-                assert 'cli_auth_credentials_store="file"' in launch_config.config_overrides
-                assert "project_doc_max_bytes=0" in launch_config.config_overrides
-                assert "mcp_servers={}" in launch_config.config_overrides
-                assert "features.shell_tool=false" in launch_config.config_overrides
-                assert not any(
-                    "model_reasoning_effort" in item for item in launch_config.config_overrides
-                )
-                assert backend._client is client
-
-            # O patch troca `os.link` no módulo `os`, compartilhado pelo processo, e
-            # o filelock 4.x cria um hard link de sonda ao ser importado dentro do
-            # backend. Conta-se só o link que aponta para o home isolado.
-            links_para_home_isolado = [
-                chamada
-                for chamada in hard_link.call_args_list
-                if Path(chamada.args[1]).parent == isolated_home
-            ]
-            assert links_para_home_isolado == [call(source_auth.resolve(), isolated_auth)]
-            symlink.assert_not_called()
+            client.close.side_effect = close_while_lock_is_held
+            isolated_auth.write_text('{"updated": true}')
+            assert source_auth.read_text() == '{"updated": true}'
+            assert not (isolated_home / "config.toml").exists()
+            assert 'cli_auth_credentials_store="file"' in launch_config.config_overrides
+            assert "project_doc_max_bytes=0" in launch_config.config_overrides
+            assert "mcp_servers={}" in launch_config.config_overrides
+            assert "features.shell_tool=false" in launch_config.config_overrides
+            assert not any(
+                "model_reasoning_effort" in item for item in launch_config.config_overrides
+            )
+            assert backend._client is client
 
         client.close.assert_called_once_with()
         assert auth_lock_is_available(lock_path)
@@ -1224,9 +1209,28 @@ class TestBackendLifecycle:
         for client in clients:
             client.close.assert_called_once_with()
 
-    def test_hard_link_failure_is_explicit_and_cleans_runtime(
-        self, codex_sdk, monkeypatch, tmp_path
-    ):
+    def test_sem_symlink_usa_hard_link_e_avisa(self, codex_sdk, monkeypatch, tmp_path):
+        source_home = tmp_path / "source-home"
+        source_home.mkdir()
+        source_auth = source_home / "auth.json"
+        source_auth.write_text("{}")
+        monkeypatch.setenv("CODEX_HOME", str(source_home))
+
+        def vinculo_no_runtime():
+            with codex_module._isolated_runtime() as (_, codex_home):
+                isolated_auth = codex_home / "auth.json"
+                return isolated_auth.is_symlink(), isolated_auth.samefile(source_auth)
+
+        with (
+            patch.object(Path, "symlink_to", side_effect=OSError("sem privilégio")),
+            pytest.warns(UserWarning, match="usou um hard link"),
+        ):
+            vinculo = vinculo_no_runtime()
+
+        assert vinculo == (False, True)
+        assert source_auth.stat().st_nlink == 1
+
+    def test_link_failure_is_explicit_and_cleans_runtime(self, codex_sdk, monkeypatch, tmp_path):
         source_home = tmp_path / "source-home"
         source_home.mkdir()
         source_auth = source_home / "auth.json"
@@ -1234,8 +1238,8 @@ class TestBackendLifecycle:
         monkeypatch.setenv("CODEX_HOME", str(source_home))
 
         with (
+            patch.object(Path, "symlink_to", side_effect=OSError("unsupported")),
             patch("dataframeit.codex.os.link", side_effect=OSError("unsupported")),
-            patch.object(Path, "symlink_to") as symlink,
             patch.object(codex_module, "_open_client") as codex,
             pytest.raises(ProviderConfigurationError, match="hard link"),
             open_codex_backend(make_config(), SampleModel, "{texto}"),
@@ -1243,7 +1247,6 @@ class TestBackendLifecycle:
             pass
 
         codex.assert_not_called()
-        symlink.assert_not_called()
         assert auth_lock_is_available(source_home / "auth.json.dataframeit.lock")
         assert list(source_home.glob("dataframeit-codex-*")) == []
 
@@ -3465,3 +3468,77 @@ class TestAbandonoDaTentativa:
         assert not deadline.expired.is_set()
         assert stop.reason is None
         client.close.assert_not_called()
+
+
+class TestSobrasDeExecucoesMortas:
+    """O processo morto à força não apaga o runtime, e a execução seguinte o remove."""
+
+    @staticmethod
+    def _sobra(pasta, nome, auth, link=os.link):
+        home = pasta / f"dataframeit-codex-{nome}" / "home"
+        home.mkdir(parents=True)
+        link(auth, home / "auth.json")
+        return home.parent
+
+    @pytest.fixture
+    def source_home(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "auth.json").write_text('{"original": true}')
+        monkeypatch.setenv("CODEX_HOME", str(home))
+        return home
+
+    def test_remove_as_de_hard_link_e_preserva_o_resto(self, source_home):
+        auth = source_home / "auth.json"
+        outra_credencial = source_home / "outra.json"
+        outra_credencial.write_text("{}")
+        por_hard_link = self._sobra(source_home, "a", auth)
+        por_symlink = self._sobra(source_home, "b", auth, link=os.symlink)
+        de_outra = self._sobra(source_home, "c", outra_credencial)
+        sem_auth = source_home / "dataframeit-codex-d"
+        sem_auth.mkdir()
+        # Atrás destes dois links de diretório está o próprio original.
+        atras_de_link = source_home / "dataframeit-codex-e"
+        atras_de_link.mkdir()
+        (atras_de_link / "home").symlink_to(source_home)
+        (source_home / "dataframeit-codex-f").symlink_to(source_home.parent)
+
+        with codex_module._isolated_runtime():
+            assert not por_hard_link.exists()
+            assert por_symlink.exists()
+
+        assert auth.read_text() == '{"original": true}'
+        assert auth.stat().st_nlink == 1
+        assert de_outra.exists()
+        assert sem_auth.exists()
+        assert atras_de_link.exists()
+
+    def test_nao_remove_runtime_com_o_lock_ocupado(self, source_home):
+        with codex_module._isolated_runtime() as (workspace, _):
+            with (
+                pytest.raises(ProviderConfigurationError, match="Outra execução"),
+                codex_module._isolated_runtime(),
+            ):
+                pass
+            assert workspace.is_dir()
+
+    def test_sobra_que_nao_sai_para_a_execucao(self, source_home):
+        sobra = self._sobra(source_home, "a", source_home / "auth.json")
+
+        unlink = Path.unlink
+
+        def recusa_a_sobra(path, *args, **kwargs):
+            if path == sobra / "home" / "auth.json":
+                msg = "negado"
+                raise PermissionError(msg)
+            unlink(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "unlink", recusa_a_sobra),
+            pytest.raises(ProviderConfigurationError, match="sobra de uma execução"),
+            codex_module._isolated_runtime(),
+        ):
+            pass
+
+        assert sobra.exists()
+        assert auth_lock_is_available(source_home / "auth.json.dataframeit.lock")

@@ -357,6 +357,7 @@ jobs:
         run: >-
           uv run --python 3.13 --extra dev --extra codex pytest
           tests/test_codex.py::TestBackendLifecycle
+          tests/test_codex.py::TestSobrasDeExecucoesMortas
           tests/test_codex_runtime.py
 
       # A descarga da linha que aborta com a morte do app-server termina por um
