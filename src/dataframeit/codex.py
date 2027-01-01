@@ -10,6 +10,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -74,6 +75,7 @@ _RPC_SERVER_OVERLOADED = -32001
 
 _ALLOWED_MODEL_KWARGS = frozenset({"effort", "timeout"})
 _AUTH_LOCK_SUFFIX = ".dataframeit.lock"
+_RUNTIME_PREFIX = "dataframeit-codex-"
 # Prazo de cada tentativa, em segundos, quando model_kwargs não traz `timeout`.
 _DEFAULT_TURN_TIMEOUT = 600
 _CODEX_CONFIG_OVERRIDES = (
@@ -494,6 +496,56 @@ def _turn_timeout(config: LLMConfig) -> float | None:
     return timeout
 
 
+def _remove_orphan_runtimes(auth: Path) -> None:
+    """Remove os runtimes que execuções mortas à força deixaram junto ao auth.json.
+
+    Só pode ser chamada sob o lock de `auth`, que garante que nenhum runtime
+    ligado a ele está em uso. O runtime ligado a outro arquivo de credencial na
+    mesma pasta tem outro lock e fica onde está.
+    """
+    for runtime in auth.parent.glob(f"{_RUNTIME_PREFIX}*"):
+        home = runtime / "home"
+        link = home / "auth.json"
+        try:
+            # Atrás de um diretório que é link, `link` poderia ser o próprio original.
+            if runtime.is_symlink() or home.is_symlink() or not link.samefile(auth):
+                continue
+        except OSError:
+            continue
+        try:
+            link.unlink()
+        except OSError as err:
+            msg = f"Não foi possível remover a sobra de uma execução anterior em {runtime}"
+            raise ProviderConfigurationError(msg) from err
+        shutil.rmtree(runtime, ignore_errors=True)
+
+
+def _link_auth(auth: Path, link: Path) -> None:
+    """Põe a credencial no home isolado sem copiá-la.
+
+    O runtime segue o link simbólico e grava o token renovado no original. Com
+    mais de um hard link ele recusa a gravação, depois de o servidor já ter
+    trocado o token, e o `codex login` falha do mesmo jeito. O hard link fica
+    para onde o link simbólico não é permitido, como no Windows sem o Modo de
+    Desenvolvedor.
+    """
+    with contextlib.suppress(OSError):
+        link.symlink_to(auth)
+        return
+    try:
+        os.link(auth, link)
+    except OSError as err:
+        msg = "Não foi possível criar link simbólico nem hard link para o auth.json do Codex"
+        raise ProviderConfigurationError(msg) from err
+    warnings.warn(
+        "O sistema não permitiu criar link simbólico para o auth.json do Codex, e o "
+        "DataFrameIt usou um hard link. Enquanto a execução durar, o `codex login` "
+        "falha, e um token renovado nesse período se perde e exige novo login. No "
+        "Windows, ative o Modo de Desenvolvedor.",
+        stacklevel=_user_stacklevel(),
+    )
+
+
 @contextmanager
 def _isolated_runtime() -> Generator[tuple[Path, Path], None, None]:
     """Mantém lock, credencial e diretórios isolados pelo tempo da execução."""
@@ -527,9 +579,10 @@ def _isolated_runtime() -> Generator[tuple[Path, Path], None, None]:
         raise ProviderConfigurationError(msg) from err
 
     with acquired_lock:
+        _remove_orphan_runtimes(resolved_auth)
         try:
             runtime = tempfile.TemporaryDirectory(
-                prefix="dataframeit-codex-",
+                prefix=_RUNTIME_PREFIX,
                 dir=resolved_auth.parent,
             )
         except OSError as err:
@@ -547,12 +600,7 @@ def _isolated_runtime() -> Generator[tuple[Path, Path], None, None]:
                 msg = "Não foi possível criar os diretórios do runtime temporário do Codex"
                 raise ProviderConfigurationError(msg) from err
 
-            try:
-                os.link(resolved_auth, codex_home / "auth.json")
-            except OSError as err:
-                msg = "Não foi possível criar hard link para o auth.json do Codex"
-                raise ProviderConfigurationError(msg) from err
-
+            _link_auth(resolved_auth, codex_home / "auth.json")
             yield workspace, codex_home
 
 

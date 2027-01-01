@@ -1,6 +1,7 @@
 """Integração local com o runtime empacotado pelo SDK Codex."""
 
 import asyncio
+import base64
 import concurrent.futures
 import contextlib
 import dataclasses
@@ -1424,3 +1425,107 @@ def test_turn_start_blocked_writing_to_stopped_app_server_aborts(tmp_path, monke
     assert isinstance(outcome.get("error"), ProviderAbortError)
     assert "não respondeu a turn/start no prazo de 1 s" in str(outcome["error"])
     assert process.wait(timeout=10) is not None
+
+
+def _fake_jwt(**claims):
+    """JWT sem assinatura com os campos que o runtime lê da conta do ChatGPT."""
+    payload = {
+        "exp": int(time.time()) + 3600,
+        "email": "teste@exemplo.invalid",
+        "https://api.openai.com/auth": {
+            "chatgpt_plan_type": "plus",
+            "chatgpt_account_id": "conta",
+            "chatgpt_user_id": "usuario",
+        },
+        **claims,
+    }
+    header, body = (
+        base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode()
+        for part in ({"alg": "none"}, payload)
+    )
+    return f"{header}.{body}.assinatura"
+
+
+class _TokenServer(BaseHTTPRequestHandler):
+    """Endpoint de renovação local; os demais caminhos respondem 404."""
+
+    @override
+    def log_message(self, format, *args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        tokens = {"id_token": _fake_jwt(), "access_token": _fake_jwt(n=2), "refresh_token": "novo"}
+        self._reply(200, json.dumps(tokens).encode())
+
+    def do_GET(self):
+        self._reply(404, b"")
+
+    def _reply(self, status, body):
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test_renewed_token_reaches_the_original_auth_file(tmp_path, monkeypatch):
+    """O token que o runtime renova no home isolado volta ao `auth.json` de origem.
+
+    O servidor troca o refresh token antes de o runtime gravá-lo: se a gravação é
+    recusada, como com hard link, o login se perde.
+    """
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    source_home = tmp_path / "source-home"
+    source_home.mkdir()
+    source_auth = source_home / "auth.json"
+    tokens = {
+        "id_token": _fake_jwt(),
+        "access_token": _fake_jwt(),
+        "refresh_token": "velho",
+        "account_id": "conta",
+    }
+    source_auth.write_text(
+        json.dumps(
+            {"auth_mode": "chatgpt", "tokens": tokens, "last_refresh": "2099-01-01T00:00:00Z"}
+        )
+    )
+    source_auth.chmod(0o600)
+    monkeypatch.setenv("CODEX_HOME", os.fspath(source_home))
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _TokenServer)
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        with codex_provider._isolated_runtime() as (workspace, codex_home):
+            env = {
+                "CODEX_HOME": os.fspath(codex_home),
+                "CODEX_SQLITE_HOME": os.fspath(codex_home),
+                "HOME": os.fspath(codex_home),
+                "CODEX_REFRESH_TOKEN_URL_OVERRIDE": f"{url}/oauth/token",
+            }
+            config = openai_codex.CodexConfig(
+                cwd=os.fspath(workspace),
+                env=env,
+                config_overrides=(*_CODEX_CONFIG_OVERRIDES, f'chatgpt_base_url="{url}"'),
+            )
+            client = codex_provider._open_client(config)
+            try:
+                # A leitura da conta falha depois da renovação, porque o servidor
+                # local só atende o endpoint do token.
+                with contextlib.suppress(Exception):
+                    client.account(refresh_token=True)
+            finally:
+                codex_provider._close_client(client)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert json.loads(source_auth.read_text())["tokens"]["refresh_token"] == "novo"  # noqa: S105 (token fictício)
+    assert source_auth.stat().st_nlink == 1
