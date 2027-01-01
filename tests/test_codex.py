@@ -3482,13 +3482,13 @@ class TestSobrasDeExecucoesMortas:
 
     @pytest.fixture
     def source_home(self, tmp_path, monkeypatch):
-        home = tmp_path / "source-home"
+        home = tmp_path / "home"
         home.mkdir()
         (home / "auth.json").write_text('{"original": true}')
         monkeypatch.setenv("CODEX_HOME", str(home))
         return home
 
-    def test_remove_as_ligadas_a_credencial_e_preserva_o_resto(self, source_home):
+    def test_remove_as_de_hard_link_e_preserva_o_resto(self, source_home):
         auth = source_home / "auth.json"
         outra_credencial = source_home / "outra.json"
         outra_credencial.write_text("{}")
@@ -3497,15 +3497,15 @@ class TestSobrasDeExecucoesMortas:
         de_outra = self._sobra(source_home, "c", outra_credencial)
         sem_auth = source_home / "dataframeit-codex-d"
         sem_auth.mkdir()
-        # Por trás destes dois links está o próprio original.
+        # Atrás destes dois links de diretório está o próprio original.
         atras_de_link = source_home / "dataframeit-codex-e"
         atras_de_link.mkdir()
         (atras_de_link / "home").symlink_to(source_home)
-        (source_home / "dataframeit-codex-f").symlink_to(por_hard_link.parent)
+        (source_home / "dataframeit-codex-f").symlink_to(source_home.parent)
 
         with codex_module._isolated_runtime():
             assert not por_hard_link.exists()
-            assert not por_symlink.exists()
+            assert por_symlink.exists()
 
         assert auth.read_text() == '{"original": true}'
         assert auth.stat().st_nlink == 1

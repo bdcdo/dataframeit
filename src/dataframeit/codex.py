@@ -497,18 +497,22 @@ def _turn_timeout(config: LLMConfig) -> float | None:
 
 
 def _remove_orphan_runtimes(auth: Path) -> None:
-    """Remove os runtimes que execuções mortas à força deixaram junto ao auth.json.
+    """Remove os runtimes com hard link para `auth` deixados por execuções mortas.
 
-    Só pode ser chamada sob o lock de `auth`, que garante que nenhum runtime
-    ligado a ele está em uso. O runtime ligado a outro arquivo de credencial na
-    mesma pasta tem outro lock e fica onde está.
+    Esse hard link impede a gravação do token e o `codex login`. A sobra com link
+    simbólico não atrapalha e fica: o app-server de um processo morto à força
+    ainda pode estar gravando o token renovado através dela. Só pode ser chamada
+    sob o lock de `auth`. O runtime ligado a outro arquivo de credencial na mesma
+    pasta tem outro lock e fica onde está.
     """
     for runtime in auth.parent.glob(f"{_RUNTIME_PREFIX}*"):
         home = runtime / "home"
         link = home / "auth.json"
         try:
             # Atrás de um diretório que é link, `link` poderia ser o próprio original.
-            if runtime.is_symlink() or home.is_symlink() or not link.samefile(auth):
+            if any(path.is_symlink() for path in (runtime, home, link)):
+                continue
+            if not link.samefile(auth):
                 continue
         except OSError:
             continue
